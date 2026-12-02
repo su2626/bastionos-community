@@ -1,0 +1,85 @@
+# BastionOS - a second control plane, a second SSH gateway replica and a
+# second database gateway replica (ADR-0038, ADR-0039, ADR-0049).
+#
+# Enterprise only (ADR-0114): with the Enterprise build's images
+# (compose.enterprise.yaml). The Community images run one instance of
+# each service: a second one waits for the lease of the first, then fails.
+#
+# The second control plane answers on the same name as the first one
+# (a network alias): gateways and the console reach either, and the other
+# one while one is down. It publishes no port of its own: the API port
+# stays on the first one, the console port reaches both.
+#
+# Both replicas share the gateway's identity and secrets; each names
+# itself and opens a peer listener so that a live view (monitoring or a
+# shared session) reaching one replica is relayed to the replica that
+# holds the connection. The console reaches the first replica; native SSH
+# clients reach the second one on BASTION_SSH2_PORT (default 2223).
+#
+# The second database gateway takes PostgreSQL clients on BASTION_PG2_PORT
+# (default 15433), MySQL clients on BASTION_MYSQL2_PORT (default 13307),
+# Redis clients on BASTION_REDIS2_PORT (default 16380), MongoDB clients on
+# BASTION_MONGODB2_PORT (default 17018), SQL Server clients on
+# BASTION_SQLSERVER2_PORT (default 11434) and Kubernetes clients on
+# BASTION_KUBERNETES2_PORT (default 16444).
+# A token from the console works on either.
+#
+#   docker compose -f deploy/compose/compose.yaml \
+#     -f deploy/compose/compose.ha.yaml up -d --wait
+#
+# With compose.enterprise.yaml, the second instances run the same
+# Enterprise images as the first ones (BASTION_ENTERPRISE_*_IMAGE): without
+# them they would run the Community images, which wait for the first
+# instance's lease, then fail (ADR-0114).
+
+services:
+  controlplane-2:
+    extends: {file: compose.yaml, service: controlplane}
+    image: ${BASTION_ENTERPRISE_CONTROLPLANE_IMAGE:-${BASTION_REGISTRY:-bastionos}/controlplane:${BASTION_VERSION:-dev}}
+    ports: !reset []
+    networks:
+      default:
+        aliases: [controlplane]
+
+  ssh-gateway:
+    environment:
+      BASTION_GATEWAY_INSTANCE: ssh-gateway-1
+      BASTION_GATEWAY_PEER_ADDR: ":8444"
+      BASTION_GATEWAY_PEER_URL: https://ssh-gateway:8444
+
+  ssh-gateway-2:
+    extends: {file: compose.yaml, service: ssh-gateway}
+    image: ${BASTION_ENTERPRISE_SSH_GATEWAY_IMAGE:-${BASTION_REGISTRY:-bastionos}/ssh-gateway:${BASTION_VERSION:-dev}}
+    environment:
+      BASTION_GATEWAY_INSTANCE: ssh-gateway-2
+      BASTION_GATEWAY_PEER_ADDR: ":8444"
+      BASTION_GATEWAY_PEER_URL: https://ssh-gateway-2:8444
+    # Its own recordings directory: a gateway settles what it finds there
+    # when it starts (ADR-0052), so two must never share one.
+    volumes:
+      - {type: volume, source: ssh-gateway-2-recordings, target: /var/lib/bastionos/recordings}
+    ports: !override
+      - "${BASTION_BIND_ADDR:-127.0.0.1}:${BASTION_SSH2_PORT:-2223}:2222"
+
+  # The desktops of the second gateway (ADR-0067): a guacd of its own, in
+  # its namespace.
+  guacd-2:
+    extends: {file: compose.yaml, service: guacd}
+    network_mode: service:ssh-gateway-2
+    depends_on: !override
+      ssh-gateway-2: {condition: service_started, restart: true}
+
+  db-gateway-2:
+    extends: {file: compose.yaml, service: db-gateway}
+    image: ${BASTION_ENTERPRISE_DB_GATEWAY_IMAGE:-${BASTION_REGISTRY:-bastionos}/db-gateway:${BASTION_VERSION:-dev}}
+    ports: !override
+      - "${BASTION_BIND_ADDR:-127.0.0.1}:${BASTION_PG2_PORT:-15433}:15432"
+      - "${BASTION_BIND_ADDR:-127.0.0.1}:${BASTION_MYSQL2_PORT:-13307}:13306"
+      - "${BASTION_BIND_ADDR:-127.0.0.1}:${BASTION_REDIS2_PORT:-16380}:16379"
+      - "${BASTION_BIND_ADDR:-127.0.0.1}:${BASTION_MONGODB2_PORT:-17018}:17017"
+      - "${BASTION_BIND_ADDR:-127.0.0.1}:${BASTION_SQLSERVER2_PORT:-11434}:11433"
+      - "${BASTION_BIND_ADDR:-127.0.0.1}:${BASTION_ORACLE2_PORT:-12485}:12484"
+      - "${BASTION_BIND_ADDR:-127.0.0.1}:${BASTION_KUBERNETES2_PORT:-16444}:16443"
+
+volumes:
+  ssh-gateway-2-recordings:

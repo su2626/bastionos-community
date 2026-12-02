@@ -1,0 +1,707 @@
+# Default values for BastionOS.
+# Secrets are NEVER set in values: reference existing Kubernetes Secrets
+# (synced from OpenBao by an operator such as the External Secrets Operator)
+# or use the OpenBao Agent injector. See docs/adr/0007-openbao.md.
+
+# DNS domain of the cluster: the web UI's nginx resolves the control plane
+# and the SSH gateway by fully qualified name at each request (ADR-0039).
+clusterDomain: cluster.local
+
+global:
+  # Image registry and pull policy shared by all components.
+  imageRegistry: ghcr.io/su2626
+  imagePullPolicy: IfNotPresent
+  imagePullSecrets: []
+
+# External platform dependencies. BastionOS does not deploy production
+# PostgreSQL, OpenBao, NATS, Valkey or object storage: point to HA services
+# operated separately. Empty host = check disabled.
+externalServices:
+  postgres:
+    host: ""
+    port: 5432
+    database: bastionos
+    # Runtime login role of the control plane. It should own nothing and only
+    # be a member of the NOLOGIN role bastionos_app created by the first
+    # migration (docs/features/DATABASE-SCHEMA.md).
+    user: bastionos_runtime
+    # Existing Secret holding the runtime password. Empty = no password
+    # (client-certificate authentication configured by the DBA).
+    passwordSecret:
+      name: ""
+      key: password
+    # verify-full (recommended) or verify-ca. Plain TCP is not available in Helm.
+    sslMode: verify-full
+    # Existing Secret holding the PEM CA bundle of the PostgreSQL server.
+    caSecret:
+      name: ""
+      key: ca.crt
+    migrations:
+      # Runs "controlplane migrate" as a pre-install/pre-upgrade hook Job.
+      enabled: true
+      # Schema owner. Needs CREATEROLE the first time unless the DBA has
+      # created bastionos_app beforehand.
+      user: bastionos
+      passwordSecret:
+        name: ""
+        key: password
+      activeDeadlineSeconds: 600
+  valkey:
+    host: ""
+    port: 6379
+  nats:
+    host: ""
+    port: 4222
+  # Object storage for session recordings (EP-SSH-04, ADR-0023). Only
+  # encrypted objects are stored. The bucket is yours: enable Object Lock
+  # for immutable retention.
+  s3:
+    # TCP reachability check of the control plane (optional).
+    host: ""
+    port: 443
+    # Empty bucket = no recording (and no SSH listener while
+    # sshGateway.recording.required is true).
+    bucket: ""
+    # Base URL of an S3-compatible store, https only, e.g.
+    # https://minio.storage.svc:9000. Empty = AWS S3 in the region.
+    endpoint: ""
+    region: us-east-1
+    # Key prefix inside the bucket (optional).
+    prefix: ""
+    # Path-style requests (most S3-compatible stores need them).
+    pathStyle: true
+    # Existing Secret holding the PEM CA bundle of the store (optional).
+    caSecret:
+      name: ""
+      key: ca.crt
+    # Existing Secret holding the access key pair, required with a bucket.
+    credentialsSecret:
+      name: ""
+      accessKeyKey: access-key
+      secretKeyKey: secret-key
+  # OpenBao: either a cluster your organization already operates, or one
+  # deployed separately from the official OpenBao chart (ADR-0007, ADR-0018).
+  # BastionOS never needs a root token: apply the policies it ships and give
+  # it a Kubernetes auth role.
+  openbao:
+    # Base URL, https only, e.g. https://openbao.openbao.svc:8200
+    addr: ""
+    # Overrides the TLS server name used for verification (optional).
+    tlsServerName: ""
+    # Existing Secret holding the PEM CA bundle that signs the OpenBao
+    # certificate. Empty = system roots only.
+    caSecret:
+      name: ""
+      key: ca.crt
+    # OpenBao namespace BastionOS lives in ("" = root namespace).
+    namespace: ""
+    auth:
+      # kubernetes (recommended) or jwt. Each Go component logs in with a
+      # projected service account token (audience below) and its own role.
+      # AppRole and TLS certificates are for Compose and VM installs.
+      method: kubernetes
+      # Audience of the projected token; the OpenBao role must expect it.
+      audience: openbao
+      # Auth mount path; empty = the method name.
+      mount: ""
+      # Role of each component: <rolePrefix><component>, e.g.
+      # bastionos-controlplane, bastionos-ssh-gateway, bastionos-db-gateway.
+      rolePrefix: bastionos-
+    # Mount paths, to fit an existing layout.
+    kvMount: bastionos-kv
+    transitMount: bastionos-transit
+    # PKI mount and role that issue the client certificates the database
+    # gateway presents to servers (ADR-0090).
+    pkiMount: bastionos-pki
+    pkiRole: db-client
+
+# Audit retention (ADR-0063): a CronJob purges the audit events older than
+# olderThan, once a day. It never purges an event an export destination has
+# not received, nor a chain that does not verify. It runs as the schema
+# owner (externalServices.postgres.migrations.user) with the control plane's
+# OpenBao identity, and needs externalServices.openbao. enabled: false keeps
+# every event.
+auditRetention:
+  enabled: true
+  # Days, at least 1d. 400d keeps more than a year of audits.
+  olderThan: 400d
+  # Cron schedule, in the cluster's time zone unless timeZone is set.
+  schedule: "17 3 * * *"
+  timeZone: ""
+
+# Retention of session recordings (ADR-0082): a CronJob that deletes the
+# objects of recordings that ended before olderThan and marks their rows
+# purged. Off by default, since a purge deletes recordings for good; it
+# needs externalServices.s3.
+recordingRetention:
+  enabled: false
+  # Days, at least 1d.
+  olderThan: 400d
+  schedule: "47 3 * * *"
+  timeZone: ""
+
+logLevel: info
+
+# Internal mTLS between gateways and the control plane (EP-PLAT-04).
+# Each Go component needs a kubernetes.io/tls Secret with tls.crt, tls.key
+# and ca.crt (the cert-manager format), whose certificate carries the SPIFFE
+# ID spiffe://<trustDomain>/<path> as its only URI SAN:
+#   controlplane -> controlplane, sshGateway -> gateway/ssh, dbGateway -> gateway/db
+# See docs/architecture/INTERNAL-MTLS.md for a cert-manager example.
+internalTLS:
+  enabled: false
+  trustDomain: bastionos
+  secrets:
+    controlplane: ""
+    sshGateway: ""
+    dbGateway: ""
+    # Identity "entry" (spiffe://<trustDomain>/entry), with relayEntry.
+    relayEntry: ""
+
+# Metrics and tracing (EP-PLAT-02, docs/architecture/OBSERVABILITY.md).
+observability:
+  metrics:
+    # Prometheus metrics on a dedicated port (9090) of each Go component,
+    # never on the API port.
+    enabled: true
+    # Namespaces whose pods may scrape :9090 (NetworkPolicy).
+    scraperNamespaceSelector:
+      kubernetes.io/metadata.name: monitoring
+    # Requires the Prometheus Operator CRDs.
+    serviceMonitor:
+      enabled: false
+      interval: 30s
+      labels: {}
+  tracing:
+    # OTLP/HTTP endpoint of an OpenTelemetry Collector, e.g.
+    # http://otel-collector.monitoring:4318. Empty disables trace export.
+    otlpEndpoint: ""
+    # Standard OTEL_TRACES_SAMPLER values; the default keeps 10% of new
+    # traces and follows the sampling decision of trusted callers.
+    sampler: parentbased_traceidratio
+    samplerArg: "0.1"
+
+serviceAccount:
+  # One ServiceAccount per component (<release>-bastionos-<component>), bound
+  # to one OpenBao role each. With create=false all components use "name".
+  create: true
+  name: ""
+  annotations: {}
+
+# Applied to every pod. Compatible with the "restricted" Pod Security Standard.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  privileged: false
+  capabilities:
+    drop: [ALL]
+
+networkPolicy:
+  # Restricts ingress to BastionOS pods. Egress is not restricted because
+  # gateways must reach customer targets.
+  enabled: true
+  # Namespace labels of the ingress controller allowed to reach the web UI
+  # and the control-plane API.
+  ingressControllerNamespaceSelector:
+    kubernetes.io/metadata.name: ingress-nginx
+
+ingress:
+  enabled: false
+  className: ""
+  host: bastion.example.com
+  annotations: {}
+  # Name of an existing TLS Secret (e.g. issued by cert-manager).
+  tlsSecretName: ""
+
+controlplane:
+  # One in Community (ADR-0114): a second instance waits, then fails.
+  # Several replicas are the Enterprise images'.
+  replicas: 1
+  image:
+    repository: bastionos-controlplane
+    tag: ""
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {memory: 512Mi}
+  drainDelay: 5s
+  shutdownTimeout: 25s
+  terminationGracePeriodSeconds: 40
+  # Browser sessions (ADR-0019). Browsers only keep the session cookie over
+  # HTTPS (or on localhost): serve the UI and API behind TLS.
+  session:
+    idleTimeout: 30m
+    maxLifetime: 12h
+    # Failed sign-in attempts a minute per client address and replica;
+    # successful ones are not counted (ADR-0019).
+    loginAttemptsPerMinute: 20
+  # CIDRs of the reverse proxies (ingress controller pods) allowed to set
+  # X-Forwarded-For. The client address feeds login rate limiting and logs;
+  # leave empty only if clients reach the control plane directly.
+  trustedProxies: []
+  # Address users reach the console at, e.g. https://bastion.example.com:
+  # the redirect URI of single sign-on is <publicURL>/api/v1/auth/sso/callback
+  # (ADR-0031). Empty: single sign-on is off.
+  publicURL: ""
+  # Tell administrators that a newer release is out (ADR-0107): twice a
+  # day the control plane reads BASTION_LATEST of the public installer
+  # (https://, nothing about the installation in the request). false for a
+  # cluster without Internet access: no outbound call at all.
+  updateCheck:
+    enabled: true
+    # Another copy of the installer (its BASTION_LATEST line), such as a
+    # mirror; "" is the public one.
+    url: ""
+  # Second factors (ADR-0022).
+  mfa:
+    # Holders of an administrative role must enrol an authenticator app.
+    requireAdmins: true
+    # Every user must enrol one too (ADR-0089). Users who sign in through
+    # an identity provider set to check the second factor itself
+    # (mfa: provider) are not asked again. false keeps the requirement to
+    # administrators.
+    requireUsers: true
+    # They must also sign in to the console with a security key or a
+    # passkey (ADR-0062): a code of the app only lets them register their
+    # first key. Needs requireAdmins and publicURL (with a host name).
+    requireAdminKeys: false
+    # What encrypts TOTP seeds: "local" (an AES-256 key from seedKeySecret,
+    # no dependency on OpenBao) or "openbao" (Transit key mfa-seeds).
+    seal: local
+    # Existing Secret holding the local key: 64 hexadecimal characters,
+    # e.g. created with `openssl rand -hex 32`. Required with seal=local
+    # while requireAdmins or requireUsers is true. Back it up: losing it means resetting
+    # every second factor.
+    seedKeySecret:
+      name: ""
+      key: seed-key
+  extraEnv: []
+  nodeSelector: {}
+  tolerations: []
+
+sshGateway:
+  # One in Community (ADR-0114): a second instance waits, then fails.
+  # Several replicas are the Enterprise images'.
+  replicas: 1
+  image:
+    repository: bastionos-ssh-gateway
+    tag: ""
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {memory: 512Mi}
+  # Long grace period lets interactive sessions end before the pod stops.
+  # Active sessions are NOT migrated to another replica.
+  drainDelay: 10s
+  shutdownTimeout: 300s
+  terminationGracePeriodSeconds: 330
+  # Host key of the SSH listener (EP-SSH-01), the same for every replica
+  # so that clients see one key. An existing Secret holding an OpenSSH or
+  # PKCS#8 PEM private key, for example:
+  #   ssh-keygen -t ed25519 -N '' -C bastionos -f ssh_host_key
+  #   kubectl create secret generic bastionos-ssh-host-key --from-file=ssh_host_key
+  # Empty name = no SSH listener. It needs internalTLS.enabled and
+  # externalServices.openbao.addr (the gateway refuses to start without them).
+  hostKeySecret:
+    name: ""
+    key: ssh_host_key
+  # How long an open SSH connection survives while the control plane does
+  # not answer its heartbeats (termination requests cannot reach the
+  # gateway meanwhile). "0" keeps connections open for any outage.
+  controlPlaneLossLimit: 15m
+  # Site connectors (ADR-0042, Enterprise Basic): a kubernetes.io/tls
+  # Secret with the certificate the sites check, for the name they dial.
+  # Empty name = no connector listener. The listener is the Enterprise
+  # gateway's (image.repository: bastionos-ssh-gateway-enterprise, loaded
+  # from the Enterprise archive, ADR-0111); the Community one ignores it. The listener is the service's connectorPort: the
+  # sites must reach it, without TLS termination on the way. A renewed
+  # certificate is read without a restart.
+  connectorTLSSecret: ""
+  # Remote desktops in the console (ADR-0067): RDP and VNC through Apache
+  # Guacamole's guacd, run as a sidecar of each gateway pod on its loopback.
+  # The desktops are recorded like SSH sessions. Needs hostKeySecret.
+  desktops:
+    enabled: true
+    guacd:
+      repository: guacamole/guacd
+      tag: 1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f
+      resources:
+        requests: {cpu: 100m, memory: 128Mi}
+        limits: {memory: 1Gi}
+  # Session recordings (EP-SSH-04): with externalServices.s3.bucket set,
+  # every session channel is recorded and a channel whose recording cannot
+  # start is refused.
+  recording:
+    # true: the SSH listener does not run without object storage.
+    required: true
+    # Encrypted recordings are written to a directory of the pod while
+    # their sessions run, then uploaded; one that object storage cannot
+    # take waits there (up to 15 min) and one given up on is kept there
+    # (ADR-0048). A gateway settles at start what it left there (ADR-0052).
+    # By default the directory is an emptyDir of this size: a restart of
+    # the container keeps it, the replacement of the pod (update, node
+    # drained, eviction) loses it.
+    sizeLimit: 2Gi
+    # A persistent volume per pod instead (ADR-0053): the SSH gateway runs
+    # as a StatefulSet, and a replaced pod finds its volume again. Needs a
+    # storage class with ReadWriteOnce volumes; size it for an outage of
+    # object storage. Volumes are kept when pods are removed or scaled
+    # down. Switching on an installed release replaces the Deployment.
+    persistence:
+      enabled: false
+      size: 10Gi
+      # Empty: the cluster's default storage class.
+      storageClass: ""
+  service:
+    # L4 service for native SSH clients:
+    #   ssh -p <sshPort> 'user#account@asset'@<address>
+    type: ClusterIP
+    sshPort: 2222
+    # Native RDP clients (ADR-0109), with remote desktops on: mstsc with
+    # the console's .rdp file. 0 turns the RDP listener off.
+    rdpPort: 3389
+    # Where they reach it from outside; empty = rdpPort.
+    publicRDPPort: ""
+    # Port of the connector listener, with connectorTLSSecret.
+    connectorPort: 8022
+    # Where clients reach this service from outside, as the console shows
+    # it in the SSH command: empty host = the console's own host name,
+    # empty port = sshPort (set it when a load balancer maps another port).
+    publicHost: ""
+    publicPort: ""
+    annotations: {}
+    externalTrafficPolicy: ""
+  extraEnv: []
+  nodeSelector: {}
+  tolerations: []
+
+# Relay entry (ADR-0043, Enterprise Basic): dials out to the access relays
+# declared in the console and serves what they carry. Its image and the
+# SSH gateway's entry listener are the Enterprise archive's (ADR-0111): set
+# sshGateway.image.repository to bastionos-ssh-gateway-enterprise. SSH goes to the SSH gateway's entry
+# listener; HTTPS ends here, with the certificate of the public name, and
+# goes to the console. It opens no port to clients. Until members can be
+# marked external, everything through a relay is refused.
+relayEntry:
+  enabled: false
+  replicas: 2
+  image:
+    repository: bastionos-relay-entry-enterprise
+    tag: ""
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+  drainDelay: 5s
+  shutdownTimeout: 15s
+  terminationGracePeriodSeconds: 30
+  # The entry's own key, the same for every replica: every relay is
+  # started with its public half. An existing Secret holding an OpenSSH
+  # or PKCS#8 PEM private key, for example:
+  #   ssh-keygen -t ed25519 -N '' -C bastionos-entry -f entry_key
+  #   kubectl create secret generic bastionos-relay-entry-key --from-file=entry_key
+  # Required with enabled; it needs internalTLS.enabled, with
+  # internalTLS.secrets.relayEntry, and sshGateway.hostKeySecret.
+  keySecret:
+    name: ""
+    key: entry_key
+  # A kubernetes.io/tls Secret with the certificate of the public name users
+  # reach through the relays. Empty = web channels are refused (SSH only).
+  webTLSSecret: ""
+  extraEnv: []
+  nodeSelector: {}
+  tolerations: []
+
+dbGateway:
+  # One in Community (ADR-0114): a second instance waits, then fails.
+  # Several replicas are the Enterprise images'.
+  replicas: 1
+  image:
+    repository: bastionos-db-gateway
+    tag: ""
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {memory: 512Mi}
+  drainDelay: 10s
+  shutdownTimeout: 300s
+  terminationGracePeriodSeconds: 330
+  # A kubernetes.io/tls Secret with the certificate database clients see
+  # (ADR-0032, ADR-0033: clients must use TLS). Empty name = no listener.
+  # It needs internalTLS.enabled and externalServices.openbao.addr.
+  postgresTLSSecret: ""
+  # With postgresTLSSecret, also listen for MySQL and MariaDB clients
+  # (ADR-0033), with the same certificate.
+  mysqlEnabled: true
+  # With postgresTLSSecret, also listen for Redis and Valkey clients
+  # (ADR-0060), with the same certificate.
+  redisEnabled: true
+  # The link to Redis servers, which speak TLS on their port or not at
+  # all: require (the default, PT2-04), verify-full (with
+  # serverCAConfigMap, as above), or off for servers without TLS (the
+  # account's password then crosses the link in clear).
+  redisServerTLS: "require"
+  # With postgresTLSSecret, also listen for MongoDB clients (ADR-0064),
+  # with the same certificate.
+  mongodbEnabled: true
+  # The link to MongoDB servers, which speak TLS on their port or not at
+  # all: off (the SCRAM sign-in never sends the password, but commands and
+  # documents cross the link in clear), require, or verify-full (with
+  # serverCAConfigMap, as above).
+  mongodbServerTLS: "off"
+  # The parameter values of executions of prepared statements, in their
+  # records (ADR-0068): truncated (each value up to 256 bytes, the values
+  # of a statement naming a credential as ***) or off (how many only).
+  recordParameters: truncated
+  # The largest export of the SQL workbench, in MiB (ADR-0093); 0 for no
+  # limit. Exports need the access policy action export.
+  workbenchExportMaxMB: 256
+  # With postgresTLSSecret, also listen for SQL Server clients (ADR-0065),
+  # with the same certificate. The link to SQL Server is always TLS (its
+  # sign-in carries the account's password), verified as serverTLS says.
+  sqlserverEnabled: true
+  # With postgresTLSSecret, also listen for Oracle thin clients (ADR-0110):
+  # JDBC thin, python-oracledb, go-ora, over TCPS with the same certificate,
+  # the service name and the token from the console. OCI clients (sqlplus)
+  # are refused.
+  oracleEnabled: true
+  # With postgresTLSSecret, also listen for Kubernetes clients (ADR-0072),
+  # kubectl with a kubeconfig from the console, with the same certificate.
+  # API servers are always verified, against the account's authority or
+  # the system's roots.
+  kubernetesEnabled: true
+  # The streams of kubectl exec and attach (ADR-0084), recorded like SSH
+  # sessions in externalServices.s3.bucket, over WebSocket only (kubectl
+  # 1.30 or later). A stream whose recording cannot start is refused.
+  recording:
+    # true: the Kubernetes listener does not run without object storage;
+    # false runs exec and attach unrecorded without it (their command
+    # recorded).
+    required: true
+    # The pod's directory for recordings not settled yet (an emptyDir).
+    sizeLimit: 1Gi
+  # With postgresTLSSecret, also serve the SQL workbench of the console
+  # (ADR-0073) for the PostgreSQL, MySQL and SQL Server listeners, at
+  # /sql/ws through the ingress.
+  workbenchEnabled: true
+  # The link to database servers: prefer (TLS when offered, certificate not
+  # verified), require (TLS, not verified) or verify-full (certificate
+  # verified for the asset's address, against the PEM certificates under
+  # the key ca.crt of serverCAConfigMap, or the system's roots).
+  serverTLS: prefer
+  serverCAConfigMap: ""
+  # How long an open database session survives while the control plane
+  # does not answer its heartbeats; "0" never ends it.
+  controlPlaneLossLimit: 15m
+  service:
+    # L4 service for native database clients (PostgreSQL, MySQL, Redis,
+    # MongoDB, SQL Server, Oracle) and Kubernetes clients.
+    type: ClusterIP
+    postgresPort: 15432
+    mysqlPort: 13306
+    redisPort: 16379
+    mongodbPort: 17017
+    sqlserverPort: 11433
+    oraclePort: 12484
+    kubernetesPort: 16443
+    # Where database clients reach this service, shown with connection
+    # tokens: empty host = the console's own host name, empty port =
+    # postgresPort (set it when a load balancer maps another port).
+    publicHost: ""
+    publicPort: ""
+    # The same for MySQL and MariaDB clients: empty = mysqlPort.
+    publicMySQLPort: ""
+    # The same for Redis and Valkey clients: empty = redisPort.
+    publicRedisPort: ""
+    # The same for MongoDB clients: empty = mongodbPort.
+    publicMongoDBPort: ""
+    # The same for SQL Server clients: empty = sqlserverPort.
+    publicSQLServerPort: ""
+    # The same for Oracle clients: empty = oraclePort.
+    publicOraclePort: ""
+    # The same for Kubernetes clients: empty = kubernetesPort.
+    publicKubernetesPort: ""
+    # A ConfigMap whose key ca.crt holds the authority of the certificate
+    # of postgresTLSSecret, written into each kubeconfig so that kubectl
+    # trusts the gateway; empty: kubectl uses the system's roots.
+    publicCAConfigMap: ""
+    annotations: {}
+    externalTrafficPolicy: ""
+    # A PostgreSQL cancel request arrives on a new connection and only the
+    # replica that holds the session can forward it: ClientIP sends a
+    # client's connections to the same replica. Behind a load balancer,
+    # externalTrafficPolicy: Local keeps the client's address visible.
+    sessionAffinity: ClientIP
+  extraEnv: []
+  nodeSelector: {}
+  tolerations: []
+
+web:
+  replicas: 2
+  image:
+    repository: bastionos-web
+    tag: ""
+  resources:
+    requests: {cpu: 50m, memory: 32Mi}
+    limits: {memory: 128Mi}
+  terminationGracePeriodSeconds: 30
+  nodeSelector: {}
+  tolerations: []
+
+# Premium modules (ADR-0075), off by default. Each runs beside the
+# control plane, which reaches it over internal mTLS (internalTLS.enabled is
+# required), and keeps its own database on externalServices.postgres's
+# server, with the same sslMode and CA: create the database and its owner
+# beforehand; the module migrates it at start. A module the license does
+# not entitle stays read-only.
+#   tlsSecret: kubernetes.io/tls Secret (tls.crt, tls.key, ca.crt) of the
+#   core's internal CA, naming spiffe://<trustDomain>/module/<id> as its
+#   only URI SAN (docs/architecture/INTERNAL-MTLS.md).
+premiumModules:
+  # Registry of the premium images; empty = global.imageRegistry.
+  imageRegistry: ""
+  # Access Workflow: access requests and their approvals (premium ADR-0002).
+  accessWorkflow:
+    enabled: false
+    replicas: 2
+    image:
+      repository: bastionos-access-workflow
+      tag: ""
+    database:
+      name: access_workflow
+      # Owner of the module's database (it applies its own migrations).
+      user: access_workflow
+      passwordSecret:
+        name: ""
+        key: password
+    tlsSecret: ""
+    resources:
+      requests: {cpu: 20m, memory: 32Mi}
+      limits: {memory: 256Mi}
+    terminationGracePeriodSeconds: 30
+    nodeSelector: {}
+    tolerations: []
+    extraEnv: []
+  # Secrets Autopilot: scheduled rotations (premium ADR-0003).
+  secretsAutopilot:
+    enabled: false
+    replicas: 2
+    image:
+      repository: bastionos-secrets-autopilot
+      tag: ""
+    database:
+      name: secrets_autopilot
+      # Owner of the module's database (it applies its own migrations).
+      user: secrets_autopilot
+      passwordSecret:
+        name: ""
+        key: password
+    tlsSecret: ""
+    resources:
+      requests: {cpu: 20m, memory: 32Mi}
+      limits: {memory: 256Mi}
+    terminationGracePeriodSeconds: 30
+    nodeSelector: {}
+    tolerations: []
+    extraEnv: []
+  # Infrastructure Discovery: NetBox, Proxmox, vCenter and cloud imports
+  # (premium ADR-0004, ADR-0007). It dials those sources: egress is not
+  # restricted.
+  infrastructureDiscovery:
+    enabled: false
+    replicas: 2
+    image:
+      repository: bastionos-infrastructure-discovery
+      tag: ""
+    database:
+      name: infrastructure_discovery
+      # Owner of the module's database (it applies its own migrations).
+      user: infrastructure_discovery
+      passwordSecret:
+        name: ""
+        key: password
+    tlsSecret: ""
+    # Secret holding 32 random bytes, base64 or hex, that seal the sources'
+    # credentials in the database: back it up with the database, which is
+    # useless without it.
+    sealKeySecret:
+      name: ""
+      key: seal-key
+    resources:
+      requests: {cpu: 20m, memory: 32Mi}
+      limits: {memory: 256Mi}
+    terminationGracePeriodSeconds: 30
+    nodeSelector: {}
+    tolerations: []
+    extraEnv: []
+  # Compliance Center: recertification campaigns and evidence (premium
+  # ADR-0005).
+  complianceCenter:
+    enabled: false
+    replicas: 2
+    image:
+      repository: bastionos-compliance-center
+      tag: ""
+    database:
+      name: compliance_center
+      # Owner of the module's database (it applies its own migrations).
+      user: compliance_center
+      passwordSecret:
+        name: ""
+        key: password
+    tlsSecret: ""
+    resources:
+      requests: {cpu: 20m, memory: 32Mi}
+      limits: {memory: 256Mi}
+    terminationGracePeriodSeconds: 30
+    nodeSelector: {}
+    tolerations: []
+    extraEnv: []
+  # Operations & HA: incidents and recovery drills (premium ADR-0006).
+  operationsHA:
+    enabled: false
+    replicas: 2
+    image:
+      repository: bastionos-operations-ha
+      tag: ""
+    database:
+      name: operations_ha
+      # Owner of the module's database (it applies its own migrations).
+      user: operations_ha
+      passwordSecret:
+        name: ""
+        key: password
+    tlsSecret: ""
+    resources:
+      requests: {cpu: 20m, memory: 32Mi}
+      limits: {memory: 256Mi}
+    terminationGracePeriodSeconds: 30
+    nodeSelector: {}
+    tolerations: []
+    extraEnv: []
+  # Security Intelligence: anomaly rules and account risks (premium ADR-0008).
+  securityIntelligence:
+    enabled: false
+    replicas: 2
+    image:
+      repository: bastionos-security-intelligence
+      tag: ""
+    database:
+      name: security_intelligence
+      # Owner of the module's database (it applies its own migrations).
+      user: security_intelligence
+      passwordSecret:
+        name: ""
+        key: password
+    tlsSecret: ""
+    resources:
+      requests: {cpu: 20m, memory: 64Mi}
+      limits: {memory: 256Mi}
+    terminationGracePeriodSeconds: 30
+    nodeSelector: {}
+    tolerations: []
+    extraEnv: []

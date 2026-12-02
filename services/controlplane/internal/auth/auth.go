@@ -1,0 +1,1103 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2026 Lefeuvre IT Systems
+
+// Package auth implements local password authentication and browser
+// sessions for the control plane (EP-IAM-02, ADR-0019).
+//
+// Passwords are stored as Argon2id hashes and only for local users.
+// Sessions are opaque tokens: the cookie carries 32 random bytes, the
+// database keeps their SHA-256. Users, passwords and sessions are global to
+// the installation (ADR-0004); requests name the organization they act in. Every failure
+// of a login is reported as ErrInvalidCredentials; the real reason is
+// logged, never returned.
+package auth
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/su2626/bastionos/libs/go/platform/config"
+	"github.com/su2626/bastionos/services/controlplane/internal/audit"
+	"github.com/su2626/bastionos/services/controlplane/internal/iam"
+	"github.com/su2626/bastionos/services/controlplane/internal/store"
+)
+
+// CookieName is the session cookie. The __Host- prefix makes browsers
+// refuse it unless it is Secure, host-only and scoped to Path=/.
+const CookieName = "__Host-bastionos_session"
+
+// CSRFHeader carries the session's CSRF token on state-changing requests.
+const CSRFHeader = "X-CSRF-Token"
+
+// Errors returned to callers.
+var (
+	ErrInvalidCredentials = errors.New("invalid credentials")
+	ErrUnauthenticated    = errors.New("not authenticated")
+	ErrRateLimited        = errors.New("too many attempts")
+)
+
+// Config holds the session and lockout settings.
+type Config struct {
+	IdleTimeout      time.Duration
+	MaxLifetime      time.Duration
+	LockoutThreshold int
+	LockoutDuration  time.Duration
+	// AttemptsPerMinute bounds the failed login attempts per client
+	// address and replica (a successful one is given back).
+	AttemptsPerMinute int
+	// HashConcurrency bounds simultaneous Argon2id computations.
+	HashConcurrency int
+	HashWait        time.Duration
+	// RequireAdminMFA makes holders of an administrative role enrol a
+	// second factor before using their session (ADR-0022).
+	RequireAdminMFA bool
+	// RequireAdminKeys makes holders of an administrative role use a
+	// security key in the web console (ADR-0062): a code of their
+	// authenticator app only lets them register their first key. It needs
+	// RequireAdminMFA.
+	RequireAdminKeys bool
+	// RequireUserMFA makes every user who signs in with a password, or
+	// through an identity provider that does not check the second factor
+	// itself, enrol one (ADR-0089). A provider set to check it (MFA
+	// "provider") is not asked again.
+	RequireUserMFA bool
+	// PartialLifetime bounds a session waiting for its second factor.
+	PartialLifetime time.Duration
+}
+
+// DefaultConfig returns the ADR-0019 defaults.
+func DefaultConfig() Config {
+	return Config{
+		IdleTimeout:       30 * time.Minute,
+		MaxLifetime:       12 * time.Hour,
+		LockoutThreshold:  10,
+		LockoutDuration:   15 * time.Minute,
+		AttemptsPerMinute: 20,
+		HashConcurrency:   2,
+		HashWait:          5 * time.Second,
+		RequireAdminMFA:   true,
+		RequireUserMFA:    true,
+		PartialLifetime:   10 * time.Minute,
+	}
+}
+
+// LoadConfig reads BASTION_SESSION_IDLE_TIMEOUT,
+// BASTION_SESSION_MAX_LIFETIME, BASTION_MFA_REQUIRE_ADMINS,
+// BASTION_MFA_REQUIRE_USERS, BASTION_MFA_REQUIRE_ADMIN_KEYS and BASTION_LOGIN_ATTEMPTS_PER_MINUTE
+// over the defaults.
+func LoadConfig(l *config.Loader) Config {
+	c := DefaultConfig()
+	c.RequireAdminMFA = l.Bool("MFA_REQUIRE_ADMINS", c.RequireAdminMFA)
+	c.RequireUserMFA = l.Bool("MFA_REQUIRE_USERS", c.RequireUserMFA)
+	c.RequireAdminKeys = l.Bool("MFA_REQUIRE_ADMIN_KEYS", c.RequireAdminKeys)
+	if c.RequireAdminKeys && !c.RequireAdminMFA {
+		l.Fail("BASTION_MFA_REQUIRE_ADMIN_KEYS needs BASTION_MFA_REQUIRE_ADMINS: a security key is added to an authenticator app")
+	}
+	c.AttemptsPerMinute = l.Int("LOGIN_ATTEMPTS_PER_MINUTE", c.AttemptsPerMinute)
+	if c.AttemptsPerMinute < 1 || c.AttemptsPerMinute > 10000 {
+		l.Fail("BASTION_LOGIN_ATTEMPTS_PER_MINUTE: need 1 to 10000")
+	}
+	c.IdleTimeout = l.Duration("SESSION_IDLE_TIMEOUT", c.IdleTimeout)
+	c.MaxLifetime = l.Duration("SESSION_MAX_LIFETIME", c.MaxLifetime)
+	if c.IdleTimeout < time.Minute || c.MaxLifetime < c.IdleTimeout || c.MaxLifetime > 7*24*time.Hour {
+		l.Fail("BASTION_SESSION_IDLE_TIMEOUT / BASTION_SESSION_MAX_LIFETIME: need 1m <= idle <= max <= 168h")
+	}
+	return c
+}
+
+// Service authenticates users and manages their sessions.
+type Service struct {
+	db      *store.DB
+	iam     *iam.Store
+	cfg     Config
+	hasher  *hasher
+	limiter *limiter
+	log     *slog.Logger
+	now     func() time.Time
+	// dummy is verified when there is no real hash, so a login costs the
+	// same whether or not the account exists.
+	dummy string
+	// Admin reports whether a user holds an administrative role; nil means
+	// nobody does, and no second factor is enforced (RequireAdminMFA,
+	// RequireUserMFA): it is set only when seeds can be sealed.
+	Admin func(ctx context.Context, user uuid.UUID) (bool, error)
+	// External checks the password of a user an external directory owns
+	// (ADR-0030). It reports false when none owns the user, who then logs
+	// in with a local password. Otherwise a nil error accepts the
+	// password and a *directory.Refusal (any error with a Reason) refuses
+	// it. nil means no directory.
+	External func(ctx context.Context, user uuid.UUID, password string) (bool, error)
+	// RemoteFactor reports whether a second factor checked elsewhere
+	// (RADIUS, ADR-0102) is asked of every user who signs in with a
+	// password, whether or not they have an authenticator app. nil means
+	// none.
+	RemoteFactor func(ctx context.Context) (bool, error)
+}
+
+// refusal is the shape of an external refusal: a reason for the audit
+// trail.
+type refusal interface {
+	error
+	RefusalReason() string
+}
+
+// methodRefusal is a refusal that names its method ("ldap" otherwise).
+type methodRefusal interface {
+	RefusalMethod() string
+}
+
+// New returns a service. It computes one hash for timing equalization.
+func New(ctx context.Context, db *store.DB, cfg Config, log *slog.Logger) (*Service, error) {
+	s := &Service{
+		db: db, iam: iam.New(db), cfg: cfg, log: log, now: func() time.Time { return time.Now().UTC() },
+		hasher:  newHasher(cfg.HashConcurrency, cfg.HashWait),
+		limiter: newLimiter(cfg.AttemptsPerMinute, time.Minute),
+	}
+	dummy, err := s.hasher.hash(ctx, rand.Text())
+	if err != nil {
+		return nil, err
+	}
+	s.dummy = dummy
+	return s, nil
+}
+
+// Client describes where a request comes from.
+type Client struct {
+	Address   string
+	UserAgent string
+	// Relay is the access relay the request came through (ADR-0043),
+	// uuid.Nil from inside. A session opened through a relay is marked
+	// with it.
+	Relay uuid.UUID
+	// Terminal marks a sign-in from an SSH client through the gateway,
+	// where no security key can answer (ADR-0062).
+	Terminal bool
+}
+
+// Session is an authenticated browser session.
+type Session struct {
+	ID            uuid.UUID
+	UserID        uuid.UUID
+	CSRFToken     string
+	CreatedAt     time.Time
+	IdleExpiresAt time.Time
+	ExpiresAt     time.Time
+	// MFAAt is when the second factor was checked; nil for a session
+	// opened with a password alone.
+	MFAAt *time.Time
+	// SecondFactor is how the second factor was checked (a Factor*
+	// constant); empty without one, and for sessions older than the
+	// column.
+	SecondFactor string
+	// RelayID is the access relay the session was opened through
+	// (ADR-0043), for its whole life; nil for a session opened inside.
+	RelayID *uuid.UUID
+}
+
+// Second-factor states of a session (ADR-0022).
+const (
+	// MFAComplete: nothing more is needed.
+	MFAComplete = "complete"
+	// MFAVerify: the user has a TOTP and must give a code.
+	MFAVerify = "verify"
+	// MFAEnroll: the user is an administrator and must enrol a TOTP.
+	MFAEnroll = "enroll"
+	// MFAEnrollKey: the user is an administrator who must use a security
+	// key and signed in with a code of the app: the session may only
+	// register a key (ADR-0062).
+	MFAEnrollKey = "enroll_key"
+)
+
+// How a session's second factor was checked (sessions.second_factor).
+const (
+	FactorTOTP     = "totp"
+	FactorRecovery = "recovery_code"
+	FactorWebAuthn = "webauthn"
+	FactorProvider = "provider"
+	// FactorTerminal is a code typed in an SSH client through the gateway.
+	FactorTerminal = "terminal"
+	// FactorRADIUS is the code of a token checked by the RADIUS servers
+	// (ADR-0102).
+	FactorRADIUS = "radius"
+)
+
+// Principal is the authenticated caller of a request.
+type Principal struct {
+	Session Session
+	User    iam.User
+	// MFA is the session's second-factor state: until it is MFAComplete,
+	// the session may only complete it (or log out).
+	MFA string
+}
+
+type credential struct {
+	hash        string
+	changedAt   time.Time
+	failed      int
+	lockedUntil *time.Time
+}
+
+// Login checks a local user's password and opens a session. It returns
+// the cookie value to set. A successful login does not count against the
+// client address's attempt limit.
+func (s *Service) Login(ctx context.Context, username, password string, c Client) (string, Principal, error) {
+	a, ok := s.Attempt(c)
+	if !ok {
+		s.log.Warn("login rate limited", "client_address", c.Address)
+		return "", Principal{}, ErrRateLimited
+	}
+	cookie, p, err := s.login(ctx, username, password, c)
+	if err == nil {
+		s.Succeeded(a, 0)
+	}
+	return cookie, p, err
+}
+
+func (s *Service) login(ctx context.Context, username, password string, c Client) (string, Principal, error) {
+	user, cred, err := s.lookup(ctx, username)
+	if err != nil {
+		return "", Principal{}, err
+	}
+	// A refused attempt is audited with a reason code; the client is only
+	// told that the credentials are invalid.
+	failed := func(reason string) audit.Event {
+		actor := audit.Actor{Type: audit.ActorAnonymous, Display: truncate(username, 128)}
+		if user != nil {
+			actor = audit.UserActor(user.ID, user.Username)
+		}
+		return audit.Event{
+			Schema: audit.LoginFailed, Org: store.SystemOrgID, Actor: &actor, Outcome: audit.Failure,
+			Data: relayData(map[string]any{"method": "local", "reason": strings.ReplaceAll(reason, " ", "_"), "source_ip": c.Address}, c),
+		}
+	}
+	// fail audits a refusal that changed nothing, in its own transaction.
+	fail := func(reason string, attrs ...any) (string, Principal, error) {
+		s.log.Info("login failed", append([]any{"reason", reason, "client_address", c.Address}, attrs...)...)
+		if err := s.writeLogin(ctx, failed(reason)); err != nil {
+			return "", Principal{}, err
+		}
+		return "", Principal{}, ErrInvalidCredentials
+	}
+	encoded := s.dummy
+	if cred != nil {
+		encoded = cred.hash
+	}
+	// Always pay for one verification, so the response time does not tell
+	// whether the account exists, is locked or has a password.
+	ok, rehash, err := s.hasher.verify(ctx, encoded, password)
+	if err != nil {
+		return "", Principal{}, err
+	}
+	now := s.now()
+	switch {
+	case user == nil:
+		return fail("unknown user")
+	case user.Status != iam.StatusActive:
+		return fail("user disabled", "user_id", user.ID)
+	}
+	// Through a relay, only an external member of the relay's organization
+	// comes in (ADR-0043). Checked before the password is (and after the
+	// same work as for any refusal), and answered like a wrong password:
+	// from outside, an inside account's password cannot be tried.
+	if c.Relay != uuid.Nil {
+		_, reason, err := s.RelayCheck(ctx, user.ID, c.Relay)
+		if err != nil {
+			return "", Principal{}, err
+		}
+		if reason != "" {
+			return fail(reason, "user_id", user.ID, "relay_id", c.Relay)
+		}
+	}
+	// A user a directory owns proves their password to it, never to a
+	// local hash: disabled or removed there, they cannot log in here.
+	if s.External != nil {
+		// Locked (by wrong second-factor codes, for a directory user): the
+		// directory is not even asked.
+		var locked bool
+		if err := s.db.InSystem(ctx, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, lockedQuery, user.ID, now).Scan(&locked)
+		}); err != nil {
+			return "", Principal{}, err
+		}
+		if locked {
+			return fail("account locked", "user_id", user.ID)
+		}
+	}
+	if s.External != nil {
+		external, err := s.External(ctx, user.ID, password)
+		var r refusal
+		switch {
+		case errors.As(err, &r):
+			// The directory keeps its own lockout: nothing is counted here.
+			method := "ldap"
+			if m, ok := r.(methodRefusal); ok {
+				method = m.RefusalMethod()
+			}
+			s.log.Info("login failed", "reason", r.RefusalReason(), "client_address", c.Address, "user_id", user.ID, "method", method)
+			ev := failed(r.RefusalReason())
+			ev.Data["method"] = method
+			if err := s.writeLogin(ctx, ev); err != nil {
+				return "", Principal{}, err
+			}
+			return "", Principal{}, ErrInvalidCredentials
+		case err != nil:
+			return "", Principal{}, err
+		case external:
+			return s.loginOpened(ctx, *user, credential{}, "", c, "ldap", fail)
+		}
+	}
+	switch {
+	case cred == nil:
+		return fail("no local password", "user_id", user.ID)
+	case cred.lockedUntil != nil && now.Before(*cred.lockedUntil):
+		return fail("account locked", "user_id", user.ID)
+	case !ok:
+		// The failure counter, the lockout and their audit event commit
+		// together.
+		ev := failed("wrong password")
+		locked, err := s.recordFailure(ctx, user.ID, cred.changedAt, ev)
+		if err != nil {
+			return "", Principal{}, err
+		}
+		if locked {
+			s.log.Warn("account locked after repeated failures", "user_id", user.ID)
+		}
+		s.log.Info("login failed", "reason", "wrong password", "client_address", c.Address, "user_id", user.ID)
+		return "", Principal{}, ErrInvalidCredentials
+	}
+	var newHash string
+	if rehash {
+		if newHash, err = s.hasher.hash(ctx, password); err != nil {
+			return "", Principal{}, err
+		}
+	}
+	return s.loginOpened(ctx, *user, *cred, newHash, c, "local", fail)
+}
+
+// loginOpened opens the session of a user whose password was accepted by
+// method ("local", or "ldap" for a directory).
+func (s *Service) loginOpened(ctx context.Context, user iam.User, cred credential, newHash string, c Client, method string,
+	fail func(reason string, attrs ...any) (string, Principal, error)) (string, Principal, error) {
+	state, err := s.mfaState(ctx, user.ID, Session{}, nil)
+	if err != nil {
+		return "", Principal{}, err
+	}
+	// From outside, a password alone is not enough: the user needs a
+	// second factor (ADR-0043).
+	if c.Relay != uuid.Nil && state != MFAVerify {
+		return fail(relayNoSecondFactor, "user_id", user.ID, "relay_id", c.Relay)
+	}
+	cookie, sess, err := s.openSession(ctx, user, cred.changedAt, newHash, c, state != MFAComplete, method, nil, nil, "")
+	switch {
+	case errors.Is(err, errPasswordChanged):
+		return fail("password changed during login", "user_id", user.ID)
+	case errors.Is(err, errUserDisabled):
+		return fail("user disabled during login", "user_id", user.ID)
+	case err != nil:
+		return "", Principal{}, err
+	}
+	s.log.Info("login succeeded", "user_id", user.ID, "session_id", sess.ID, "client_address", c.Address, "mfa", state, "method", method)
+	return cookie, Principal{Session: sess, User: user, MFA: state}, nil
+}
+
+// OpenExternal opens the session of user, whom an identity provider has
+// just authenticated by method ("oidc"). When delegated, the provider's
+// authentication stands for the second factor (MFA delegated to the
+// provider); otherwise the BastionOS second factor applies as after a
+// password. extra goes into the audit event. A disabled or locked user is
+// refused (ErrInvalidCredentials, audited).
+func (s *Service) OpenExternal(ctx context.Context, user iam.User, method string, delegated bool, extra map[string]any, c Client) (string, Principal, error) {
+	if user.Status != iam.StatusActive {
+		return "", Principal{}, s.Refused(ctx, method, "user disabled", &user, "", extra, c)
+	}
+	if c.Relay != uuid.Nil {
+		// Through a relay (ADR-0043), the same rule as with a password:
+		// an external member of the relay's organization, not frozen.
+		_, reason, err := s.RelayCheck(ctx, user.ID, c.Relay)
+		if err != nil {
+			return "", Principal{}, err
+		}
+		if reason != "" {
+			return "", Principal{}, s.Refused(ctx, method, reason, &user, "", extra, c)
+		}
+	}
+	now := s.now()
+	var locked bool
+	if err := s.db.InSystem(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, lockedQuery, user.ID, now).Scan(&locked)
+	}); err != nil {
+		return "", Principal{}, err
+	}
+	if locked {
+		return "", Principal{}, s.Refused(ctx, method, "account locked", &user, "", extra, c)
+	}
+	state, mfaAt := MFAComplete, &now
+	data := map[string]any{}
+	for k, v := range extra {
+		data[k] = v
+	}
+	if delegated {
+		data["second_factor"] = "provider"
+	} else {
+		mfaAt = nil
+		var err error
+		if state, err = s.mfaState(ctx, user.ID, Session{}, nil); err != nil {
+			return "", Principal{}, err
+		}
+		// From outside, without the provider's second factor, the user
+		// needs their own.
+		if c.Relay != uuid.Nil && state != MFAVerify {
+			return "", Principal{}, s.Refused(ctx, method, relayNoSecondFactor, &user, "", extra, c)
+		}
+	}
+	factor := ""
+	if delegated {
+		factor = FactorProvider
+	}
+	cookie, sess, err := s.openSession(ctx, user, time.Time{}, "", c, state != MFAComplete, method, mfaAt, data, factor)
+	switch {
+	case errors.Is(err, errUserDisabled):
+		return "", Principal{}, s.Refused(ctx, method, "user disabled during login", &user, "", extra, c)
+	case err != nil:
+		return "", Principal{}, err
+	}
+	s.log.Info("login succeeded", "user_id", user.ID, "session_id", sess.ID, "client_address", c.Address, "mfa", state, "method", method)
+	return cookie, Principal{Session: sess, User: user, MFA: state}, nil
+}
+
+// Refused audits a login refused by method for reason (user when known,
+// display otherwise) and returns ErrInvalidCredentials.
+func (s *Service) Refused(ctx context.Context, method, reason string, user *iam.User, display string, extra map[string]any, c Client) error {
+	actor := audit.Actor{Type: audit.ActorAnonymous, Display: truncate(display, 128)}
+	if user != nil {
+		actor = audit.UserActor(user.ID, user.Username)
+	}
+	data := relayData(map[string]any{"method": method, "reason": strings.ReplaceAll(reason, " ", "_"), "source_ip": c.Address}, c)
+	for k, v := range extra {
+		data[k] = v
+	}
+	s.log.Info("login failed", "reason", reason, "client_address", c.Address, "method", method)
+	if err := s.writeLogin(ctx, audit.Event{
+		Schema: audit.LoginFailed, Org: store.SystemOrgID, Actor: &actor, Outcome: audit.Failure, Data: data,
+	}); err != nil {
+		return err
+	}
+	return ErrInvalidCredentials
+}
+
+// mfaState returns the second-factor state of sess, a session of user.
+// Without a checked second factor: verify when the user has a confirmed
+// TOTP (hasTOTP, looked up when nil), enroll when an administrator must
+// enrol. With one: enroll_key when an administrator who must use a
+// security key gave a code of the app in the console (ADR-0062), until
+// this session registers a key (it is then marked FactorWebAuthn);
+// complete otherwise.
+func (s *Service) mfaState(ctx context.Context, user uuid.UUID, sess Session, hasTOTP *bool) (string, error) {
+	if sess.MFAAt != nil {
+		if !s.cfg.RequireAdminKeys || (sess.SecondFactor != FactorTOTP && sess.SecondFactor != FactorRADIUS) {
+			return MFAComplete, nil
+		}
+		required, err := s.KeyRequired(ctx, user)
+		if err != nil || !required {
+			return MFAComplete, err
+		}
+		return MFAEnrollKey, nil
+	}
+	if hasTOTP == nil {
+		var has bool
+		if err := s.db.InSystem(ctx, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM user_totp WHERE user_id = $1 AND confirmed_at IS NOT NULL)", user).Scan(&has)
+		}); err != nil {
+			return "", err
+		}
+		hasTOTP = &has
+	}
+	if *hasTOTP {
+		return MFAVerify, nil
+	}
+	if s.RemoteFactor != nil {
+		on, err := s.RemoteFactor(ctx)
+		if err != nil {
+			return "", err
+		}
+		if on {
+			return MFAVerify, nil
+		}
+	}
+	required, err := s.MFARequired(ctx, user)
+	if err != nil {
+		return "", err
+	}
+	if required {
+		return MFAEnroll, nil
+	}
+	return MFAComplete, nil
+}
+
+// MFARequired reports whether user must keep a second factor: anyone
+// while RequireUserMFA is on (ADR-0089), an administrator while
+// RequireAdminMFA is on. Sessions whose second factor the identity
+// provider checked are complete without asking.
+func (s *Service) MFARequired(ctx context.Context, user uuid.UUID) (bool, error) {
+	switch {
+	case s.Admin == nil:
+		return false, nil
+	case s.cfg.RequireUserMFA:
+		return true, nil
+	case !s.cfg.RequireAdminMFA:
+		return false, nil
+	}
+	return s.Admin(ctx, user)
+}
+
+// AdminRequired reports whether user must keep a second factor because
+// they hold an administrative role (RequireAdminMFA): only those must use
+// a security key (ADR-0062).
+func (s *Service) AdminRequired(ctx context.Context, user uuid.UUID) (bool, error) {
+	if !s.cfg.RequireAdminMFA || s.Admin == nil {
+		return false, nil
+	}
+	return s.Admin(ctx, user)
+}
+
+// KeyRequired reports whether user must use a security key in the web
+// console: an administrator while RequireAdminKeys is on (ADR-0062).
+func (s *Service) KeyRequired(ctx context.Context, user uuid.UUID) (bool, error) {
+	if !s.cfg.RequireAdminKeys {
+		return false, nil
+	}
+	return s.AdminRequired(ctx, user)
+}
+
+// Attempt is an attempt charged against its client address's limit.
+type Attempt struct {
+	address string
+	charged time.Time
+}
+
+// Attempt charges an authentication step (a login, a second factor, a
+// single sign-on's start or end) against the client address's limit and
+// reports whether it is within it.
+func (s *Service) Attempt(c Client) (Attempt, bool) {
+	charged, ok := s.limiter.allow(c.Address, s.now())
+	return Attempt{address: c.Address, charged: charged}, ok
+}
+
+// AllowAttempt is Attempt for a step that is never given back.
+func (s *Service) AllowAttempt(c Client) bool {
+	_, ok := s.Attempt(c)
+	return ok
+}
+
+// Pending marks a went through as the first step of a sign-in that a later
+// step ends (a single sign-on's start, a security key's challenge): when
+// the sign-in succeeds, it is given back with it.
+func (s *Service) Pending(a Attempt) { s.limiter.pend(a.address, a.charged, s.now()) }
+
+// Succeeded gives back a, the step that ended a sign-in, and up to steps
+// earlier steps of it marked Pending, as far as they were charged in the
+// current window: only failures hold an address back.
+func (s *Service) Succeeded(a Attempt, steps int) {
+	s.limiter.refund(a.address, a.charged, steps, s.now())
+}
+
+// lockedQuery tells whether a user is locked out, by their local
+// credential or, without one, by external_lockouts ($1 user, $2 now).
+const lockedQuery = `SELECT EXISTS (SELECT 1 FROM local_credentials WHERE user_id = $1 AND locked_until > $2)
+	OR EXISTS (SELECT 1 FROM external_lockouts WHERE user_id = $1 AND locked_until > $2)`
+
+var (
+	errPasswordChanged = errors.New("password changed")
+	errUserDisabled    = errors.New("user disabled")
+)
+
+// lookup returns what exists of the user and their local credential.
+func (s *Service) lookup(ctx context.Context, username string) (*iam.User, *credential, error) {
+	user, err := s.iam.GetUserByUsername(ctx, username)
+	if errors.Is(err, iam.ErrNotFound) {
+		return nil, nil, nil
+	} else if err != nil {
+		return nil, nil, err
+	}
+	var cred credential
+	err = s.db.InSystem(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT password_hash, changed_at, failed_attempts, locked_until
+			FROM local_credentials WHERE user_id = $1`, user.ID).
+			Scan(&cred.hash, &cred.changedAt, &cred.failed, &cred.lockedUntil)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return &user, nil, nil
+	} else if err != nil {
+		return nil, nil, err
+	}
+	return &user, &cred, nil
+}
+
+// recordFailure counts a wrong password and locks the account at the
+// threshold. It reports whether the account is now locked.
+func (s *Service) recordFailure(ctx context.Context, user uuid.UUID, changedAt time.Time, ev audit.Event) (bool, error) {
+	var locked bool
+	err := s.db.InSystem(ctx, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `UPDATE local_credentials SET
+				failed_attempts = failed_attempts + 1,
+				locked_until = CASE WHEN failed_attempts + 1 >= $3 THEN $4 ELSE locked_until END
+			WHERE user_id = $1 AND changed_at = $2
+			RETURNING failed_attempts >= $3`,
+			user, changedAt, s.cfg.LockoutThreshold, s.now().Add(s.cfg.LockoutDuration)).Scan(&locked)
+		if errors.Is(err, pgx.ErrNoRows) { // password changed meanwhile: nothing counted
+			err = nil
+		}
+		if err != nil {
+			return err
+		}
+		ev.Data["locked"] = locked
+		return appendLogin(ctx, tx, ev)
+	})
+	return locked, err
+}
+
+// openSession resets the failure counter, optionally upgrades the hash,
+// and inserts the session, in one transaction that only succeeds if the
+// password did not change since it was verified. A partial session waits for its second factor and lasts
+// PartialLifetime at most.
+func (s *Service) openSession(ctx context.Context, u iam.User, changedAt time.Time, newHash string, c Client, partial bool, method string,
+	mfaAt *time.Time, extra map[string]any, factor string) (string, Session, error) {
+	user := u.ID
+	token, sess, err := s.newSession(user, partial, mfaAt)
+	sess.SecondFactor = factor
+	if err != nil {
+		return "", Session{}, err
+	}
+	if c.Relay != uuid.Nil {
+		relay := c.Relay
+		sess.RelayID = &relay
+	}
+	err = s.db.InSystem(ctx, func(tx pgx.Tx) error {
+		// Lock the user row against a concurrent disable: iam.SetUserStatus
+		// updates it (conflicting lock) and revokes sessions in the same
+		// transaction, so either it waits for this session to exist and
+		// revokes it, or this login sees the user disabled.
+		var status string
+		if err := tx.QueryRow(ctx, "SELECT status FROM users WHERE id = $1 FOR SHARE", user).Scan(&status); err != nil {
+			return err
+		}
+		if status != iam.StatusActive {
+			return errUserDisabled
+		}
+		// A partial session leaves the failure counter alone: the second
+		// factor has not been given yet.
+		reset := "failed_attempts = 0, locked_until = NULL,"
+		if partial {
+			reset = ""
+		}
+		// A directory checked the password: no local credential takes part.
+		if method == "local" {
+			tag, err := tx.Exec(ctx, `UPDATE local_credentials SET `+reset+`
+					password_hash = CASE WHEN $3 = '' THEN password_hash ELSE $3 END
+				WHERE user_id = $1 AND changed_at = $2`, user, changedAt, newHash)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() != 1 {
+				return errPasswordChanged
+			}
+		}
+		if err := insertSession(ctx, tx, sess, token, c); err != nil {
+			return err
+		}
+		data := relayData(map[string]any{"method": method, "source_ip": c.Address}, c)
+		for k, v := range extra {
+			data[k] = v
+		}
+		if partial {
+			data["second_factor"] = "pending"
+		}
+		actor := audit.UserActor(u.ID, u.Username)
+		return appendLogin(ctx, tx, audit.Event{
+			Schema: audit.LoginSucceeded, Org: store.SystemOrgID, Actor: &actor, SessionID: sess.ID.String(),
+			Outcome: audit.Success, Data: data,
+		})
+	})
+	if err != nil {
+		return "", Session{}, err
+	}
+	return base64.RawURLEncoding.EncodeToString(token), sess, nil
+}
+
+// newSession draws a session's token and CSRF token and sets its
+// deadlines: PartialLifetime for a partial session, MaxLifetime otherwise.
+func (s *Service) newSession(user uuid.UUID, partial bool, mfaAt *time.Time) ([]byte, Session, error) {
+	token, csrf := make([]byte, 32), make([]byte, 32)
+	if _, err := rand.Read(token); err != nil {
+		return nil, Session{}, err
+	}
+	if _, err := rand.Read(csrf); err != nil {
+		return nil, Session{}, err
+	}
+	now := s.now()
+	life := s.cfg.MaxLifetime
+	if partial {
+		life = min(s.cfg.PartialLifetime, life)
+	}
+	sess := Session{
+		ID: uuid.Must(uuid.NewV7()), UserID: user,
+		CSRFToken: base64.RawURLEncoding.EncodeToString(csrf),
+		CreatedAt: now, ExpiresAt: now.Add(life), MFAAt: mfaAt,
+	}
+	sess.IdleExpiresAt = minTime(now.Add(s.cfg.IdleTimeout), sess.ExpiresAt)
+	return token, sess, nil
+}
+
+func insertSession(ctx context.Context, tx pgx.Tx, sess Session, token []byte, c Client) error {
+	digest := sha256.Sum256(token)
+	_, err := tx.Exec(ctx, `INSERT INTO sessions (id, user_id, token_hash, csrf_token, created_at,
+			last_seen_at, idle_expires_at, expires_at, client_address, user_agent, mfa_at, relay_id, second_factor)
+		VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11, NULLIF($12, ''))`,
+		sess.ID, sess.UserID, digest[:], sess.CSRFToken, sess.CreatedAt, sess.IdleExpiresAt, sess.ExpiresAt,
+		truncate(c.Address, 64), truncate(c.UserAgent, 512), sess.MFAAt, sess.RelayID, sess.SecondFactor)
+	return err
+}
+
+// ErrSessionEnded is returned by CompleteMFA when the partial session was
+// revoked or expired meanwhile.
+var ErrSessionEnded = errors.New("session ended")
+
+// CompleteMFA replaces the partial session of p by a full one whose second
+// factor is checked now, once proof (the use of the code, see package mfa)
+// commits in the same transaction. method names the factor for the audit
+// trail. It returns the new cookie value.
+func (s *Service) CompleteMFA(ctx context.Context, p Principal, c Client, method string,
+	proof func(ctx context.Context, tx pgx.Tx) error) (string, Principal, error) {
+	now := s.now()
+	token, sess, err := s.newSession(p.User.ID, false, &now)
+	if err != nil {
+		return "", Principal{}, err
+	}
+	// The full session comes through the same relay as the partial one.
+	sess.RelayID = p.Session.RelayID
+	sess.SecondFactor = method
+	if c.Terminal {
+		sess.SecondFactor = FactorTerminal
+	}
+	if sess.RelayID != nil {
+		c.Relay = *sess.RelayID
+	}
+	err = s.db.InSystem(ctx, func(tx pgx.Tx) error {
+		var status string
+		if err := tx.QueryRow(ctx, "SELECT status FROM users WHERE id = $1 FOR SHARE", p.User.ID).Scan(&status); err != nil {
+			return err
+		}
+		if status != iam.StatusActive {
+			return ErrSessionEnded
+		}
+		// A locked account completes nothing, whichever session asks.
+		var locked bool
+		err := tx.QueryRow(ctx, lockedQuery, p.User.ID, now).Scan(&locked)
+		if err != nil {
+			return err
+		}
+		if locked {
+			return ErrSessionEnded
+		}
+		tag, err := tx.Exec(ctx, `UPDATE sessions SET revoked_at = $2
+			WHERE id = $1 AND revoked_at IS NULL AND expires_at > $2 AND idle_expires_at > $2`, p.Session.ID, now)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrSessionEnded
+		}
+		if err := proof(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE local_credentials SET failed_attempts = 0, locked_until = NULL WHERE user_id = $1`, p.User.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE external_lockouts SET failed_attempts = 0, locked_until = NULL WHERE user_id = $1`, p.User.ID); err != nil {
+			return err
+		}
+		if err := insertSession(ctx, tx, sess, token, c); err != nil {
+			return err
+		}
+		actor := audit.UserActor(p.User.ID, p.User.Username)
+		return appendLogin(ctx, tx, audit.Event{
+			Schema: audit.LoginSucceeded, Org: store.SystemOrgID, Actor: &actor, SessionID: sess.ID.String(),
+			Outcome: audit.Success, Data: relayData(map[string]any{"method": "local", "second_factor": method,
+				"replaces_session": p.Session.ID.String(), "source_ip": c.Address}, c),
+		})
+	})
+	if err != nil {
+		return "", Principal{}, err
+	}
+	s.log.Info("second factor completed", "user_id", p.User.ID, "session_id", sess.ID, "method", method)
+	next := Principal{Session: sess, User: p.User}
+	if next.MFA, err = s.mfaState(ctx, p.User.ID, sess, nil); err != nil {
+		return "", Principal{}, err
+	}
+	return base64.RawURLEncoding.EncodeToString(token), next, nil
+}
+
+// SecondFactorFailed records a wrong code given by the session of p: it
+// counts towards the lockout like a wrong password. When the user gets
+// locked, this session and every session of the user still waiting for its
+// second factor are revoked. It reports whether the user is now locked.
+func (s *Service) SecondFactorFailed(ctx context.Context, p Principal, c Client) (bool, error) {
+	var locked bool
+	now := s.now()
+	err := s.db.InSystem(ctx, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `UPDATE local_credentials SET
+				failed_attempts = failed_attempts + 1,
+				locked_until = CASE WHEN failed_attempts + 1 >= $2 THEN $3 ELSE locked_until END
+			WHERE user_id = $1
+			RETURNING failed_attempts >= $2`, p.User.ID, s.cfg.LockoutThreshold, now.Add(s.cfg.LockoutDuration)).Scan(&locked)
+		if errors.Is(err, pgx.ErrNoRows) {
+			// No local credential (a directory user): the code is still
+			// checked here, so it is counted here.
+			err = tx.QueryRow(ctx, `INSERT INTO external_lockouts AS l (user_id, failed_attempts, locked_until)
+					VALUES ($1, 1, CASE WHEN 1 >= $2 THEN $3::timestamptz END)
+				ON CONFLICT (user_id) DO UPDATE SET
+					failed_attempts = l.failed_attempts + 1,
+					locked_until = CASE WHEN l.failed_attempts + 1 >= $2 THEN $3 ELSE l.locked_until END
+				RETURNING failed_attempts >= $2`, p.User.ID, s.cfg.LockoutThreshold, now.Add(s.cfg.LockoutDuration)).Scan(&locked)
+		}
+		if err != nil {
+			return err
+		}
+		if locked {
+			// Every session still waiting for its second factor ends too:
+			// another one opened with the password must not keep guessing,
+			// or complete, during the lockout.
+			if _, err := tx.Exec(ctx, `UPDATE sessions SET revoked_at = $3
+				WHERE user_id = $1 AND revoked_at IS NULL AND (id = $2 OR mfa_at IS NULL)`, p.User.ID, p.Session.ID, now); err != nil {
+				return err
+			}
+		}
+		actor := audit.UserActor(p.User.ID, p.User.Username)
+		return appendLogin(ctx, tx, audit.Event{
+			Schema: audit.LoginFailed, Org: store.SystemOrgID, Actor: &actor, SessionID: p.Session.ID.String(),
+			Outcome: audit.Failure, Data: map[string]any{"method": "local", "reason": "wrong_code",
+				"locked": locked, "source_ip": c.Address},
+		})
+	})
+	if locked {
+		s.log.Warn("account locked after repeated failures", "user_id", p.User.ID)
+	}
+	return locked, err
+}
+
+// Authenticate resolves a session cookie value. Expired, revoked or
+// malformed sessions, and sessions of disabled users, return
+// ErrUnauthenticated.
+func (s *Service) Authenticate(ctx context.Context, cookie string) (Principal, error) {
+	token, err := base64.RawURLEncoding.DecodeString(cookie)
+	if err != nil || len(token) != 32 {
+		return Principal{}, ErrUnauthenticated
+	}
+	digest := sha256.Sum256(token)
+	return s.principal(ctx, "s.token_hash = $1 AND s.relay_id IS NULL", digest[:])
+}
+
+// AuthenticateGateway is Authenticate for the gateway's own sign-in: the
+// session may have been opened through a relay (Principal.Session.RelayID),
+// which the caller checks. Every other caller uses Authenticate, which
+// never accepts such a session (ADR-0043).
+func (s *Service) AuthenticateGateway(ctx context.Context, cookie string) (Principal, error) {
+	token, err := base64.RawURLEncoding.DecodeString(cookie)
+	if err != nil || len(token) != 32 {
+		return Principal{}, ErrUnauthenticated
+	}
+	digest := sha256.Sum256(token)
+	return s.principal(ctx, "s.token_hash = $1", digest[:])
+}
+
+// AuthenticateRelay is Authenticate for a console request that came
+// through relay: only a session opened through that relay is accepted
+// (ADR-0043). The caller checks that its user may still work through it
+// (RelayCheck).
+func (s *Service) AuthenticateRelay(ctx context.Context, cookie string, relay uuid.UUID) (Principal, error) {
+	p, err := s.AuthenticateGateway(ctx, cookie)
+	if err != nil {
+		return Principal{}, err
+	}
+	if p.Session.RelayID == nil || *p.Session.RelayID != relay {
+		return Principal{}, ErrUnauthenticated
+	}
+	return p, nil
+}
+
+// AuthenticateTicketSession is AuthenticateSession for the redemption of
+// a terminal ticket: the session may have been opened through a relay
+// (Principal.Session.RelayID), which the caller compares with the relay
+// the browser came through.
+func (s *Service) AuthenticateTicketSession(ctx context.Context, id uuid.UUID) (Principal, error) {
+	return s.principal(ctx, "s.id = $1", id)
+}
+
+// AuthenticateSession returns the principal of the session with this ID,
+// as Authenticate does for its cookie: a revoked or expired session, or
+// one of a disabled user, is ErrUnauthenticated. It counts as activity of
+// the session. A terminal ticket (EP-SSH-02) is bound to the session that
+// asked for it.
+func (s *Service) AuthenticateSession(ctx context.Context, id uuid.UUID) (Principal, error) {
+	return s.principal(ctx, "s.id = $1 AND s.relay_id IS NULL", id)
+}
+
+// principal reads the open session that matches cond on arg ($1).
+func (s *Service) principal(ctx context.Context, cond string, arg any) (Principal, error) {
+	now := s.now()
+	var p Principal
+	var hasTOTP bool
+	err := s.db.InSystem(ctx, func(tx pgx.Tx) error {
+		var lastSeen time.Time
+		err := tx.QueryRow(ctx, `SELECT s.id, s.user_id, s.csrf_token, s.created_at, s.idle_expires_at, s.expires_at, s.last_seen_at,
+				s.mfa_at, EXISTS (SELECT 1 FROM user_totp t WHERE t.user_id = s.user_id AND t.confirmed_at IS NOT NULL), s.relay_id,
+				COALESCE(s.second_factor, '')
+			FROM sessions s JOIN users u ON u.id = s.user_id AND u.status = 'active'
+			WHERE `+cond+` AND s.revoked_at IS NULL AND s.expires_at > $2 AND s.idle_expires_at > $2`, // #nosec G202 -- cond is one of the constant conditions of this file, its value bound as $1
+			arg, now).
+			Scan(&p.Session.ID, &p.Session.UserID, &p.Session.CSRFToken, &p.Session.CreatedAt,
+				&p.Session.IdleExpiresAt, &p.Session.ExpiresAt, &lastSeen, &p.Session.MFAAt, &hasTOTP, &p.Session.RelayID, &p.Session.SecondFactor)
+		if err != nil {
+			return err
+		}
+		if now.Sub(lastSeen) < s.refreshInterval() {
+			return nil
+		}
+		p.Session.IdleExpiresAt = minTime(now.Add(s.cfg.IdleTimeout), p.Session.ExpiresAt)
+		_, err = tx.Exec(ctx, `UPDATE sessions SET last_seen_at = $2, idle_expires_at = $3 WHERE id = $1`,
+			p.Session.ID, now, p.Session.IdleExpiresAt)
+		return err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Principal{}, ErrUnauthenticated
+	} else if err != nil {
+		return Principal{}, err
+	}
+	if p.User, err = s.iam.GetUser(ctx, p.Session.UserID); err != nil {
+		return Principal{}, err
+	}
+	// Recomputed on every request, so that a role granted during a session
+	// opened without a second factor requires one at once.
+	if p.MFA, err = s.mfaState(ctx, p.User.ID, p.Session, &hasTOTP); err != nil {
+		return Principal{}, err
+	}
+	return p, nil
+}
+
+// Logout revokes the session.
+func (s *Service) Logout(ctx context.Context, sess Session) error {
+	err := s.db.InSystem(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE sessions SET revoked_at = $2 WHERE id = $1 AND revoked_at IS NULL`, sess.ID, s.now())
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		return audit.Append(ctx, tx, audit.Event{
+			Schema: audit.Logout, Org: store.SystemOrgID, SessionID: sess.ID.String(), Outcome: audit.Success,
+		})
+	})
+	if err == nil {
+		s.log.Info("logout", "user_id", sess.UserID, "session_id", sess.ID)
+	}
+	return err
+}
+
+// SetPassword sets a user's local password after checking the policy,
+// unlocks the account and revokes all of its sessions.
+func (s *Service) SetPassword(ctx context.Context, user iam.User, password string) error {
+	if err := CheckPolicy(user.Username, password); err != nil {
+		return err
+	}
+	encoded, err := s.hasher.hash(ctx, password)
+	if err != nil {
+		return err
+	}
+	now := s.now()
+	return s.db.InSystem(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO local_credentials (user_id, password_hash, changed_at, failed_attempts, locked_until)
+			VALUES ($1, $2, $3, 0, NULL)
+			ON CONFLICT (user_id) DO UPDATE SET password_hash = EXCLUDED.password_hash,
+				changed_at = EXCLUDED.changed_at, failed_attempts = 0, locked_until = NULL`,
+			user.ID, encoded, now)
+		if err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE sessions SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL`, user.ID, now)
+		if err != nil {
+			return err
+		}
+		return audit.Append(ctx, tx, audit.Event{
+			Schema: audit.AdminChange, Org: store.SystemOrgID, Outcome: audit.Success,
+			Target: map[string]string{"user_id": user.ID.String()},
+			Data:   audit.Change("user", "set_password", user.ID, map[string]any{"sessions_revoked": tag.RowsAffected()}),
+		})
+	})
+}
+
+// refreshInterval bounds how often a session's idle deadline is written:
+// at most once a minute, and always well within the idle timeout, so an
+// active session never expires between two refreshes.
+func (s *Service) refreshInterval() time.Duration {
+	return min(time.Minute, s.cfg.IdleTimeout/4)
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return strings.ToValidUTF8(s[:n], "")
+}
+
+// appendLogin records a login event in the system organization and, when
+// a directory or an identity provider owns the user, a copy in that
+// organization, for its administrators (migration 0028).
+func appendLogin(ctx context.Context, tx pgx.Tx, ev audit.Event) error {
+	if err := audit.Append(ctx, tx, ev); err != nil {
+		return err
+	}
+	if ev.Actor == nil || ev.Actor.Type != audit.ActorUser {
+		return nil
+	}
+	user, err := uuid.Parse(ev.Actor.ID)
+	if err != nil {
+		return nil
+	}
+	var owner *uuid.UUID
+	if err := tx.QueryRow(ctx, "SELECT bastionos_user_owner($1)", user).Scan(&owner); err != nil {
+		return err
+	}
+	if owner == nil || *owner == ev.Org {
+		return nil
+	}
+	cp := ev
+	cp.Org = *owner
+	return audit.Append(ctx, tx, cp)
+}
+
+// writeLogin is appendLogin in a transaction of its own.
+func (s *Service) writeLogin(ctx context.Context, ev audit.Event) error {
+	return s.db.InSystem(ctx, func(tx pgx.Tx) error { return appendLogin(ctx, tx, ev) })
+}
+
+// SetRequireAdminKeys turns the security key requirement of
+// administrators on or off after New (tests).
+func (s *Service) SetRequireAdminKeys(on bool) { s.cfg.RequireAdminKeys = on }
+
+// SetRequireUserMFA turns the second factor requirement of every user
+// (RequireUserMFA) on or off, for tests.
+func (s *Service) SetRequireUserMFA(on bool) { s.cfg.RequireUserMFA = on }

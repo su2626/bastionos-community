@@ -1,0 +1,67 @@
+# BastionOS - the relay entry (ADR-0043), with the central BastionOS.
+#
+# The entry dials out to the access relays declared in the console and
+# serves the users' connections they carry: SSH goes to the SSH gateway's
+# entry listener, HTTPS ends here with the certificate of the public name
+# and goes to the console. It opens no port: nothing reaches it from
+# outside. Its key is made at its first start and kept in its volume; it
+# prints the public half, which every relay is started with.
+#
+# Only external members of the relay's organization come in through it
+# (ADR-0043). To try a relay on this computer: scripts/relay-local.sh.
+#
+#   ./scripts/dev-secrets.sh   # the entry's certificate and a development
+#                              # certificate of the public name
+#   docker compose -f deploy/compose/compose.yaml \
+#     -f deploy/compose/compose.relay.yaml up -d --wait
+
+secrets:
+  entry_tls_cert:
+    file: ./.secrets/internal-tls/entry.pem
+  entry_tls_key:
+    file: ./.secrets/internal-tls/entry.key
+  relay_web_tls_cert:
+    file: ./.secrets/relay-web-tls/cert.pem
+  relay_web_tls_key:
+    file: ./.secrets/relay-web-tls/key.pem
+
+volumes:
+  entry-state:
+
+services:
+  relay-entry:
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    # Enterprise Basic (ADR-0111): loaded from the Enterprise archive by
+    # bastionos upgrade --edition enterprise, never pulled.
+    image: "${BASTION_ENTERPRISE_RELAY_ENTRY_IMAGE:?the relay entry is in the Enterprise archive: bastionos upgrade --edition enterprise}"
+    pull_policy: never
+    environment:
+      BASTION_INTERNAL_TLS_CERT_FILE: /run/secrets/internal_tls_cert
+      BASTION_INTERNAL_TLS_KEY_FILE: /run/secrets/internal_tls_key
+      BASTION_INTERNAL_TLS_CA_FILE: /run/secrets/internal_ca
+      BASTION_CONTROLPLANE_INTERNAL_URL: https://controlplane:8443
+      BASTION_ENTRY_SSH_GATEWAY: ssh-gateway:8023
+      BASTION_ENTRY_INSTANCE: relay-entry-1
+      BASTION_ENTRY_KEY_FILE: /var/lib/bastionos/entry_key
+      # The console's web server, and the certificate of the public name
+      # users reach through the relays (a development one here).
+      BASTION_ENTRY_WEB_BACKEND: http://web:8080
+      BASTION_ENTRY_WEB_CERT_FILE: /run/secrets/relay_web_tls_cert
+      BASTION_ENTRY_WEB_KEY_FILE: /run/secrets/relay_web_tls_key
+      BASTION_METRICS_ADDR: ""
+    secrets:
+      - internal_ca
+      - {source: entry_tls_cert, target: internal_tls_cert}
+      - {source: entry_tls_key, target: internal_tls_key}
+      - relay_web_tls_cert
+      - relay_web_tls_key
+    volumes:
+      - entry-state:/var/lib/bastionos
+    depends_on:
+      controlplane: {condition: service_healthy}
+      ssh-gateway: {condition: service_started}
+      web: {condition: service_started}
+    stop_grace_period: 20s

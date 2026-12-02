@@ -1,0 +1,81 @@
+{
+  "index_patterns": [
+    "bastionos-audit-*"
+  ],
+  "priority": 200,
+  "template": {
+    "settings": {
+      "number_of_replicas": 1
+    },
+    "mappings": {
+      "dynamic": false,
+      "properties": {
+        "@timestamp": {
+          "type": "date"
+        },
+        "id": {
+          "type": "keyword"
+        },
+        "schema": {
+          "type": "keyword"
+        },
+        "time": {
+          "type": "date"
+        },
+        "org_id": {
+          "type": "keyword"
+        },
+        "source": {
+          "type": "keyword"
+        },
+        "correlation_id": {
+          "type": "keyword"
+        },
+        "session_id": {
+          "type": "keyword"
+        },
+        "actor": {
+          "properties": {
+            "type": {
+              "type": "keyword"
+            },
+            "id": {
+              "type": "keyword"
+            },
+            "display": {
+              "type": "keyword",
+              "fields": {
+                "text": {
+                  "type": "text"
+                }
+              }
+            }
+          }
+        },
+        "target": {
+          "type": "flat_object"
+        },
+        "outcome": {
+          "type": "keyword"
+        },
+        "data": {
+          "type": "flat_object"
+        },
+        "chain": {
+          "properties": {
+            "seq": {
+              "type": "long"
+            },
+            "prev_hash": {
+              "type": "keyword",
+              "index": false
+            }
+          }
+        }
+      }
+    }
+  },
+  "_meta": {
+    "description": "BastionOS audit events (ADR-0050). Install before the first delivery: PUT _index_template/bastionos-audit"
+  }
+}

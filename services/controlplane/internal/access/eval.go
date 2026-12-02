@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2026 Lefeuvre IT Systems
+
+package access
+
+import (
+	"net/netip"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// Request is a connection to evaluate.
+type Request struct {
+	User     uuid.UUID
+	Account  uuid.UUID
+	Protocol string
+	// SourceIP is the client address; the zero value means unknown.
+	SourceIP netip.Addr
+	At       time.Time
+}
+
+// Facts are what the evaluator needs to know about the request, loaded by
+// the caller (Store.Decide) from the inventory and the memberships.
+type Facts struct {
+	// Asset is the asset of the requested account.
+	Asset uuid.UUID
+	// Nodes holds the node of the asset and every ancestor of it.
+	Nodes map[uuid.UUID]bool
+	// Groups maps the groups the user belongs to, to whether each is
+	// active. A disabled group still carries its denies, never its allows.
+	Groups map[uuid.UUID]bool
+}
+
+// Reasons of a decision.
+const (
+	ReasonAllowed          = "allowed"
+	ReasonDenied           = "denied_by_policy"
+	ReasonNoMatch          = "no_matching_policy"
+	ReasonNotMember        = "not_member"
+	ReasonUserDisabled     = "user_disabled"
+	ReasonOrgDisabled      = "organization_disabled"
+	ReasonAccountDisabled  = "account_disabled"
+	ReasonAssetDisabled    = "asset_disabled"
+	ReasonProtocolDisabled = "protocol_not_enabled"
+)
+
+// Decision is the result of an evaluation.
+type Decision struct {
+	Allowed bool
+	Reason  string
+	// Actions are the actions granted, sorted; empty when denied.
+	Actions []string
+	// Policies are, for a denied connection, the denies that matched; for
+	// an allowed one, the allows that matched and the denies that took
+	// actions away; in ID order.
+	Policies []uuid.UUID
+}
+
+// Evaluate decides req against policies. It is deterministic and pure:
+// the actions granted are those of the applicable allows minus those of
+// the applicable denies, and none left means deny (a deny with every
+// action always denies). Every condition narrows what a policy applies
+// to. Where a condition cannot be evaluated (an unknown source address, an
+// unknown time zone), an allow does not apply and a deny does: uncertainty
+// never grants access.
+func Evaluate(policies []Policy, req Request, f Facts) Decision {
+	var allows, denies []*Policy
+	for i := range policies {
+		p := &policies[i]
+		deny := p.Effect == EffectDeny
+		if p.Status != StatusActive || !p.covers(req, f, deny) || !p.holds(req, deny) {
+			continue
+		}
+		if deny {
+			denies = append(denies, p)
+		} else {
+			allows = append(allows, p)
+		}
+	}
+	granted := map[string]bool{}
+	for _, p := range allows {
+		for _, a := range p.Actions {
+			granted[a] = true
+		}
+	}
+	// A deny that takes actions away shapes the decision; one whose
+	// actions were not granted anyway does not, unless it denies.
+	var shaping []*Policy
+	for _, p := range denies {
+		took := false
+		for _, a := range p.Actions {
+			if granted[a] {
+				took = true
+				delete(granted, a)
+			}
+		}
+		if took {
+			shaping = append(shaping, p)
+		}
+	}
+	actions := make([]string, 0, len(granted))
+	for _, a := range AllActions {
+		if granted[a] {
+			actions = append(actions, a)
+		}
+	}
+	ids := func(ps ...[]*Policy) []uuid.UUID {
+		out := []uuid.UUID{}
+		for _, list := range ps {
+			for _, p := range list {
+				out = append(out, p.ID)
+			}
+		}
+		slices.SortFunc(out, func(a, b uuid.UUID) int { return slices.Compare(a[:], b[:]) })
+		return out
+	}
+	switch {
+	case len(actions) > 0:
+		return Decision{Allowed: true, Reason: ReasonAllowed, Actions: actions, Policies: ids(allows, shaping)}
+	case len(denies) > 0:
+		return Decision{Reason: ReasonDenied, Actions: []string{}, Policies: ids(denies)}
+	}
+	return Decision{Reason: ReasonNoMatch, Actions: []string{}, Policies: []uuid.UUID{}}
+}
+
+// covers reports whether the policy names the user and the account.
+func (p *Policy) covers(req Request, f Facts, deny bool) bool {
+	subject := slices.Contains(p.Users, req.User)
+	for _, g := range p.Groups {
+		if active, member := f.Groups[g]; member && (active || deny) {
+			subject = true
+		}
+	}
+	if !subject {
+		return false
+	}
+	target := slices.Contains(p.Accounts, req.Account) || slices.Contains(p.Assets, f.Asset)
+	for _, n := range p.Nodes {
+		if f.Nodes[n] {
+			target = true
+		}
+	}
+	return target && (len(p.Protocols) == 0 || slices.Contains(p.Protocols, req.Protocol))
+}
+
+// holds reports whether the conditions of the policy hold for req.
+func (p *Policy) holds(req Request, deny bool) bool {
+	if p.ValidFrom != nil && req.At.Before(*p.ValidFrom) {
+		return false
+	}
+	if p.ValidUntil != nil && !req.At.Before(*p.ValidUntil) {
+		return false
+	}
+	// A condition that cannot be evaluated counts as met for a deny and
+	// unmet for an allow; the other conditions still apply.
+	if len(p.SourceCIDRs) > 0 {
+		if !req.SourceIP.IsValid() {
+			if !deny {
+				return false
+			}
+		} else if !slices.ContainsFunc(p.SourceCIDRs, func(c netip.Prefix) bool { return containsAddr(c, req.SourceIP) }) {
+			return false
+		}
+	}
+	if len(p.Schedule) > 0 {
+		loc, err := time.LoadLocation(p.TimeZone)
+		if err != nil {
+			return deny
+		}
+		t := req.At.In(loc)
+		minute := t.Hour()*60 + t.Minute()
+		if !slices.ContainsFunc(p.Schedule, func(w Window) bool {
+			return slices.Contains(w.Days, t.Weekday()) && minute >= w.Start && minute < w.End
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
+// containsAddr reports whether network c contains ip, in either notation
+// of an IPv4 address: a.b.c.d or ::ffff:a.b.c.d. A network written one way
+// thus matches a client seen the other way. An IPv6 zone (fe80::1%eth0)
+// names a local interface, not a network, and is ignored.
+func containsAddr(c netip.Prefix, ip netip.Addr) bool {
+	ip = ip.WithZone("").Unmap()
+	if c.Contains(ip) {
+		return true
+	}
+	return ip.Is4() && c.Contains(netip.AddrFrom16(ip.As16()))
+}
+
+// canonPrefix masks p and writes an IPv4-mapped network (::ffff:a.b.c.d/n,
+// n >= 96) as the IPv4 network it covers.
+func canonPrefix(p netip.Prefix) netip.Prefix {
+	p = p.Masked()
+	if p.Addr().Is4In6() && p.Bits() >= 96 {
+		return netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96).Masked()
+	}
+	return p
+}

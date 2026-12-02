@@ -1,0 +1,374 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2026 Lefeuvre IT Systems
+
+package licensing
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/su2626/bastionos/libs/go/license"
+	"github.com/su2626/bastionos/services/controlplane/internal/audit"
+	"github.com/su2626/bastionos/services/controlplane/internal/store"
+)
+
+// evaluate computes the entitlements of a verified license (nil for none)
+// with used privileged users at now. overageSince is the stored start of a
+// seat overage; the returned one is what must be stored.
+func evaluate(v *license.Verified, used int, overageSince *time.Time, now time.Time) (Seats, []string, string) {
+	seats := Seats{Used: used}
+	if v == nil {
+		return seats, []string{}, LimitNoLicense
+	}
+	p := v.Payload
+	seats.Entitled = p.TotalPrivilegedUsers
+	// Only the legacy editions sell seats (ADR-0098): Community and the
+	// four editions have nothing to exceed, users are counted only.
+	if p.Edition.Legacy() && used > seats.Entitled {
+		since := now
+		if overageSince != nil && !overageSince.After(now) {
+			since = *overageSince
+		}
+		until := since.Add(SeatOverageGrace)
+		seats.OverageSince, seats.LimitedFrom = &since, &until
+	}
+	modules := append([]string{}, p.Modules...)
+	switch {
+	case v.Status == license.StatusNotYetValid:
+		return seats, []string{}, LimitNotYetValid
+	case v.Status == license.StatusExpired:
+		return seats, []string{}, LimitExpired
+	case seats.LimitedFrom != nil && !now.Before(*seats.LimitedFrom):
+		return seats, []string{}, LimitSeats
+	}
+	return seats, modules, ""
+}
+
+// State returns the license and what it entitles now. It records the start
+// and the end of a seat or asset overage, and the latest time seen.
+func (s *Store) State(ctx context.Context) (State, error) {
+	used, err := s.CountSeats(ctx)
+	if err != nil {
+		return State{}, err
+	}
+	assets, err := s.CountAssets(ctx)
+	if err != nil {
+		return State{}, err
+	}
+	var st State
+	err = s.db.InSystem(ctx, func(tx pgx.Tx) error {
+		r, err := scanRow(tx.QueryRow(ctx, `SELECT `+rowColumns+` FROM installation_license WHERE id = 1 FOR UPDATE`))
+		if err != nil {
+			return err
+		}
+		now := s.now()
+		st = s.stateWith(r, used, assets, now)
+		// Only a valid license measures an overage. Without one, the stored
+		// starts stay: removing and importing a license again must not
+		// restart a grace period.
+		seats, assetsSince := r.overageSince, r.assetsSince
+		if st.License != nil {
+			seats, assetsSince = st.Seats.OverageSince, st.Assets.OverageSince
+		}
+		seen := r.clockSeenAt
+		if seen == nil || now.After(*seen) {
+			seen = &now
+		}
+		if !sameTime(seats, r.overageSince) || !sameTime(assetsSince, r.assetsSince) || !sameTime(seen, r.clockSeenAt) {
+			_, err = tx.Exec(ctx, `UPDATE installation_license SET seat_overage_since = $1, asset_overage_since = $2,
+					clock_seen_at = $3 WHERE id = 1`, seats, assetsSince, seen)
+		}
+		return err
+	})
+	return st, err
+}
+
+func sameTime(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Equal(*b)
+}
+
+// stateWith computes the state with used privileged users and assets
+// assets; assets < 0 when they were not counted.
+func (s *Store) stateWith(r row, used, assets int, now time.Time) State {
+	st := State{
+		InstallationID:  r.installationID,
+		Status:          StatusNone,
+		Edition:         license.EditionCommunity,
+		Tier:            license.EditionCommunity,
+		Features:        []license.Feature{},
+		RegistryVersion: uint64(max(r.registryVersion, 0)),
+		ImportedAt:      r.importedAt,
+		ImportedBy:      r.importedBy,
+	}
+	var v *license.Verified
+	if r.license != nil {
+		var why string
+		var reg *license.TrustRegistry
+		reg, v, why = s.verify(r, now)
+		if v == nil {
+			st.Status, st.Reason = StatusInvalid, why
+		} else {
+			st.Status, st.Edition = string(v.Status), v.Payload.Edition
+			st.License = inspection(reg, v)
+		}
+	}
+	st.Seats, st.Modules, st.Limited = evaluate(v, used, r.overageSince, now)
+	if st.Status == StatusInvalid {
+		st.Limited = LimitInvalid
+	}
+	if r.clockSeenAt != nil && now.Before(r.clockSeenAt.Add(-ClockTolerance)) {
+		st.ClockBehind = true
+		if v != nil {
+			st.Modules, st.Limited = []string{}, LimitClock
+		}
+	}
+	if assets >= 0 {
+		st.Assets = evaluateAssets(v, assets, r.assetsSince, now)
+	}
+	if v != nil && st.Limited == "" {
+		st.Tier = v.Payload.Edition.Tier()
+		st.Features = license.Features(st.Tier)
+	}
+	return st
+}
+
+// evaluateAssets measures the assets against the cap of a verified license
+// (nil for none: no cap). since is the stored start of an overage.
+func evaluateAssets(v *license.Verified, used int, since *time.Time, now time.Time) Assets {
+	a := Assets{Used: used}
+	if v == nil {
+		return a
+	}
+	a.Max = v.Payload.AssetCap()
+	a.Ceiling = AssetGraceCeiling(a.Max)
+	if a.Max > 0 && used > a.Max {
+		start := now
+		if since != nil && !since.After(now) {
+			start = *since
+		}
+		until := start.Add(AssetOverageGrace)
+		a.OverageSince, a.RefusedFrom = &start, &until
+	}
+	return a
+}
+
+func inspection(reg *license.TrustRegistry, v *license.Verified) *license.Inspection {
+	p := v.Payload
+	modules := append([]string{}, p.Modules...)
+	return &license.Inspection{
+		RegistryVersion:      reg.Version,
+		Kid:                  v.Kid,
+		Status:               v.Status,
+		LicenseID:            p.LicenseID,
+		CustomerID:           p.CustomerID,
+		Edition:              p.Edition,
+		Tier:                 p.Edition.Tier(),
+		MaxAssets:            p.AssetCap(),
+		Features:             license.Features(p.Edition),
+		Modules:              modules,
+		TotalPrivilegedUsers: p.TotalPrivilegedUsers,
+		NotBefore:            p.NotBefore,
+		NotAfter:             p.NotAfter,
+		GraceUntil:           p.NotAfter.Add(time.Duration(p.GraceDays) * 24 * time.Hour),
+		InstanceBinding:      p.InstanceBinding,
+	}
+}
+
+// Import verifies a license, with a trust registry or the stored one, and
+// makes it the installation's license. A seat overage under way keeps its
+// start: the next State ends it only if the seats now suffice. An expired license, one bound to
+// another installation, or an older registry than one already accepted is
+// refused with a *RefusedError. The import is audited.
+func (s *Store) Import(ctx context.Context, by uuid.UUID, licenseDoc, registryDoc []byte) (State, error) {
+	now := s.now()
+	err := s.db.InOrg(ctx, store.SystemOrgID, func(tx pgx.Tx) error {
+		r, err := scanRow(tx.QueryRow(ctx, `SELECT `+rowColumns+` FROM installation_license WHERE id = 1 FOR UPDATE`))
+		if err != nil {
+			return err
+		}
+		if registryDoc != nil {
+			r.registry = registryDoc
+		}
+		r.license = licenseDoc
+		reg, v, why := s.verify(r, now)
+		if v == nil {
+			return &RefusedError{Reason: why}
+		}
+		if v.Status == license.StatusExpired {
+			return &RefusedError{Reason: ReasonExpired}
+		}
+		if v.Payload.IssuedAt.After(now.Add(ClockTolerance)) {
+			return &RefusedError{Reason: ReasonIssuedInFuture}
+		}
+		version := max(int64(min(reg.Version, uint64(1<<62))), r.registryVersion) //nolint:gosec // bounded above
+		if _, err := tx.Exec(ctx, `UPDATE installation_license SET license = $1, registry = $2, registry_version = $3,
+				imported_at = $4, imported_by = $5, updated_at = $4 WHERE id = 1`,
+			r.license, r.registry, version, now, importer(by)); err != nil {
+			return err
+		}
+		p := v.Payload
+		return audit.Append(ctx, tx, audit.Event{
+			Schema: audit.AdminChange, Org: store.SystemOrgID, Outcome: audit.Success,
+			Target: map[string]string{"license_id": p.LicenseID},
+			Data: audit.Change("license", "import", p.LicenseID, map[string]any{
+				"edition": string(p.Edition), "max_assets": p.MaxAssets, "modules": p.Modules, "total_privileged_users": p.TotalPrivilegedUsers,
+				"not_after": p.NotAfter.UTC().Format(time.RFC3339), "registry_version": reg.Version, "kid": v.Kid,
+			}),
+		})
+	})
+	if err != nil {
+		return State{}, err
+	}
+	return s.State(ctx)
+}
+
+// importer is the user who imported, NULL for "license import" on the
+// command line (uuid.Nil), which has no user behind it.
+func importer(by uuid.UUID) *uuid.UUID {
+	if by == uuid.Nil {
+		return nil
+	}
+	return &by
+}
+
+// ErrNoLicense is returned by Remove when there is no license.
+var ErrNoLicense = errors.New("no license")
+
+// Remove takes the license away: the installation runs Community. The
+// trust registry and its version stay. The removal is audited.
+func (s *Store) Remove(ctx context.Context) (State, error) {
+	err := s.db.InOrg(ctx, store.SystemOrgID, func(tx pgx.Tx) error {
+		r, err := scanRow(tx.QueryRow(ctx, `SELECT `+rowColumns+` FROM installation_license WHERE id = 1 FOR UPDATE`))
+		if err != nil {
+			return err
+		}
+		if r.license == nil {
+			return ErrNoLicense
+		}
+		id := "unknown"
+		if _, v, _ := s.verify(r, s.now()); v != nil {
+			id = v.Payload.LicenseID
+		}
+		if _, err := tx.Exec(ctx, `UPDATE installation_license SET license = NULL, imported_at = NULL, imported_by = NULL,
+				updated_at = now() WHERE id = 1`); err != nil {
+			return err
+		}
+		return audit.Append(ctx, tx, audit.Event{
+			Schema: audit.AdminChange, Org: store.SystemOrgID, Outcome: audit.Success,
+			Target: map[string]string{"license_id": id},
+			Data:   audit.Change("license", "remove", id, nil),
+		})
+	})
+	if err != nil {
+		return State{}, err
+	}
+	return s.State(ctx)
+}
+
+// CountAssets counts the assets of the bastion: every asset of every
+// organization, active or disabled (ADR-0098). Each organization is read in
+// its own scope (row-level security).
+func (s *Store) CountAssets(ctx context.Context) (int, error) {
+	var orgs []uuid.UUID
+	err := s.db.InSystem(ctx, func(tx pgx.Tx) error {
+		// The system organization included: it holds assets and access
+		// policies like any other (PT2-01).
+		rows, err := tx.Query(ctx, `SELECT id FROM organizations ORDER BY id`)
+		if err != nil {
+			return err
+		}
+		orgs, err = pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	total := 0
+	for _, org := range orgs {
+		err := s.db.InOrg(ctx, org, func(tx pgx.Tx) error {
+			var n int
+			err := tx.QueryRow(ctx, `SELECT count(*) FROM assets`).Scan(&n)
+			total += n
+			return err
+		})
+		if err != nil {
+			return 0, err
+		}
+	}
+	return total, nil
+}
+
+// CountSeats counts the privileged human users of the installation: the
+// enabled users that an active allow policy of an active organization
+// names, directly or through an active group, with at least one action,
+// and that is not past its validity window. A user counts once, whatever
+// the number of organizations. Each organization is read in its own scope
+// (row-level security).
+//
+// Denies are not subtracted: a user named by an allow counts even when a
+// deny takes everything away, so the count never depends on conditions
+// (schedules, networks) evaluated at connection time.
+func (s *Store) CountSeats(ctx context.Context) (int, error) {
+	var orgs []uuid.UUID
+	err := s.db.InSystem(ctx, func(tx pgx.Tx) error {
+		// The system organization included, as for assets (PT2-01).
+		rows, err := tx.Query(ctx, `SELECT id FROM organizations WHERE status = 'active' ORDER BY id`)
+		if err != nil {
+			return err
+		}
+		orgs, err = pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	users := map[uuid.UUID]struct{}{}
+	for _, org := range orgs {
+		err := s.db.InOrg(ctx, org, func(tx pgx.Tx) error {
+			rows, err := tx.Query(ctx, `
+				SELECT DISTINCT u.id
+				FROM access_policies p
+				JOIN access_policy_subjects s ON s.org_id = p.org_id AND s.policy_id = p.id
+				LEFT JOIN groups g ON g.org_id = s.org_id AND g.id = s.group_id
+				LEFT JOIN group_members gm ON gm.org_id = s.org_id AND gm.group_id = s.group_id
+				JOIN users u ON u.id = COALESCE(s.user_id, gm.user_id)
+				WHERE p.effect = 'allow' AND p.status = 'active' AND cardinality(p.actions) > 0
+				  AND (p.valid_until IS NULL OR p.valid_until > now())
+				  AND (s.group_id IS NULL OR g.status = 'active')
+				  AND u.status = 'active'`)
+			if err != nil {
+				return err
+			}
+			ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+			for _, id := range ids {
+				users[id] = struct{}{}
+			}
+			return err
+		})
+		if err != nil {
+			return 0, err
+		}
+	}
+	return len(users), nil
+}
+
+// Document returns the stored license document, byte for byte, or nil
+// when none is stored: `bastionos upgrade --edition` presents it to the
+// Control Center for the Enterprise archive (ADR-0098).
+func (s *Store) Document(ctx context.Context) ([]byte, error) {
+	var doc []byte
+	err := s.db.InSystem(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT license FROM installation_license WHERE id = 1`).Scan(&doc)
+	})
+	if len(doc) == 0 {
+		doc = nil
+	}
+	return doc, err
+}

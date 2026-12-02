@@ -1,0 +1,74 @@
+{
+  "comment": "TEST ONLY keys derived from public labels in license_test.go. Never trust these keys in production.",
+  "root_public_key": "BR4JoPD9eceyiEr7JypTo-DyRqQByIQZa9gxR-W7RV4",
+  "min_registry_version": 1,
+  "registry": {
+    "format": "bastionos-trust-registry",
+    "v": 1,
+    "kid": "root-2026",
+    "payload": "eyJ2ZXJzaW9uIjozLCJpc3N1ZWRfYXQiOiIyMDI2LTExLTE3VDA5OjAwOjAwWiIsImtleXMiOlt7ImtpZCI6Im9wLTIwMjYtMTEiLCJwdWJsaWNfa2V5IjoiWTV1eFQ4UEVWZDYyeU1xTGNuV0Zhb2VETEhlSEQ1ZUxUWml5T09tRDVCYyIsIm5vdF9iZWZvcmUiOiIyMDI2LTExLTE3VDAwOjAwOjAwWiIsIm5vdF9hZnRlciI6IjIwMjctMDUtMTdUMDA6MDA6MDBaIn1dLCJyZXZva2VkX2tpZHMiOltdLCJyZXZva2VkX2xpY2Vuc2VfaWRzIjpbImxpYy1yZXZva2VkIl19",
+    "sig": "WBORG5_yN88CEc5fsHWSkZ6WB12zWIPKoLjlmLDJz17U6XIsLfMYrINecTV5jRLygyKaE-EVno3c-zJkK0RFDA"
+  },
+  "cases": [
+    {
+      "name": "pro-active",
+      "license": {
+        "format": "bastionos-license",
+        "v": 1,
+        "kid": "op-2026-11",
+        "payload": "eyJsaWNlbnNlX2lkIjoibGljLTAwMDEiLCJjdXN0b21lcl9pZCI6ImN1cy1hY21lIiwiZWRpdGlvbiI6InBybyIsIm1vZHVsZXMiOlsiYWNjZXNzLXdvcmtmbG93Iiwic2VjcmV0cy1hdXRvcGlsb3QiXSwiaW5jbHVkZWRfcHJpdmlsZWdlZF91c2VycyI6MTAsInNlYXRfcGFja3MiOlt7InNrdSI6InByby1zZWF0cy01IiwicXVhbnRpdHkiOjIsInNlYXRzIjo1fV0sInRvdGFsX3ByaXZpbGVnZWRfdXNlcnMiOjIwLCJiaWxsaW5nX2NhZGVuY2UiOiJhbm51YWwiLCJub3RfYmVmb3JlIjoiMjAyNi0xMS0xN1QwMDowMDowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTExLTE3VDAwOjAwOjAwWiIsImdyYWNlX2RheXMiOjcsImlzc3VlZF9hdCI6IjIwMjYtMTEtMTdUMDk6MDA6MDBaIn0",
+        "sig": "9hnwhiU_Xg_X9sXjaIY3tjWVvsHysdy016kupsYWMAYOtW7gs1E5DwPv0sUiOSIvUGT8HAZMv8BHsfjgtZ_YDw"
+      },
+      "at": "2026-12-17T00:00:00Z",
+      "want_status": "active"
+    },
+    {
+      "name": "pro-grace",
+      "license": {
+        "format": "bastionos-license",
+        "v": 1,
+        "kid": "op-2026-11",
+        "payload": "eyJsaWNlbnNlX2lkIjoibGljLTAwMDEiLCJjdXN0b21lcl9pZCI6ImN1cy1hY21lIiwiZWRpdGlvbiI6InBybyIsIm1vZHVsZXMiOlsiYWNjZXNzLXdvcmtmbG93Iiwic2VjcmV0cy1hdXRvcGlsb3QiXSwiaW5jbHVkZWRfcHJpdmlsZWdlZF91c2VycyI6MTAsInNlYXRfcGFja3MiOlt7InNrdSI6InByby1zZWF0cy01IiwicXVhbnRpdHkiOjIsInNlYXRzIjo1fV0sInRvdGFsX3ByaXZpbGVnZWRfdXNlcnMiOjIwLCJiaWxsaW5nX2NhZGVuY2UiOiJhbm51YWwiLCJub3RfYmVmb3JlIjoiMjAyNi0xMS0xN1QwMDowMDowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTExLTE3VDAwOjAwOjAwWiIsImdyYWNlX2RheXMiOjcsImlzc3VlZF9hdCI6IjIwMjYtMTEtMTdUMDk6MDA6MDBaIn0",
+        "sig": "9hnwhiU_Xg_X9sXjaIY3tjWVvsHysdy016kupsYWMAYOtW7gs1E5DwPv0sUiOSIvUGT8HAZMv8BHsfjgtZ_YDw"
+      },
+      "at": "2027-11-20T00:00:00Z",
+      "want_status": "grace"
+    },
+    {
+      "name": "pro-expired",
+      "license": {
+        "format": "bastionos-license",
+        "v": 1,
+        "kid": "op-2026-11",
+        "payload": "eyJsaWNlbnNlX2lkIjoibGljLTAwMDEiLCJjdXN0b21lcl9pZCI6ImN1cy1hY21lIiwiZWRpdGlvbiI6InBybyIsIm1vZHVsZXMiOlsiYWNjZXNzLXdvcmtmbG93Iiwic2VjcmV0cy1hdXRvcGlsb3QiXSwiaW5jbHVkZWRfcHJpdmlsZWdlZF91c2VycyI6MTAsInNlYXRfcGFja3MiOlt7InNrdSI6InByby1zZWF0cy01IiwicXVhbnRpdHkiOjIsInNlYXRzIjo1fV0sInRvdGFsX3ByaXZpbGVnZWRfdXNlcnMiOjIwLCJiaWxsaW5nX2NhZGVuY2UiOiJhbm51YWwiLCJub3RfYmVmb3JlIjoiMjAyNi0xMS0xN1QwMDowMDowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTExLTE3VDAwOjAwOjAwWiIsImdyYWNlX2RheXMiOjcsImlzc3VlZF9hdCI6IjIwMjYtMTEtMTdUMDk6MDA6MDBaIn0",
+        "sig": "9hnwhiU_Xg_X9sXjaIY3tjWVvsHysdy016kupsYWMAYOtW7gs1E5DwPv0sUiOSIvUGT8HAZMv8BHsfjgtZ_YDw"
+      },
+      "at": "2027-12-17T00:00:00Z",
+      "want_status": "expired"
+    },
+    {
+      "name": "unknown-kid",
+      "license": {
+        "format": "bastionos-license",
+        "v": 1,
+        "kid": "rogue",
+        "payload": "eyJsaWNlbnNlX2lkIjoibGljLTAwMDEiLCJjdXN0b21lcl9pZCI6ImN1cy1hY21lIiwiZWRpdGlvbiI6InBybyIsIm1vZHVsZXMiOlsiYWNjZXNzLXdvcmtmbG93Iiwic2VjcmV0cy1hdXRvcGlsb3QiXSwiaW5jbHVkZWRfcHJpdmlsZWdlZF91c2VycyI6MTAsInNlYXRfcGFja3MiOlt7InNrdSI6InByby1zZWF0cy01IiwicXVhbnRpdHkiOjIsInNlYXRzIjo1fV0sInRvdGFsX3ByaXZpbGVnZWRfdXNlcnMiOjIwLCJiaWxsaW5nX2NhZGVuY2UiOiJhbm51YWwiLCJub3RfYmVmb3JlIjoiMjAyNi0xMS0xN1QwMDowMDowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTExLTE3VDAwOjAwOjAwWiIsImdyYWNlX2RheXMiOjcsImlzc3VlZF9hdCI6IjIwMjYtMTEtMTdUMDk6MDA6MDBaIn0",
+        "sig": "lhqMLjjcW8iGzw-pLZgH8I_9CYsVG-6f-IDqpCDwIYaXjvyjY2YpfrRgoBe3i_SV4Rb0jasT3fGKRCwXpX0hCw"
+      },
+      "at": "2026-11-17T09:00:00Z",
+      "want_error": "unknown_key"
+    },
+    {
+      "name": "revoked",
+      "license": {
+        "format": "bastionos-license",
+        "v": 1,
+        "kid": "op-2026-11",
+        "payload": "eyJsaWNlbnNlX2lkIjoibGljLXJldm9rZWQiLCJjdXN0b21lcl9pZCI6ImN1cy1hY21lIiwiZWRpdGlvbiI6InBybyIsIm1vZHVsZXMiOlsiYWNjZXNzLXdvcmtmbG93Iiwic2VjcmV0cy1hdXRvcGlsb3QiXSwiaW5jbHVkZWRfcHJpdmlsZWdlZF91c2VycyI6MTAsInNlYXRfcGFja3MiOlt7InNrdSI6InByby1zZWF0cy01IiwicXVhbnRpdHkiOjIsInNlYXRzIjo1fV0sInRvdGFsX3ByaXZpbGVnZWRfdXNlcnMiOjIwLCJiaWxsaW5nX2NhZGVuY2UiOiJhbm51YWwiLCJub3RfYmVmb3JlIjoiMjAyNi0xMS0xN1QwMDowMDowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTExLTE3VDAwOjAwOjAwWiIsImdyYWNlX2RheXMiOjcsImlzc3VlZF9hdCI6IjIwMjYtMTEtMTdUMDk6MDA6MDBaIn0",
+        "sig": "4ZZOkuW5gNPLc_r9xg54MK0QwS2IiznVOhgLDbrZ0FlSJ4BYwuICmBJHDcxWkP9jIjRuEZkzWS7IbP99FU5CDw"
+      },
+      "at": "2026-11-17T09:00:00Z",
+      "want_error": "revoked"
+    }
+  ]
+}

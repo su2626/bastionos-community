@@ -1,0 +1,173 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $fullname := include "bastionos.fullname" . -}}
+# Control plane: reachable from BastionOS pods of this release and from the
+# ingress controller only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullname }}-controlplane
+  labels:
+    {{- include "bastionos.metaLabels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "bastionos.selector" (list . "controlplane") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name }}
+              app.kubernetes.io/part-of: bastionos
+        - namespaceSelector:
+            matchLabels:
+              {{- toYaml .Values.networkPolicy.ingressControllerNamespaceSelector | nindent 14 }}
+      ports:
+        - port: http
+    {{- if .Values.internalTLS.enabled }}
+    # Internal mTLS API: gateways and premium modules of this release only
+    # (identity is also enforced by the certificate).
+    - from:
+        {{- range $gw := concat (list "ssh-gateway" "db-gateway" "relay-entry") (compact (splitList "," (include "bastionos.premiumModulesEnabled" .))) }}
+        - podSelector:
+            matchLabels:
+              {{- include "bastionos.selector" (list $ $gw) | nindent 14 }}
+        {{- end }}
+      ports:
+        - port: internal
+    {{- end }}
+    {{- include "bastionos.metricsIngress" . | nindent 4 }}
+---
+# Web UI: ingress controller only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullname }}-web
+  labels:
+    {{- include "bastionos.metaLabels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "bastionos.selector" (list . "web") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              {{- toYaml .Values.networkPolicy.ingressControllerNamespaceSelector | nindent 14 }}
+      ports:
+        - port: http
+    {{- if .Values.relayEntry.enabled }}
+    # HTTPS users through an access relay, after the entry ends their TLS.
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "bastionos.selector" (list . "relay-entry") | nindent 14 }}
+      ports:
+        - port: http
+    {{- end }}
+{{- /* Gateways: protocol ports open to clients (L4 load balancer); the
+HTTP probe port is restricted to the release. */}}
+{{- range $component := list "ssh-gateway" "db-gateway" }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullname }}-{{ $component }}
+  labels:
+    {{- include "bastionos.metaLabels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "bastionos.selector" (list $ $component) | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        {{- if eq $component "ssh-gateway" }}
+        - port: ssh
+        {{- if and $.Values.sshGateway.hostKeySecret.name $.Values.sshGateway.connectorTLSSecret }}
+        # Site connectors (ADR-0042) dial in from the sites.
+        - port: connector
+        {{- end }}
+        {{- else }}
+        - port: postgres
+        - port: mysql
+        - port: redis
+        - port: mongodb
+        - port: sqlserver
+        - port: oracle
+        - port: kubernetes
+        {{- end }}
+    {{- if eq $component "ssh-gateway" }}
+    # Web terminals: the ingress controller and the web UI only.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              {{- toYaml $.Values.networkPolicy.ingressControllerNamespaceSelector | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "bastionos.selector" (list $ "web") | nindent 14 }}
+      ports:
+        - port: terminal
+    {{- if $.Values.internalTLS.enabled }}
+    # Live views relayed between replicas (ADR-0038), over mTLS.
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "bastionos.selector" (list $ "ssh-gateway") | nindent 14 }}
+      ports:
+        - port: peer
+    {{- end }}
+    {{- if and $.Values.relayEntry.enabled $.Values.sshGateway.hostKeySecret.name }}
+    # SSH users through an access relay (ADR-0043): the relay entry only.
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "bastionos.selector" (list $ "relay-entry") | nindent 14 }}
+      ports:
+        - port: entry
+    {{- end }}
+    {{- else if and $.Values.dbGateway.postgresTLSSecret $.Values.dbGateway.workbenchEnabled }}
+    # The SQL workbench (ADR-0073): the ingress controller and the web UI
+    # only.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              {{- toYaml $.Values.networkPolicy.ingressControllerNamespaceSelector | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "bastionos.selector" (list $ "web") | nindent 14 }}
+      ports:
+        - port: workbench
+    {{- end }}
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ $.Release.Name }}
+              app.kubernetes.io/part-of: bastionos
+      ports:
+        - port: http
+    {{- include "bastionos.metricsIngress" $ | nindent 4 }}
+{{- end }}
+{{- if .Values.relayEntry.enabled }}
+---
+# Relay entry: nothing reaches it but probes and metrics; it dials out.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullname }}-relay-entry
+  labels:
+    {{- include "bastionos.metaLabels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "bastionos.selector" (list . "relay-entry") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    {{- if .Values.observability.metrics.enabled }}
+    {{- include "bastionos.metricsIngress" . | nindent 4 }}
+    {{- else }}
+    []
+    {{- end }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2026 Lefeuvre IT Systems
+
+import { useState, type ReactNode } from 'react';
+import { Link } from 'react-router';
+import { ApiError } from '../lib/http';
+import { useT } from '../lib/i18n';
+import { editionKey } from '../lib/license';
+
+export function Gauge({ k, v, s, tone, to }: { k: string; v: ReactNode; s?: ReactNode; tone?: 'go' | 'bad' | 'hi'; to?: string }) {
+  const body = (
+    <>
+      <div className="k">{k}</div>
+      <div className={`v${tone ? ` ${tone}` : ''}`}>{v}</div>
+      {s !== undefined && <div className="s">{s}</div>}
+    </>
+  );
+  return to ? (
+    <Link className="g" to={to}>
+      {body}
+    </Link>
+  ) : (
+    <div className="g">{body}</div>
+  );
+}
+
+/** A bar drawn with block characters: value out of max, width characters. */
+export function Meter({ value, max, width = 20, label }: { value: number; max: number; width?: number; label?: string }) {
+  const full = max > 0 ? Math.round((value / max) * width) : 0;
+  return (
+    <span className="meter" role="img" aria-label={label ?? `${String(value)} / ${String(max)}`}>
+      {'█'.repeat(full)}
+      <span className="e">{'█'.repeat(width - full)}</span>
+    </span>
+  );
+}
+
+export function StatusLabel({ status }: { status: string }) {
+  const t = useT();
+  return status === 'active' ? (
+    <span className="st st-go">{t('status.active')}</span>
+  ) : (
+    <span className="st st-off">{t('status.disabled')}</span>
+  );
+}
+
+/** The message of a failed request; problem codes known to the UI are translated. */
+export function ErrorLine({ error }: { error: unknown }) {
+  const t = useT();
+  let text = t('common.error');
+  if (error instanceof ApiError && error.code === 'EDITION_REQUIRED') {
+    text = t('error.editionRequired', { edition: t(editionKey(error.edition)) });
+  } else if (error instanceof ApiError) {
+    const known: Record<string, Parameters<typeof t>[0]> = {
+      FORBIDDEN: 'error.forbidden',
+      NOT_FOUND: 'error.notFound',
+      VALIDATION_FAILED: 'error.invalid',
+      ASSET_NAME_TAKEN: 'error.assetTaken',
+      ACCOUNT_TAKEN: 'error.accountTaken',
+      SECRETS_UNAVAILABLE: 'error.secretsUnavailable',
+      ACCOUNT_HAS_SECRET: 'error.accountHasSecret',
+      ROTATION_IN_PROGRESS: 'error.rotationInProgress',
+      NOT_ROTATABLE: 'error.notRotatable',
+      ROTATION_STATE: 'error.rotationState',
+      SCHEDULE_NAME_TAKEN: 'error.scheduleTaken',
+      SCHEDULE_DISABLED: 'error.scheduleDisabled',
+      SOURCE_NAME_TAKEN: 'error.sourceTaken',
+      CREDENTIAL_REQUIRED: 'error.credentialRequired',
+      SOURCE_DISABLED: 'error.sourceDisabled',
+      SYNC_RUNNING: 'error.syncRunning',
+      POLICY_NAME_TAKEN: 'error.policyTaken',
+      INVALID_CODE: 'error.invalidCode',
+      RATE_LIMITED: 'login.rateLimited',
+      UNAVAILABLE: 'error.unavailable',
+      MFA_ALREADY_ENROLLED: 'error.mfaEnrolled',
+      MFA_NOT_ENROLLING: 'error.mfaNotEnrolling',
+      MFA_NOT_ENROLLED: 'error.mfaNotEnrolled',
+      MFA_SEED_UNREADABLE: 'error.mfaSeedUnreadable',
+      MFA_REQUIRED: 'error.mfaRequired',
+      WEBAUTHN_OFF: 'error.webauthnOff',
+      NO_SECURITY_KEY: 'error.noSecurityKey',
+      NO_CEREMONY: 'error.noCeremony',
+      TOO_MANY_KEYS: 'error.tooManyKeys',
+      SECURITY_KEY_EXISTS: 'error.securityKeyExists',
+      KEY_REFUSED: 'error.keyRefused',
+      SECURITY_KEY_REQUIRED: 'error.securityKeyRequired',
+      INVALID_NAME: 'error.invalidName',
+      CSRF_FAILED: 'error.session',
+      UNAUTHENTICATED: 'error.session',
+      CONNECTION_ENDED: 'error.connectionEnded',
+      RECORDING_UNAVAILABLE: 'error.recordingUnavailable',
+      RECORDING_CORRUPT: 'error.recordingCorrupt',
+      ASSET_IN_USE: 'error.assetInUse',
+      ACCOUNT_IN_USE: 'error.accountInUse',
+      NODE_NOT_EMPTY: 'error.nodeNotEmpty',
+      NODE_NAME_TAKEN: 'error.nodeTaken',
+      ZONE_NAME_TAKEN: 'error.zoneTaken',
+      ZONE_NOT_EMPTY: 'error.zoneNotEmpty',
+      JUMP_INVALID: 'error.jumpInvalid',
+      CONNECTOR_NAME_TAKEN: 'error.connectorTaken',
+      CONNECTOR_IN_USE: 'error.connectorInUse',
+      RELAY_NAME_TAKEN: 'error.relayTaken',
+      RELAY_KEY_TAKEN: 'error.relayKeyTaken',
+      AUDIT_DESTINATION_NAME_TAKEN: 'error.auditDestinationTaken',
+      RELAY_IN_USE: 'error.relayInUse',
+      RELAY_REFUSED: 'error.relayRefused',
+      USERNAME_TAKEN: 'error.usernameTaken',
+      GROUP_NAME_TAKEN: 'error.groupTaken',
+      PASSWORD_REJECTED: 'error.passwordRejected',
+      LAST_ADMIN: 'error.lastAdmin',
+      DIRECTORY_BUSY: 'error.directoryBusy',
+      MEMBER_EXTERNAL: 'error.memberExternal',
+      MEMBER_HOLDS_ROLE: 'error.memberHoldsRole',
+      TEMPLATE_NAME_TAKEN: 'error.templateTaken',
+      TEMPLATE_IN_USE: 'error.templateInUse',
+      TEMPLATE_DISABLED: 'error.templateDisabled',
+      IDENTITY_PROVIDER_IN_USE: 'error.providerInUse',
+      IDENTITY_PROVIDER_NAME_TAKEN: 'error.providerTaken',
+      IDENTITY_PROVIDER_ISSUER_LOCKED: 'error.providerIssuerLocked',
+      ACCESS_DENIED: 'error.accessDenied',
+      NOT_A_DATABASE: 'error.notDatabase',
+      FROZEN: 'error.frozen',
+      ALREADY_FROZEN: 'error.alreadyFrozen',
+      LIFTED: 'error.lifted',
+      INVALID_KEY: 'error.invalidKey',
+      NOT_KEY_HOLDER: 'error.notKeyHolder',
+      KEY_EXISTS: 'error.keyExists',
+      NOTHING_PENDING: 'error.nothingPending',
+      NO_QUORUM: 'error.noQuorum',
+      ALREADY_LINKED: 'error.alreadyLinked',
+      TOO_MANY_LINKS: 'error.tooManyLinks',
+    };
+    const key = known[error.code];
+    text = key ? t(key) : `${error.message} (${error.code})`;
+    if ((error.code === 'VALIDATION_FAILED' || error.code === 'PASSWORD_REJECTED') && error.detail) text += ` ${error.detail}`;
+  }
+  return (
+    <p role="alert" className="callout bad">
+      {text}
+    </p>
+  );
+}
+
+export function Loading() {
+  const t = useT();
+  return (
+    <p className="d pad" role="status">
+      {t('common.loading')} <span className="cur" />
+    </p>
+  );
+}
+
+/**
+ * A delete button that asks once more: the first click arms it, the second
+ * deletes. Assets and accounts with a history refuse (…_IN_USE) and say so.
+ */
+export function DeleteButton({ label, confirm, busy, onDelete }: { label: string; confirm: string; busy: boolean; onDelete: () => void }) {
+  const [armed, setArmed] = useState(false);
+  return (
+    <button
+      type="button"
+      className="btn kill"
+      disabled={busy}
+      onBlur={() => { setArmed(false); }}
+      onClick={() => {
+        if (!armed) {
+          setArmed(true);
+          return;
+        }
+        setArmed(false);
+        onDelete();
+      }}
+    >
+      {armed ? confirm : label}
+    </button>
+  );
+}
+
+/** Copies text, saying so for a moment; the text stays shown when the page may not use the clipboard. */
+export function CopyButton({ text, label }: { text: string; label: string }) {
+  const t = useT();
+  const [done, setDone] = useState(false);
+  return (
+    <button
+      type="button"
+      className="btn"
+      aria-label={label}
+      onClick={() => {
+        if (!('clipboard' in navigator)) return;
+        void navigator.clipboard.writeText(text).then(
+          () => {
+            setDone(true);
+            setTimeout(() => { setDone(false); }, 1500);
+          },
+          () => undefined,
+        );
+      }}
+    >
+      {done ? t('db.copied') : t('db.copy')}
+    </button>
+  );
+}

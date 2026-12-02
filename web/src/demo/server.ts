@@ -1,0 +1,337 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2026 Lefeuvre IT Systems
+
+// The demo's control plane, in the browser: window.fetch answers /api/v1
+// from the fictitious data (data.ts), and from the OpenAPI contract for
+// every other route. No request ever leaves the page.
+
+import * as D from './data';
+import * as E from './enterprise';
+import { findOperation, synth, uuid } from './synth';
+
+interface Req {
+  method: string;
+  path: string;
+  params: URLSearchParams;
+  body: Record<string, unknown>;
+  m: RegExpExecArray;
+}
+type Handler = (r: Req) => unknown;
+
+export const demoLang = (): 'fr' | 'en' => {
+  try {
+    const asked = new URLSearchParams(location.search).get('lang');
+    // The website's language, kept for the next visits and reloads.
+    if (asked) localStorage.setItem('bastionos.demo.lang', asked);
+    const l = asked ?? localStorage.getItem('bastionos.demo.lang') ?? navigator.language;
+    return l.toLowerCase().startsWith('fr') ? 'fr' : 'en';
+  } catch {
+    return 'en';
+  }
+};
+
+const PREFS_KEY = 'bastionos.demo.prefs';
+
+/** The visitor's theme choices, kept in this browser across reloads. */
+function storedPrefs(): Record<string, unknown> {
+  try {
+    return JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}') as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+}
+
+const state = {
+  signedIn: true,
+  prefs: { ui_theme: 'amber', terminal_theme: 'bastion', terminal_suggestions: true, ...storedPrefs(), locale: demoLang() } as Record<string, unknown>,
+  assets: [...D.assets],
+  accounts: [...D.accounts],
+  connections: [...D.connections],
+  terminated: new Set<string>(),
+};
+
+function page<T>(items: T[], r: Req, match?: (x: T, q: string) => boolean) {
+  const q = (r.params.get('q') ?? '').toLowerCase();
+  const filtered = q && match ? items.filter((x) => match(x, q)) : items;
+  return { items: filtered };
+}
+
+function session() {
+  const t = Date.now();
+  return {
+    user: D.me,
+    organizations: D.orgs,
+    csrf_token: 'demo',
+    expires_at: D.iso(t + 8 * 3_600_000),
+    idle_expires_at: D.iso(t + 30 * 60_000),
+    preferences: state.prefs,
+    mfa_state: 'complete',
+  };
+}
+
+function problem(status: number, code: string, title: string): Response {
+  return new Response(JSON.stringify({ type: 'about:blank', status, code, title }), { status, headers: { 'Content-Type': 'application/problem+json' } });
+}
+
+const lang = demoLang();
+const banner =
+  lang === 'fr'
+    ? 'Démonstration : données fictives, tout se passe dans votre navigateur. Aucune connexion n’est réelle.'
+    : 'Demo: fictitious data, everything runs in your browser. No connection is real.';
+
+const ORG = '[^/]+';
+const routes: [string, RegExp, Handler][] = [
+  ['GET', /^\/system\/health$/, () => ({ service: 'controlplane', version: '1.1.0', status: 'ready', checks: { postgres: 'ok', openbao: 'ok', audit: 'ok', ssh_gateway: 'ok' } })],
+  ['GET', /^\/auth\/session$/, () => (state.signedIn ? session() : problem(401, 'UNAUTHENTICATED', 'Not signed in'))],
+  ['POST', /^\/auth\/login$/, () => {
+    state.signedIn = true;
+    return session();
+  }],
+  ['POST', /^\/auth\/logout$/, () => {
+    state.signedIn = false;
+    return new Response(null, { status: 204 });
+  }],
+  ['GET', /^\/auth\/sso\/providers$/, () => ({ items: [] })],
+  ['GET', /^\/me\/preferences$/, () => state.prefs],
+  ['PATCH', /^\/me\/preferences$/, (r) => {
+    Object.assign(state.prefs, r.body);
+    try {
+      localStorage.setItem(PREFS_KEY, JSON.stringify(Object.fromEntries(Object.entries(state.prefs).filter(([k]) => k !== 'locale'))));
+    } catch {
+      // Without storage the choice lasts for this page only.
+    }
+    return state.prefs;
+  }],
+  ['GET', /^\/me\/mfa$/, () => ({ totp: true, confirmed_at: D.iso(Date.now() - 90 * 86_400_000), recovery_codes_left: 8, required: true, security_keys: 1, security_key_required: false, webauthn_available: true, radius: false })],
+  ['GET', /^\/branding$/, () => ({ customized: true, banner: { text: banner, level: 'info' } })],
+  ['GET', /^\/system\/license$/, () => D.license],
+  ['GET', /^\/panic$/, () => ({ frozen: false, key_holder: true, openbao: { configured: true, seal_allowed: true, reachable: true, sealed: false } })],
+  ['GET', /^\/platforms$/, () => ({ items: D.platforms })],
+  ['GET', /^\/orgs$/, () => ({ items: D.orgs })],
+  ['GET', /^\/orgs\/([^/]+)$/, (r) => D.orgs.find((o) => o.id === r.m[1]) ?? D.orgs[1]],
+  ['GET', new RegExp(`^/orgs/${ORG}/permissions$`), () => ({ permissions: D.PERMISSIONS })],
+  ['GET', new RegExp(`^/orgs/${ORG}/modules$`), () => ({ items: D.MODULES.map((id) => ({ id, entitled: true, configured: true })) })],
+  ['GET', new RegExp(`^/orgs/${ORG}/inventory/summary$`), () => ({
+    nodes: D.nodes.length,
+    assets_active: state.assets.length,
+    assets_disabled: 0,
+    assets_without_account: 0,
+    accounts_active: state.accounts.length,
+    accounts_privileged: state.accounts.filter((a) => a.privileged).length,
+    accounts_without_secret: 0,
+  })],
+  ['GET', new RegExp(`^/orgs/${ORG}/nodes$`), () => ({ items: D.nodes })],
+  ['GET', new RegExp(`^/orgs/${ORG}/asset-tags$`), () => ({ items: [...new Set(state.assets.flatMap((a) => a.tags))].sort().map((tag) => ({ tag, assets: state.assets.filter((a) => a.tags.includes(tag)).length })) })],
+  ['GET', new RegExp(`^/orgs/${ORG}/assets$`), (r) => {
+    let items = state.assets;
+    const platform = r.params.get('platform');
+    const node = r.params.get('node_id');
+    if (platform) items = items.filter((a) => a.platform === platform);
+    if (node) items = items.filter((a) => a.node_id === node || D.nodes.some((n) => n.id === a.node_id && n.parent_id === node));
+    const tags = r.params.getAll('tag');
+    if (tags.length) items = items.filter((a) => tags.every((t) => a.tags.includes(t)));
+    return page(items, r, (a, q) => a.name.includes(q) || a.address.includes(q));
+  }],
+  ['GET', new RegExp(`^/orgs/${ORG}/assets/([^/]+)$`), (r) => state.assets.find((a) => a.id === r.m[1]) ?? problem(404, 'NOT_FOUND', 'Not found')],
+  ['GET', new RegExp(`^/orgs/${ORG}/assets/([^/]+)/accounts$`), (r) => ({ items: state.accounts.filter((a) => a.asset_id === r.m[1]) })],
+  ['POST', new RegExp(`^/orgs/${ORG}/assets$`), (r) => {
+    const p = D.platforms.find((x) => x.id === r.body.platform) ?? D.platforms[0]!;
+    const a = { ...state.assets[0]!, id: uuid(), node_id: (r.body.node_id as string | undefined) ?? state.assets[0]!.node_id, tags: [], description: '', protocols: p.protocols.filter((x) => p.default_protocols.includes(x.name)), active_accounts: 0, created_at: D.iso(Date.now()), updated_at: D.iso(Date.now()), ...r.body } as (typeof state.assets)[number];
+    state.assets.unshift(a);
+    return a;
+  }],
+  ['GET', new RegExp(`^/orgs/${ORG}/accounts$`), (r) => page(state.accounts, r, (a, q) => a.username.toLowerCase().includes(q) || a.asset_name.includes(q))],
+  ['GET', new RegExp(`^/orgs/${ORG}/accounts/([^/]+)$`), (r) => state.accounts.find((a) => a.id === r.m[1]) ?? problem(404, 'NOT_FOUND', 'Not found')],
+  ['GET', new RegExp(`^/orgs/${ORG}/my-access$`), (r) => {
+    const all = D.myAccessItems();
+    const q = (r.params.get('q') ?? '').toLowerCase();
+    const items = q ? all.filter((a) => a.name.includes(q) || a.address.includes(q)) : all;
+    const platforms: Record<string, number> = {};
+    for (const a of all) platforms[a.platform] = (platforms[a.platform] ?? 0) + 1;
+    return { items, total: items.length, platforms, nodes: D.myTargets().nodes, truncated: false, ssh_gateway: { host: 'bastion.demo.invalid', port: 2222 } };
+  }],
+  ['GET', new RegExp(`^/orgs/${ORG}/my-targets$`), () => D.myTargets()],
+  ['POST', new RegExp(`^/orgs/${ORG}/terminal-tickets$`), (r) => {
+    const acc = state.accounts.find((a) => a.id === r.body.account || a.username === r.body.account);
+    const asset = state.assets.find((a) => a.id === r.body.asset || a.name === r.body.asset) ?? state.assets.find((a) => a.id === acc?.asset_id);
+    if (!asset || !acc) return problem(403, 'ACCESS_DENIED', 'No policy grants this access');
+    const p = D.platforms.find((x) => x.id === asset.platform);
+    const protocol = p?.category === 'database' ? (asset.protocols[0]?.name === 'oracle' ? 'oracle' : asset.protocols[0]?.name === 'sqlserver' ? 'sqlserver' : asset.protocols[0]?.name === 'mysql' ? 'mysql' : 'postgresql') : undefined;
+    return {
+      ticket: ['demo', asset.name, acc.username, String(acc.privileged), (r.body.mode as string | undefined) ?? 'ssh'].map(encodeURIComponent).join('|'),
+      mode: (r.body.mode as string | undefined) ?? 'ssh',
+      account_id: acc.id,
+      asset_name: asset.name,
+      account_username: acc.username,
+      expires_at: D.iso(Date.now() + 60_000),
+      ...(protocol ? { protocol } : {}),
+      ...(r.body.client === 'native' ? { rdp_gateway: { port: 3389 } } : {}),
+    };
+  }],
+  ['GET', new RegExp(`^/orgs/${ORG}/connections$`), (r) => {
+    const open = r.params.get('open') === 'true';
+    const items = state.connections.filter((c) => !open || c.status === 'active').map(D.publicConnection);
+    return { items };
+  }],
+  ['GET', new RegExp(`^/orgs/${ORG}/my-connections$`), () => ({ items: state.connections.filter((c) => c.user_id === D.me.id).map(D.publicConnection) })],
+  ['GET', new RegExp(`^/orgs/${ORG}/connections/([^/]+)$`), (r) => {
+    const c = state.connections.find((x) => x.id === r.m[1]);
+    return c ? D.publicConnection(c) : problem(404, 'NOT_FOUND', 'Not found');
+  }],
+  ['POST', new RegExp(`^/orgs/${ORG}/connections/([^/]+)/terminate$`), (r) => {
+    const i = state.connections.findIndex((x) => x.id === r.m[1]);
+    const c = state.connections[i];
+    if (c) state.connections[i] = { ...c, status: 'closed', ended_at: D.iso(Date.now()), termination: { requested_at: D.iso(Date.now()), requested_by: D.me.id, reason: typeof r.body.reason === 'string' ? r.body.reason : '' } } as typeof c;
+    return state.connections[i] ? D.publicConnection(state.connections[i]) : problem(404, 'NOT_FOUND', 'Not found');
+  }],
+  ['GET', new RegExp(`^/orgs/${ORG}/connection-activity$`), () => D.activity()],
+  ['GET', new RegExp(`^/orgs/${ORG}/connections/([^/]+)/commands$`), (r) => ({ items: D.commands.filter((c) => c.connection_id === r.m[1]) })],
+  ['GET', new RegExp(`^/orgs/${ORG}/commands$`), (r) => {
+    const q = (r.params.get('q') ?? r.params.get('command') ?? '').toLowerCase();
+    const items = q ? D.commands.filter((c) => c.command.toLowerCase().includes(q)) : D.commands;
+    return { items, total: items.length, total_exact: true };
+  }],
+  ['POST', new RegExp(`^/orgs/${ORG}/connections/([^/]+)/monitor-tickets$`), (r) => ({ ticket: `live|${r.m[1] ?? ''}`, monitor_id: uuid(), expires_at: D.iso(Date.now() + 60_000) })],
+  ['GET', new RegExp(`^/orgs/${ORG}/connections/([^/]+)/recordings$`), (r) => {
+    const c = state.connections.find((x) => x.id === r.m[1]);
+    if (!c?._script || c.status !== 'closed') return { items: [] };
+    return { items: [{ id: `${c.id.slice(0, -4)}0rec`, connection_id: c.id, channel: 1, status: 'stored', size_bytes: D.castFor(c).length, started_at: c.started_at, ended_at: c.ended_at }] };
+  }],
+  ['GET', new RegExp(`^/orgs/${ORG}/connections/([^/]+)/recordings/\\d+$`), (r) => {
+    const c = state.connections.find((x) => x.id === r.m[1]);
+    if (!c?._script) return problem(404, 'NOT_FOUND', 'Not found');
+    return new Response(D.castFor(c), { status: 200, headers: { 'Content-Type': 'application/x-asciicast' } });
+  }],
+  ['GET', new RegExp(`^/orgs/${ORG}/audit-events$`), (r) => {
+    let items = D.auditEvents();
+    const schema = r.params.get('schema');
+    if (schema) items = items.filter((e) => e.envelope.schema.startsWith(schema.replace(/\*$/, '')));
+    const limit = Number(r.params.get('limit') ?? '0');
+    return { items: limit > 0 ? items.slice(0, limit) : items };
+  }],
+  ['GET', new RegExp(`^/orgs/${ORG}/audit-integrity$`), () => {
+    const n = D.auditEvents().length;
+    return { status: 'ok', events: n, first_seq: 1, checkpoints: 12, last_checkpoint: { seq: n, signed_at: D.iso(Date.now() - 600_000), key_version: 1 }, unsigned: 0 };
+  }],
+  ['GET', new RegExp(`^/orgs/${ORG}/members$`), (r) => page(D.users, r, (u, q) => u.username.includes(q) || u.display_name.toLowerCase().includes(q))],
+  ['GET', new RegExp(`^/orgs/${ORG}/members/([^/]+)$`), (r) => D.users.find((u) => u.id === r.m[1]) ?? problem(404, 'NOT_FOUND', 'Not found')],
+  ['GET', /^\/users$/, (r) => page(D.users, r, (u, q) => u.username.includes(q) || u.display_name.toLowerCase().includes(q))],
+  ['GET', /^\/users\/([^/]+)$/, (r) => D.users.find((u) => u.id === r.m[1]) ?? problem(404, 'NOT_FOUND', 'Not found')],
+  ['GET', /^\/users\/([^/]+)\/organizations$/, () => ({ items: [D.orgs[1]] })],
+  ['GET', new RegExp(`^/orgs/${ORG}/groups$`), (r) => page(D.groups, r, (g, q) => g.name.includes(q))],
+  ['GET', new RegExp(`^/orgs/${ORG}/groups/([^/]+)$`), (r) => D.groups.find((g) => g.id === r.m[1]) ?? problem(404, 'NOT_FOUND', 'Not found')],
+  ['GET', new RegExp(`^/orgs/${ORG}/groups/([^/]+)/members$`), (r) => ({ items: (D.groupMembers[r.m[1] ?? ''] ?? []).map((user_id) => ({ user_id, source: 'manual', created_at: D.iso(Date.now() - 60 * 86_400_000) })) })],
+  ['GET', new RegExp(`^/orgs/${ORG}/role-bindings$`), () => ({
+    items: [
+      { id: uuid(), org_id: D.ORG, role: 'org_admin', user_id: D.me.id },
+      { id: uuid(), org_id: D.ORG, role: 'org_operator', group_id: D.groups[0]!.id },
+      { id: uuid(), org_id: D.ORG, role: 'org_auditor', user_id: D.users[6]!.id },
+      { id: uuid(), org_id: D.ORG, role: 'org_supervisor', user_id: D.users[2]!.id },
+    ],
+  })],
+  ['GET', new RegExp(`^/orgs/${ORG}/access-policies$`), (r) => page(D.accessPolicies, r, (p, q) => p.name.includes(q))],
+  ['GET', new RegExp(`^/orgs/${ORG}/access-policies/([^/]+)$`), (r) => D.accessPolicies.find((p) => p.id === r.m[1]) ?? problem(404, 'NOT_FOUND', 'Not found')],
+  ['GET', new RegExp(`^/orgs/${ORG}/command-policies$`), () => ({ items: D.commandPolicies })],
+  ['GET', new RegExp(`^/orgs/${ORG}/command-policies/([^/]+)$`), (r) => D.commandPolicies.find((p) => p.id === r.m[1]) ?? problem(404, 'NOT_FOUND', 'Not found')],
+  ['GET', new RegExp(`^/orgs/${ORG}/masking-policies$`), () => ({ items: D.maskingPolicies })],
+  ['GET', /^\/installation\/settings$/, () => ({ gateway_loss_limit_seconds: 300, openbao_seal_allowed: true, openbao_configured: true, openbao_seal_permitted: true })],
+  ['GET', new RegExp(`^/orgs/${ORG}/access-requests$`), (r) => {
+    const status = r.params.get('status');
+    const view = r.params.get('view');
+    let items = E.accessRequests;
+    if (status) items = items.filter((x) => x.status === status);
+    if (view === 'mine') items = items.filter((x) => x.requester.id === D.me.id);
+    if (view === 'to_approve' || view === 'approver') items = items.filter((x) => x.can_approve);
+    return { items };
+  }],
+  ['GET', new RegExp(`^/orgs/${ORG}/access-requests/([^/]+)$`), (r) => E.accessRequests.find((x) => x.id === r.m[1]) ?? problem(404, 'NOT_FOUND', 'Not found')],
+  ['GET', new RegExp(`^/orgs/${ORG}/access-request-targets$`), (r) => page(state.accounts.filter((a) => a.privileged).map((a) => ({ id: a.id, username: a.username, asset_id: a.asset_id, asset_name: a.asset_name, protocols: ['ssh'] })), r, (a, q) => a.asset_name.includes(q) || a.username.toLowerCase().includes(q))],
+  ['GET', new RegExp(`^/orgs/${ORG}/approval-workflows$`), () => ({ items: [E.workflow] })],
+  ['GET', new RegExp(`^/orgs/${ORG}/rotation-schedules$`), () => ({ items: E.rotationSchedules })],
+  ['GET', new RegExp(`^/orgs/${ORG}/rotation-runs$`), () => ({ items: E.rotationRuns })],
+  ['GET', new RegExp(`^/orgs/${ORG}/discovery-sources$`), () => ({ items: E.discoverySources })],
+  ['GET', new RegExp(`^/orgs/${ORG}/discovery-items$`), (r) => {
+    const src = r.params.get('source_id');
+    const st = r.params.get('state');
+    let items = E.discoveryItems;
+    if (src) items = items.filter((x) => x.source_id === src);
+    if (st) items = items.filter((x) => x.status === st || (st === 'changed' && x.changed) || (st === 'missing' && x.missing));
+    return page(items, r, (x, q) => x.name.includes(q) || x.address.includes(q));
+  }],
+  ['GET', new RegExp(`^/orgs/${ORG}/discovery-syncs$`), () => ({ items: E.discoverySyncs })],
+  ['GET', new RegExp(`^/orgs/${ORG}/recertification-campaigns$`), () => ({ items: E.campaigns })],
+  ['GET', new RegExp(`^/orgs/${ORG}/recertification-campaigns/([^/]+)$`), (r) => E.campaigns.find((x) => x.id === r.m[1]) ?? problem(404, 'NOT_FOUND', 'Not found')],
+  ['GET', new RegExp(`^/orgs/${ORG}/evidence-packs$`), () => ({ items: E.evidencePacks })],
+  ['GET', new RegExp(`^/orgs/${ORG}/security/summary$`), () => E.securitySummary()],
+  ['GET', new RegExp(`^/orgs/${ORG}/security/findings$`), (r) => {
+    const st = r.params.get('status');
+    const sev = r.params.get('severity');
+    return { items: E.findings.filter((f) => (!st || f.status === st) && (!sev || f.severity === sev)) };
+  }],
+  ['GET', /^\/system\/operations\/overview$/, () => E.operationsOverview()],
+  ['GET', /^\/system\/operations\/incidents$/, (r) => ({ items: E.incidents.filter((i) => !r.params.get('status') || i.status === r.params.get('status')) })],
+  ['GET', /^\/sms-alerts$/, () => E.smsAlerts],
+  ['GET', new RegExp(`^/orgs/${ORG}/directories$`), () => ({ items: [E.directory] })],
+  ['GET', new RegExp(`^/orgs/${ORG}/directories/([^/]+)$`), () => E.directory],
+  ['GET', new RegExp(`^/orgs/${ORG}/identity-providers$`), () => ({ items: [E.identityProvider] })],
+  ['GET', new RegExp(`^/orgs/${ORG}/identity-providers/([^/]+)$`), () => E.identityProvider],
+  ['GET', new RegExp(`^/orgs/${ORG}/zones$`), () => ({ items: [E.zone] })],
+  ['GET', new RegExp(`^/orgs/${ORG}/connectors$`), () => ({ items: [E.connector] })],
+  ['GET', new RegExp(`^/orgs/${ORG}/relays$`), () => ({ items: [E.relay] })],
+];
+
+/** Schema-based answer for a route without fixture; null when unknown. */
+function fallback(r: Req): unknown {
+  const op = findOperation(r.method, r.path);
+  if (!op) return problem(404, 'NOT_FOUND', 'Not available in the demo');
+  if (op.status === 204 || !op.schema) return new Response(null, { status: op.status === 200 ? 204 : op.status });
+  const base = synth(op.schema);
+  if (r.method !== 'GET' && base && typeof base === 'object' && !Array.isArray(base)) {
+    // A create or update echoes what was sent, completed by the contract.
+    return { ...base, ...r.body };
+  }
+  return base;
+}
+
+function handle(r: Req): unknown {
+  for (const [method, re, h] of routes) {
+    if (method !== r.method) continue;
+    const m = re.exec(r.path);
+    if (!m) continue;
+    const out = h({ ...r, m });
+    // Fields the fixture leaves out take the contract's defaults.
+    const op = out instanceof Response ? undefined : findOperation(r.method, r.path);
+    const base = op ? synth(op.schema) : undefined;
+    if (base && typeof base === 'object' && !Array.isArray(base) && out && typeof out === 'object' && !Array.isArray(out)) return { ...base, ...out };
+    return out;
+  }
+  return fallback({ ...r, m: [] as unknown as RegExpExecArray });
+}
+
+/** Replaces window.fetch for /api/v1; any other URL is refused. */
+export function installFetch(): void {
+  const original = window.fetch.bind(window);
+  window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, location.href);
+    if (url.origin === location.origin && !url.pathname.includes('/api/')) return original(input, init);
+    const at = url.pathname.indexOf('/api/v1');
+    if (url.origin !== location.origin || at < 0) return problem(403, 'DEMO', 'The demo makes no network request');
+    let body: Record<string, unknown> = {};
+    if (typeof init?.body === 'string') {
+      try {
+        body = JSON.parse(init.body) as Record<string, unknown>;
+      } catch {
+        body = {};
+      }
+    }
+    const req: Req = { method: (init?.method ?? 'GET').toUpperCase(), path: url.pathname.slice(at + 7), params: url.searchParams, body, m: [] as unknown as RegExpExecArray };
+    // A short, varying delay, as over a network.
+    await new Promise((res) => setTimeout(res, 60 + Math.random() * 120));
+    const out = handle(req);
+    if (out instanceof Response) return out;
+    if (out === undefined) return new Response(null, { status: 204 });
+    return new Response(JSON.stringify(out), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+}
+
+export { state as demoState };

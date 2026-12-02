@@ -1,0 +1,61 @@
+{{- if .Values.ingress.enabled }}
+{{- $fullname := include "bastionos.fullname" . -}}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "bastionos.metaLabels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if .Values.ingress.tlsSecretName }}
+  tls:
+    - hosts: [{{ .Values.ingress.host | quote }}]
+      secretName: {{ .Values.ingress.tlsSecretName }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.ingress.host | quote }}
+      http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullname }}-controlplane
+                port: {name: http}
+          {{- if .Values.sshGateway.hostKeySecret.name }}
+          # Web terminals (EP-SSH-02). The controller must keep the Host
+          # header (ingress-nginx does) and allow WebSocket upgrades; the
+          # gateway pings every 30 seconds, under the usual 60-second
+          # read timeout. Only the WebSocket path: /terminal is a page of
+          # the console.
+          - path: /terminal/ws
+            pathType: Exact
+            backend:
+              service:
+                name: {{ $fullname }}-ssh-gateway-terminal
+                port: {name: terminal}
+          {{- end }}
+          {{- if and .Values.dbGateway.postgresTLSSecret .Values.dbGateway.workbenchEnabled }}
+          # The SQL workbench (ADR-0073), as web terminals: only the
+          # WebSocket path, /sql is a page of the console.
+          - path: /sql/ws
+            pathType: Exact
+            backend:
+              service:
+                name: {{ $fullname }}-db-gateway-workbench
+                port: {name: workbench}
+          {{- end }}
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullname }}-web
+                port: {name: http}
+{{- end }}

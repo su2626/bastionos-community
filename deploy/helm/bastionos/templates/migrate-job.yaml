@@ -1,0 +1,60 @@
+{{- /*
+Schema migration Job (EP-PLAT-01). Runs "controlplane migrate" as the schema
+owner before the new control plane rolls out. Concurrent runs are safe: the
+migrator holds a PostgreSQL advisory lock. Migrations are expand-only within
+a minor version, so replicas still running the previous version keep working.
+*/ -}}
+{{- $pg := .Values.externalServices.postgres -}}
+{{- if and $pg.host $pg.migrations.enabled }}
+{{- $fullname := include "bastionos.fullname" . }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $fullname }}-migrate
+  labels:
+    {{- include "bastionos.metaLabels" . | nindent 4 }}
+    app.kubernetes.io/component: migrate
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "0"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: {{ $pg.migrations.activeDeadlineSeconds }}
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        {{- include "bastionos.metaLabels" . | nindent 8 }}
+        app.kubernetes.io/component: migrate
+    spec:
+      restartPolicy: Never
+      # Hooks run before the chart's ServiceAccount exists; the Job needs no
+      # Kubernetes API access.
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: migrate
+          image: {{ include "bastionos.image" (list . .Values.controlplane.image) | quote }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          args: ["migrate"]
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          env:
+            - name: BASTION_LOG_LEVEL
+              value: {{ .Values.logLevel | quote }}
+            {{- include "bastionos.databaseEnv" (list . $pg.migrations.user $pg.migrations.passwordSecret) | nindent 12 }}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            {{- include "bastionos.databaseMounts" (list . $pg.migrations.passwordSecret) | nindent 12 }}
+      volumes:
+        {{- include "bastionos.databaseVolumes" (list . $pg.migrations.passwordSecret) | nindent 8 }}
+{{- end }}

@@ -1,0 +1,89 @@
+/* SPDX-License-Identifier: BUSL-1.1
+ * Copyright (c) 2026 Lefeuvre IT Systems */
+
+/*
+ * Interface themes (ADR-0015). Components use these tokens only, never
+ * literal colours. The theme is the data-theme attribute of <html>, set
+ * from the user's preferences; "amber" is the default.
+ */
+:root {
+  --bg: #0c0c0b;
+  --raise: #131311;
+  --hover: #191815;
+  --fg: #dcd8cc;
+  --dim: #8f8a7d;
+  --faint: #6b675d;
+  --rule: #2c2b27;
+  --hi: #e8a53a;
+  --hi-hover: #f4b955;
+  --ink: #121006;
+  --bad: #ec5a45;
+  --on-bad: #140503;
+  --on-bad-dim: #3a0d06;
+  --kill-rule: #5a2a22;
+  --go: #7fae6a;
+  --cyan: #7fb7c9;
+  --meter-empty: #34322c;
+  --soft: #bdb8ab;
+  /*
+   * --on-hi is text on an --hi fill (the status bar, selections, main
+   * buttons): the theme's --ink, unless the installation's branding
+   * (ADR-0104) sets an accent, whose readable shades lib/brand.ts derives.
+   * --caution is a warning that keeps its colour whatever the accent.
+   */
+  --on-hi: var(--ink);
+  --caution: #e8a53a;
+  --on-caution: #121006;
+  color-scheme: dark;
+}
+:root[data-theme='slate'] {
+  --bg: #0f1216; --raise: #151a20; --hover: #18202a; --fg: #d5dbe3; --dim: #8a95a4; --faint: #69727f;
+  --rule: #262d36; --hi: #7fb2ff; --hi-hover: #a3c8ff; --ink: #06101f; --bad: #f06a5a; --go: #6cc38f;
+  --cyan: #8fd3e0; --soft: #a9b4c2; --meter-empty: #2a323d;
+}
+:root[data-theme='phosphor'] {
+  --bg: #070b08; --raise: #0d140f; --hover: #0f1a12; --fg: #bfe9c7; --dim: #73a07d; --faint: #557a5e;
+  --rule: #1d2b21; --hi: #5fe08a; --hi-hover: #86eba6; --ink: #03120a; --bad: #ff7a5c; --go: #5fe08a;
+  --cyan: #8fe0d0; --soft: #8fc49a; --meter-empty: #1d2b21;
+}
+:root[data-theme='paper'] {
+  --bg: #f4f1e8; --raise: #ebe7db; --hover: #e7e2d4; --fg: #1d1c18; --dim: #5c574b; --faint: #777264;
+  --rule: #d3ccbc; --hi: #1d1c18; --hi-hover: #3a3833; --ink: #f4f1e8; --bad: #b3301c; --on-bad: #ffffff;
+  --on-bad-dim: #ffd9d1; --kill-rule: #e0b3aa; --go: #2c7a3a; --cyan: #1d6680; --soft: #5c574b;
+  --meter-empty: #d3ccbc;
+  color-scheme: light;
+}
+:root[data-theme='high-contrast'] {
+  --bg: #000000; --raise: #0b0b0b; --hover: #1a1a1a; --fg: #ffffff; --dim: #cfcfcf; --faint: #a8a8a8;
+  --rule: #5c5c5c; --hi: #38e1ff; --hi-hover: #7becff; --ink: #000000; --bad: #ff6b57; --go: #7dff9a;
+  --cyan: #38e1ff; --soft: #e0e0e0; --meter-empty: #3a3a3a;
+}
+/*
+ * Classic themes: the console's colours (near black, warm grey, amber) in
+ * the classic layout (skin-classic.css), dark or light. Beyond the shared
+ * tokens: panels, table heads, the amber top bar (--amber, --on-amber,
+ * also the main buttons), the amber mark of what is open. --ink stays the
+ * inverse of --fg and --hi (light in the light theme).
+ */
+:root[data-theme='classic'] {
+  --bg: #f1eee6; --raise: #fbfaf6; --hover: #f3eddf; --fg: #1d1c18; --dim: #57524a; --faint: #6f6a5e;
+  --rule: #d5cebe; --hi: #8f5300; --hi-hover: #6f4000; --ink: #fbfaf6; --bad: #b3301c; --on-bad: #ffffff;
+  --on-bad-dim: #fbe3dd; --kill-rule: #e3b4aa; --go: #2c7a3a; --cyan: #1d6680; --soft: #3a3731; --meter-empty: #e4ded0;
+  --panel: #fbfaf6; --head: #efebe0; --line2: #e7e1d4; --rule-2: #bfb7a5; --acc-l: #fbf1dc; --acc-m: #e6c88c; --warn: #8f5300;
+  --ok-l: #e5f0e3; --bad-l: #fbe3dd; --side: #f6f3ec; --sel: #f7e6c4; --mark: #d98a15; --bar: #d4922c;
+  --amber: #e8a53a; --amber-hover: #f0b553; --on-amber: #121006;
+  --top: #e8a53a; --top-fg: #121006; --top-dim: #4a3510; --top-rule: rgb(18 16 6 / 22%); --top-hover: #f0b553;
+  --sh: none; --sh2: 0 6px 16px rgb(40 30 10 / 18%);
+  color-scheme: light;
+}
+:root[data-theme='classic-dark'] {
+  --bg: #0c0c0b; --raise: #131311; --hover: #1b1a17; --fg: #dcd8cc; --dim: #a29d90; --faint: #88837a;
+  --rule: #2c2b27; --hi: #e8a53a; --hi-hover: #f4b955; --ink: #121006; --bad: #ec5a45; --on-bad: #140503;
+  --on-bad-dim: #3a0d06; --kill-rule: #5a2a22; --go: #7fae6a; --cyan: #7fb7c9; --soft: #c4bfb2; --meter-empty: #2a2925;
+  --panel: #131311; --head: #191815; --line2: #201f1c; --rule-2: #3d3b35; --acc-l: #1e1910; --acc-m: #4d3c1d; --warn: #e8a53a;
+  --ok-l: #141c10; --bad-l: #2a120d; --side: #0f0f0d; --sel: #241d10; --mark: #e8a53a; --bar: #e8a53a;
+  --amber: #e8a53a; --amber-hover: #f4b955; --on-amber: #121006;
+  --top: #e8a53a; --top-fg: #121006; --top-dim: #4a3510; --top-rule: rgb(18 16 6 / 22%); --top-hover: #f4b955;
+  --sh: none; --sh2: 0 8px 24px rgb(0 0 0 / 60%);
+  color-scheme: dark;
+}

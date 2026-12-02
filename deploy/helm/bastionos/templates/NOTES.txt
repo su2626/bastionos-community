@@ -1,0 +1,21 @@
+BastionOS {{ .Chart.AppVersion }} installed as "{{ .Release.Name }}".
+
+What is implemented is listed in docs/STATUS.md. The database gateway
+listeners are not active yet.
+{{- if .Values.sshGateway.hostKeySecret.name }}
+
+SSH gateway: ssh -p {{ .Values.sshGateway.service.sshPort }} 'user#account@asset'@<address of the {{ include "bastionos.fullname" . }}-ssh-gateway service>
+{{- else }}
+
+SSH gateway: no listener, sshGateway.hostKeySecret is not set.
+{{- end }}
+
+Check readiness:
+  kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "bastionos.fullname" . }}-controlplane 8080:8080
+  curl http://127.0.0.1:8080/api/v1/system/health
+{{- if not .Values.externalServices.openbao.addr }}
+
+WARNING: externalServices.openbao.addr is empty. OpenBao is mandatory for any
+future privileged access feature (docs/adr/0007-openbao.md).
+{{- end }}

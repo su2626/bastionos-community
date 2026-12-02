@@ -1,0 +1,106 @@
+# Values used by CI to render every optional resource.
+externalServices:
+  postgres:
+    host: postgres.db.svc
+    port: 5432
+    passwordSecret: {name: bastionos-db-runtime, key: password}
+    caSecret: {name: corp-postgres-ca, key: ca.crt}
+    migrations:
+      passwordSecret: {name: bastionos-db-owner, key: password}
+  valkey: {host: valkey.cache.svc, port: 6379}
+  nats: {host: nats.nats.svc, port: 4222}
+  s3:
+    host: s3.example.com
+    port: 443
+    bucket: bastionos-recordings
+    endpoint: https://s3.example.com
+    region: eu-west-3
+    prefix: prod
+    caSecret: {name: corp-s3-ca, key: ca.crt}
+    credentialsSecret: {name: bastionos-s3, accessKeyKey: access-key, secretKeyKey: secret-key}
+  openbao:
+    addr: "https://vault.corp.example:8200"
+    tlsServerName: vault.corp.example
+    caSecret: {name: corp-openbao-ca, key: ca.crt}
+    namespace: security/pam
+    auth: {method: kubernetes, mount: k8s-bastion}
+    kvMount: pam/kv
+    transitMount: pam/transit
+internalTLS:
+  enabled: true
+  secrets:
+    controlplane: bastionos-controlplane-tls
+    sshGateway: bastionos-ssh-gateway-tls
+    dbGateway: bastionos-db-gateway-tls
+    relayEntry: bastionos-relay-entry-tls
+observability:
+  metrics:
+    serviceMonitor:
+      enabled: true
+      labels: {release: kube-prometheus-stack}
+  tracing:
+    otlpEndpoint: http://otel-collector.monitoring:4318
+ingress:
+  enabled: true
+  className: nginx
+  host: bastion.example.com
+  tlsSecretName: bastion-tls
+controlplane:
+  mfa:
+    seedKeySecret: {name: bastionos-mfa-seed-key, key: seed-key}
+sshGateway:
+  hostKeySecret: {name: bastionos-ssh-host-key, key: ssh_host_key}
+  connectorTLSSecret: bastionos-connector-tls
+  service:
+    type: LoadBalancer
+    externalTrafficPolicy: Local
+relayEntry:
+  enabled: true
+  keySecret: {name: bastionos-relay-entry-key, key: entry_key}
+  webTLSSecret: bastionos-relay-web-tls
+dbGateway:
+  postgresTLSSecret: bastionos-db-listener-tls
+  serverTLS: verify-full
+  serverCAConfigMap: bastionos-db-server-ca
+  redisServerTLS: verify-full
+  mongodbServerTLS: verify-full
+  service:
+    type: LoadBalancer
+    publicCAConfigMap: bastionos-db-listener-ca
+
+# Recording retention (ADR-0082), off by default: rendered here so CI
+# validates its CronJob.
+recordingRetention:
+  enabled: true
+  olderThan: 180d
+
+# The premium modules, off by default: rendered here so CI
+# validates them.
+premiumModules:
+  imageRegistry: registry.bastion-os.com/premium
+  accessWorkflow:
+    enabled: true
+    database: {name: access_workflow, user: access_workflow, passwordSecret: {name: bastionos-db-access-workflow, key: password}}
+    tlsSecret: bastionos-access-workflow-tls
+  secretsAutopilot:
+    enabled: true
+    database: {name: secrets_autopilot, user: secrets_autopilot, passwordSecret: {name: bastionos-db-secrets-autopilot, key: password}}
+    tlsSecret: bastionos-secrets-autopilot-tls
+  infrastructureDiscovery:
+    enabled: true
+    database: {name: infrastructure_discovery, user: infrastructure_discovery, passwordSecret: {name: bastionos-db-infrastructure-discovery, key: password}}
+    tlsSecret: bastionos-infrastructure-discovery-tls
+    sealKeySecret: {name: bastionos-discovery-seal-key, key: seal-key}
+  complianceCenter:
+    enabled: true
+    database: {name: compliance_center, user: compliance_center, passwordSecret: {name: bastionos-db-compliance-center, key: password}}
+    tlsSecret: bastionos-compliance-center-tls
+  operationsHA:
+    enabled: true
+    replicas: 1
+    database: {name: operations_ha, user: operations_ha, passwordSecret: {name: bastionos-db-operations-ha, key: password}}
+    tlsSecret: bastionos-operations-ha-tls
+  securityIntelligence:
+    enabled: true
+    database: {name: security_intelligence, user: security_intelligence, passwordSecret: {name: bastionos-db-security-intelligence, key: password}}
+    tlsSecret: bastionos-security-intelligence-tls

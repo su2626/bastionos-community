@@ -1,0 +1,132 @@
+{{- /*
+Audit retention (EP-AUD-05, ADR-0063). Runs "controlplane audit purge
+--apply" once a day as the schema owner (the runtime role may not delete
+audit events), with the control plane's service account for OpenBao: the
+purge keeps a signed checkpoint as the first event and records it next to
+the anchor. Nothing is purged from a chain that does not verify (exit code
+3, a failed Job), nor any event an export destination has not received.
+*/ -}}
+{{- $pg := .Values.externalServices.postgres -}}
+{{- $bao := .Values.externalServices.openbao -}}
+{{- $r := .Values.auditRetention -}}
+{{- if and $r.enabled $pg.host $bao.addr }}
+{{- $fullname := include "bastionos.fullname" . }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $fullname }}-audit-retention
+  labels:
+    {{- include "bastionos.metaLabels" . | nindent 4 }}
+    app.kubernetes.io/component: audit-retention
+spec:
+  schedule: {{ $r.schedule | quote }}
+  {{- with $r.timeZone }}
+  timeZone: {{ . | quote }}
+  {{- end }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        {{- include "bastionos.metaLabels" . | nindent 8 }}
+        app.kubernetes.io/component: audit-retention
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 3600
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            {{- include "bastionos.metaLabels" . | nindent 12 }}
+            app.kubernetes.io/component: audit-retention
+        spec:
+          restartPolicy: Never
+          serviceAccountName: {{ include "bastionos.componentServiceAccount" (list . "controlplane") }}
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          {{- with .Values.global.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- toYaml .Values.podSecurityContext | nindent 12 }}
+          containers:
+            - name: audit-retention
+              image: {{ include "bastionos.image" (list . .Values.controlplane.image) | quote }}
+              imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+              args: ["audit", "purge", "--older-than", {{ required "auditRetention.olderThan is required (e.g. 400d)" $r.olderThan | quote }}, "--apply"]
+              securityContext:
+                {{- toYaml .Values.containerSecurityContext | nindent 16 }}
+              env:
+                - name: BASTION_LOG_LEVEL
+                  value: {{ .Values.logLevel | quote }}
+                {{- include "bastionos.databaseEnv" (list . $pg.migrations.user $pg.migrations.passwordSecret) | nindent 16 }}
+                - name: BASTION_OPENBAO_ADDR
+                  value: {{ $bao.addr | quote }}
+                {{- with $bao.tlsServerName }}
+                - name: BASTION_OPENBAO_TLS_SERVER_NAME
+                  value: {{ . | quote }}
+                {{- end }}
+                {{- if $bao.caSecret.name }}
+                - name: BASTION_OPENBAO_CA_FILE
+                  value: /etc/bastionos/openbao-ca/ca.pem
+                {{- end }}
+                {{- with $bao.namespace }}
+                - name: BASTION_OPENBAO_NAMESPACE
+                  value: {{ . | quote }}
+                {{- end }}
+                - name: BASTION_OPENBAO_AUTH_METHOD
+                  value: {{ $bao.auth.method | quote }}
+                {{- with $bao.auth.mount }}
+                - name: BASTION_OPENBAO_AUTH_MOUNT
+                  value: {{ . | quote }}
+                {{- end }}
+                - name: BASTION_OPENBAO_AUTH_ROLE
+                  value: {{ printf "%scontrolplane" $bao.auth.rolePrefix | quote }}
+                {{- if or (eq $bao.auth.method "kubernetes") (eq $bao.auth.method "jwt") }}
+                - name: BASTION_OPENBAO_JWT_FILE
+                  value: /var/run/secrets/bastionos/openbao/token
+                {{- end }}
+                - name: BASTION_OPENBAO_KV_MOUNT
+                  value: {{ $bao.kvMount | quote }}
+                - name: BASTION_OPENBAO_TRANSIT_MOUNT
+                  value: {{ $bao.transitMount | quote }}
+              resources:
+                requests: {cpu: 50m, memory: 64Mi}
+                limits: {memory: 256Mi}
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+                {{- include "bastionos.databaseMounts" (list . $pg.migrations.passwordSecret) | nindent 16 }}
+                {{- if $bao.caSecret.name }}
+                - name: openbao-ca
+                  mountPath: /etc/bastionos/openbao-ca
+                  readOnly: true
+                {{- end }}
+                - name: openbao-token
+                  mountPath: /var/run/secrets/bastionos/openbao
+                  readOnly: true
+          volumes:
+            - name: tmp
+              emptyDir:
+                sizeLimit: 16Mi
+            {{- include "bastionos.databaseVolumes" (list . $pg.migrations.passwordSecret) | nindent 12 }}
+            {{- if $bao.caSecret.name }}
+            - name: openbao-ca
+              secret:
+                secretName: {{ $bao.caSecret.name }}
+                items:
+                  - key: {{ $bao.caSecret.key }}
+                    path: ca.pem
+            {{- end }}
+            # Short-lived service account token for OpenBao Kubernetes/JWT auth.
+            - name: openbao-token
+              projected:
+                sources:
+                  - serviceAccountToken:
+                      path: token
+                      audience: {{ $bao.auth.audience | quote }}
+                      expirationSeconds: 600
+{{- end }}

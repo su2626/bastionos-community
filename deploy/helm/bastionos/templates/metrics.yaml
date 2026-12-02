@@ -1,0 +1,51 @@
+{{- if .Values.observability.metrics.enabled }}
+{{- $fullname := include "bastionos.fullname" . -}}
+{{- $components := list "controlplane" "ssh-gateway" "db-gateway" }}
+{{- if .Values.relayEntry.enabled }}
+{{- $components = append $components "relay-entry" }}
+{{- end }}
+{{- range $component := $components }}
+---
+# Scrape target only: the metrics port is not part of the component's
+# client-facing Service.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-{{ $component }}-metrics
+  labels:
+    {{- include "bastionos.metaLabels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $component }}
+    bastionos.io/metrics: "true"
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "bastionos.selector" (list $ $component) | nindent 4 }}
+  ports:
+    - name: metrics
+      port: 9090
+      targetPort: metrics
+{{- end }}
+{{- with .Values.observability.metrics.serviceMonitor }}
+{{- if .enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "bastionos.metaLabels" $ | nindent 4 }}
+    {{- with .labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      bastionos.io/metrics: "true"
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: {{ .interval }}
+{{- end }}
+{{- end }}
+{{- end }}

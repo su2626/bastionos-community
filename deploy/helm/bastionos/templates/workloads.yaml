@@ -1,0 +1,787 @@
+{{- /*
+One Deployment per component. Gateways and the control plane share the same
+probe, security and drain conventions (docs/adr/0016-container-baseline.md).
+*/ -}}
+{{- $fullname := include "bastionos.fullname" . -}}
+{{- $cpURL := printf "http://%s-controlplane:8080" $fullname -}}
+{{- $cpInternalURL := printf "https://%s-controlplane:8443" $fullname -}}
+{{- $tlsSecrets := dict "controlplane" .Values.internalTLS.secrets.controlplane "ssh-gateway" .Values.internalTLS.secrets.sshGateway "db-gateway" .Values.internalTLS.secrets.dbGateway "relay-entry" .Values.internalTLS.secrets.relayEntry -}}
+{{- $components := dict
+  "controlplane" (dict "values" .Values.controlplane "kind" "go")
+  "ssh-gateway" (dict "values" .Values.sshGateway "kind" "go")
+  "db-gateway" (dict "values" .Values.dbGateway "kind" "go")
+  "web" (dict "values" .Values.web "kind" "web")
+-}}
+{{- with .Values.relayEntry }}
+{{- if .enabled }}
+{{- if not .keySecret.name }}
+{{- fail "relayEntry.keySecret.name: a Secret holding the entry's private key is required" }}
+{{- end }}
+{{- if not (and $.Values.internalTLS.enabled $.Values.internalTLS.secrets.relayEntry $.Values.sshGateway.hostKeySecret.name) }}
+{{- fail "relayEntry needs internalTLS.enabled, internalTLS.secrets.relayEntry and sshGateway.hostKeySecret" }}
+{{- end }}
+{{- $_ := set $components "relay-entry" (dict "values" . "kind" "go") }}
+{{- end }}
+{{- end }}
+{{- $entry := and .Values.relayEntry.enabled .Values.sshGateway.hostKeySecret.name -}}
+{{- range $component, $c := $components }}
+{{- $v := $c.values }}
+{{- /* An SSH gateway that keeps its recordings over the replacement of its
+       pod runs as a StatefulSet: one volume per pod, found again by the pod
+       of the same name (ADR-0053). */ -}}
+{{- $persistent := and (eq $component "ssh-gateway") (not (empty $v.hostKeySecret.name)) $v.recording.persistence.enabled }}
+---
+apiVersion: apps/v1
+kind: {{ ternary "StatefulSet" "Deployment" $persistent }}
+metadata:
+  name: {{ $fullname }}-{{ $component }}
+  labels:
+    {{- include "bastionos.labels" $ | nindent 4 }}
+    {{- include "bastionos.selector" (list $ $component) | nindent 4 }}
+spec:
+  replicas: {{ $v.replicas }}
+  revisionHistoryLimit: 5
+  {{- if $persistent }}
+  serviceName: {{ $fullname }}-{{ $component }}
+  # Pods start and stop together; an update replaces them one at a time.
+  podManagementPolicy: Parallel
+  updateStrategy:
+    type: RollingUpdate
+  # A volume left by a removed pod keeps what its gateway had not settled,
+  # until a pod of that name settles it.
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+  volumeClaimTemplates:
+    - metadata:
+        name: recordings
+        labels:
+          {{- include "bastionos.labels" $ | nindent 10 }}
+          {{- include "bastionos.selector" (list $ $component) | nindent 10 }}
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with $v.recording.persistence.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $v.recording.persistence.size }}
+  {{- else }}
+  strategy:
+    type: RollingUpdate
+    {{- if le (int $v.replicas) 1 }}
+    # One instance (ADR-0114): the new pod takes the lease the old one
+    # gives up, so the old one goes first.
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 0
+    {{- else }}
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+    {{- end }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "bastionos.selector" (list $ $component) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "bastionos.labels" $ | nindent 8 }}
+        {{- include "bastionos.selector" (list $ $component) | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "bastionos.componentServiceAccount" (list $ $component) }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ $v.terminationGracePeriodSeconds }}
+      {{- with $.Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- if eq $c.kind "web" }}
+        {{- toYaml (merge (dict "runAsUser" 101 "runAsGroup" 101 "fsGroup" 101) (omit $.Values.podSecurityContext "runAsUser" "runAsGroup" "fsGroup")) | nindent 8 }}
+        {{- else }}
+        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
+        {{- end }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "bastionos.selector" (list $ $component) | nindent 20 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "bastionos.selector" (list $ $component) | nindent 14 }}
+      {{- with $v.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $v.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: {{ $component }}
+          image: {{ include "bastionos.image" (list $ $v.image) | quote }}
+          imagePullPolicy: {{ $.Values.global.imagePullPolicy }}
+          securityContext:
+            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            {{- if and (eq $c.kind "go") $.Values.observability.metrics.enabled }}
+            - name: metrics
+              containerPort: 9090
+              protocol: TCP
+            {{- end }}
+            {{- if and (eq $component "controlplane") $.Values.internalTLS.enabled }}
+            - name: internal
+              containerPort: 8443
+              protocol: TCP
+            {{- end }}
+            {{- if eq $component "ssh-gateway" }}
+            - name: ssh
+              containerPort: 2222
+              protocol: TCP
+            {{- if and $v.desktops.enabled $v.service.rdpPort }}
+            - name: rdp
+              containerPort: 3389
+              protocol: TCP
+            {{- end }}
+            - name: terminal
+              containerPort: 8090
+              protocol: TCP
+            {{- if and $v.hostKeySecret.name $v.connectorTLSSecret }}
+            - name: connector
+              containerPort: 8022
+              protocol: TCP
+            {{- end }}
+            {{- if $.Values.internalTLS.enabled }}
+            - name: peer
+              containerPort: 8444
+              protocol: TCP
+            {{- end }}
+            {{- if $entry }}
+            - name: entry
+              containerPort: 8023
+              protocol: TCP
+            {{- end }}
+            {{- end }}
+            {{- if eq $component "db-gateway" }}
+            - name: postgres
+              containerPort: 15432
+              protocol: TCP
+            - name: mysql
+              containerPort: 13306
+              protocol: TCP
+            - name: redis
+              containerPort: 16379
+              protocol: TCP
+            - name: mongodb
+              containerPort: 17017
+              protocol: TCP
+            - name: sqlserver
+              containerPort: 11433
+              protocol: TCP
+            - name: oracle
+              containerPort: 12484
+              protocol: TCP
+            - name: kubernetes
+              containerPort: 16443
+              protocol: TCP
+            - name: workbench
+              containerPort: 8091
+              protocol: TCP
+            {{- end }}
+          env:
+            {{- if eq $c.kind "go" }}
+            - name: BASTION_LOG_LEVEL
+              value: {{ $.Values.logLevel | quote }}
+            - name: BASTION_DRAIN_DELAY
+              value: {{ $v.drainDelay | quote }}
+            - name: BASTION_SHUTDOWN_TIMEOUT
+              value: {{ $v.shutdownTimeout | quote }}
+            - name: BASTION_METRICS_ADDR
+              value: {{ ternary ":9090" "" $.Values.observability.metrics.enabled | quote }}
+            {{- with $.Values.observability.tracing }}
+            {{- if .otlpEndpoint }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ .otlpEndpoint | quote }}
+            - name: OTEL_TRACES_SAMPLER
+              value: {{ .sampler | quote }}
+            - name: OTEL_TRACES_SAMPLER_ARG
+              value: {{ .samplerArg | quote }}
+            {{- end }}
+            {{- end }}
+            {{- if eq $component "controlplane" }}
+            - name: BASTION_DEPENDENCIES
+              value: {{ include "bastionos.tcpDependencies" $ | quote }}
+            {{- with include "bastionos.moduleURLs" $ }}
+            # Premium modules (ADR-0075), over internal mTLS.
+            - name: BASTION_MODULE_URLS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with $v.session }}
+            - name: BASTION_SESSION_IDLE_TIMEOUT
+              value: {{ .idleTimeout | default "30m" | quote }}
+            - name: BASTION_SESSION_MAX_LIFETIME
+              value: {{ .maxLifetime | default "12h" | quote }}
+            - name: BASTION_LOGIN_ATTEMPTS_PER_MINUTE
+              value: {{ .loginAttemptsPerMinute | default 20 | quote }}
+            {{- end }}
+            - name: BASTION_SSH_PUBLIC_HOST
+              value: {{ $.Values.sshGateway.service.publicHost | default "" | quote }}
+            - name: BASTION_SSH_PUBLIC_PORT
+              value: {{ $.Values.sshGateway.service.publicPort | default $.Values.sshGateway.service.sshPort | quote }}
+            {{- with ($.Values.sshGateway.service.publicRDPPort | default $.Values.sshGateway.service.rdpPort) }}
+            - name: BASTION_RDP_PUBLIC_PORT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with $v.publicURL }}
+            - name: BASTION_PUBLIC_URL
+              value: {{ . | quote }}
+            {{- end }}
+            - name: BASTION_DB_PUBLIC_HOST
+              value: {{ $.Values.dbGateway.service.publicHost | default "" | quote }}
+            - name: BASTION_DB_PUBLIC_PORT
+              value: {{ $.Values.dbGateway.service.publicPort | default $.Values.dbGateway.service.postgresPort | quote }}
+            - name: BASTION_DB_PUBLIC_MYSQL_PORT
+              value: {{ $.Values.dbGateway.service.publicMySQLPort | default $.Values.dbGateway.service.mysqlPort | quote }}
+            - name: BASTION_DB_PUBLIC_REDIS_PORT
+              value: {{ $.Values.dbGateway.service.publicRedisPort | default $.Values.dbGateway.service.redisPort | quote }}
+            - name: BASTION_DB_PUBLIC_MONGODB_PORT
+              value: {{ $.Values.dbGateway.service.publicMongoDBPort | default $.Values.dbGateway.service.mongodbPort | quote }}
+            - name: BASTION_DB_PUBLIC_SQLSERVER_PORT
+              value: {{ $.Values.dbGateway.service.publicSQLServerPort | default $.Values.dbGateway.service.sqlserverPort | quote }}
+            - name: BASTION_DB_PUBLIC_ORACLE_PORT
+              value: {{ $.Values.dbGateway.service.publicOraclePort | default $.Values.dbGateway.service.oraclePort | quote }}
+            - name: BASTION_DB_PUBLIC_KUBERNETES_PORT
+              value: {{ $.Values.dbGateway.service.publicKubernetesPort | default $.Values.dbGateway.service.kubernetesPort | quote }}
+            {{- if $.Values.dbGateway.service.publicCAConfigMap }}
+            - name: BASTION_DB_PUBLIC_CA_FILE
+              value: /etc/bastionos/db-public-ca/ca.crt
+            {{- end }}
+            {{- with $v.trustedProxies }}
+            - name: BASTION_TRUSTED_PROXIES
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- with $v.updateCheck }}
+            - name: BASTION_UPDATE_CHECK
+              value: {{ .enabled | quote }}
+            {{- with .url }}
+            - name: BASTION_LATEST_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
+            {{- with $v.mfa }}
+            - name: BASTION_MFA_REQUIRE_ADMINS
+              value: {{ .requireAdmins | quote }}
+            - name: BASTION_MFA_REQUIRE_USERS
+              value: {{ .requireUsers | quote }}
+            {{- if .requireAdminKeys }}
+            {{- if or (not .requireAdmins) (not $v.publicURL) }}
+            {{- fail "controlplane.mfa.requireAdminKeys needs controlplane.mfa.requireAdmins and controlplane.publicURL (security keys are bound to the console's host name)" }}
+            {{- end }}
+            - name: BASTION_MFA_REQUIRE_ADMIN_KEYS
+              value: "true"
+            {{- end }}
+            - name: BASTION_MFA_SEAL
+              value: {{ .seal | quote }}
+            {{- if and $.Values.externalServices.postgres.host (eq .seal "local") (or .requireAdmins .requireUsers) (not .seedKeySecret.name) }}
+            {{- fail "controlplane.mfa.seedKeySecret.name: a Secret holding the TOTP seed key is required (or set controlplane.mfa.seal to openbao)" }}
+            {{- end }}
+            {{- if and (eq .seal "openbao") (not $.Values.externalServices.openbao.addr) }}
+            {{- fail "controlplane.mfa.seal=openbao needs externalServices.openbao.addr" }}
+            {{- end }}
+            {{- if .seedKeySecret.name }}
+            - name: BASTION_MFA_SEED_KEY_FILE
+              value: /etc/bastionos/mfa/seed_key
+            {{- end }}
+            {{- end }}
+            {{- if $.Values.externalServices.postgres.host }}
+            {{- include "bastionos.databaseEnv" (list $ $.Values.externalServices.postgres.user $.Values.externalServices.postgres.passwordSecret) | nindent 12 }}
+            {{- end }}
+            {{- include "bastionos.s3Env" $ | nindent 12 }}
+            {{- else }}
+            - name: BASTION_CONTROLPLANE_URL
+              value: {{ $cpURL | quote }}
+            {{- with (ne $component "relay-entry") | ternary $.Values.externalServices.nats.host "" }}
+            - name: BASTION_DEPENDENCIES
+              value: {{ printf "nats=%s:%v" . $.Values.externalServices.nats.port | quote }}
+            {{- end }}
+            {{- end }}
+            {{- with $.Values.externalServices.openbao }}
+            {{- if and .addr (ne $component "relay-entry") }}
+            - name: BASTION_OPENBAO_ADDR
+              value: {{ .addr | quote }}
+            {{- with .tlsServerName }}
+            - name: BASTION_OPENBAO_TLS_SERVER_NAME
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if .caSecret.name }}
+            - name: BASTION_OPENBAO_CA_FILE
+              value: /etc/bastionos/openbao-ca/ca.pem
+            {{- end }}
+            {{- with .namespace }}
+            - name: BASTION_OPENBAO_NAMESPACE
+              value: {{ . | quote }}
+            {{- end }}
+            - name: BASTION_OPENBAO_AUTH_METHOD
+              value: {{ .auth.method | quote }}
+            {{- with .auth.mount }}
+            - name: BASTION_OPENBAO_AUTH_MOUNT
+              value: {{ . | quote }}
+            {{- end }}
+            - name: BASTION_OPENBAO_AUTH_ROLE
+              value: {{ printf "%s%s" .auth.rolePrefix $component | quote }}
+            {{- if or (eq .auth.method "kubernetes") (eq .auth.method "jwt") }}
+            - name: BASTION_OPENBAO_JWT_FILE
+              value: /var/run/secrets/bastionos/openbao/token
+            {{- end }}
+            - name: BASTION_OPENBAO_KV_MOUNT
+              value: {{ .kvMount | quote }}
+            - name: BASTION_OPENBAO_TRANSIT_MOUNT
+              value: {{ .transitMount | quote }}
+            - name: BASTION_OPENBAO_PKI_MOUNT
+              value: {{ .pkiMount | quote }}
+            - name: BASTION_OPENBAO_PKI_ROLE
+              value: {{ .pkiRole | quote }}
+            {{- end }}
+            {{- end }}
+            {{- if $.Values.internalTLS.enabled }}
+            - name: BASTION_INTERNAL_TLS_CERT_FILE
+              value: /etc/bastionos/internal-tls/tls.crt
+            - name: BASTION_INTERNAL_TLS_KEY_FILE
+              value: /etc/bastionos/internal-tls/tls.key
+            - name: BASTION_INTERNAL_TLS_CA_FILE
+              value: /etc/bastionos/internal-tls/ca.crt
+            - name: BASTION_INTERNAL_TLS_TRUST_DOMAIN
+              value: {{ $.Values.internalTLS.trustDomain | quote }}
+            {{- if ne $component "controlplane" }}
+            - name: BASTION_CONTROLPLANE_INTERNAL_URL
+              value: {{ $cpInternalURL | quote }}
+            {{- end }}
+            {{- end }}
+            {{- if and (eq $component "ssh-gateway") $v.hostKeySecret.name }}
+            {{- if not (and $.Values.internalTLS.enabled $.Values.externalServices.openbao.addr) }}
+            {{- fail "sshGateway.hostKeySecret needs internalTLS.enabled and externalServices.openbao.addr" }}
+            {{- end }}
+            - name: BASTION_SSH_HOST_KEY_FILE
+              value: /etc/bastionos/ssh-host-key/ssh_host_key
+            {{- if and $v.recording.required (not $.Values.externalServices.s3.bucket) }}
+            {{- fail "sshGateway.recording.required: set externalServices.s3.bucket, or set required to false to run SSH sessions unrecorded" }}
+            {{- end }}
+            - name: BASTION_SSH_CONTROLPLANE_LOSS_LIMIT
+              value: {{ $v.controlPlaneLossLimit | default "15m" | quote }}
+            - name: BASTION_SESSION_RECORDING
+              value: {{ ternary "required" "auto" $v.recording.required | quote }}
+            - name: BASTION_RECORDING_DIR
+              value: /var/lib/bastionos/recordings
+            - name: BASTION_SSH_WEB_ADDR
+              value: ":8090"
+            {{- if $v.desktops.enabled }}
+            # Remote desktops (ADR-0067): the guacd sidecar, on the pod's
+            # loopback.
+            - name: BASTION_SSH_GUACD_ADDR
+              value: "127.0.0.1:4822"
+            {{- if $v.service.rdpPort }}
+            # Native RDP clients (ADR-0109).
+            - name: BASTION_SSH_RDP_ADDR
+              value: ":3389"
+            {{- end }}
+            {{- end }}
+            # Replicas (ADR-0038): each names itself and is reached by the
+            # others at its pod address for the live views it holds.
+            - name: POD_IP
+              valueFrom: {fieldRef: {fieldPath: status.podIP}}
+            - name: BASTION_GATEWAY_INSTANCE
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            {{- if gt (int $v.replicas) 1 }}
+            # The Enterprise images link the replicas (ADR-0114).
+            - name: BASTION_GATEWAY_PEER_ADDR
+              value: ":8444"
+            - name: BASTION_GATEWAY_PEER_URL
+              value: "https://$(POD_IP):8444"
+            {{- end }}
+            {{- if $v.connectorTLSSecret }}
+            # Site connectors (ADR-0042) dial in here.
+            - name: BASTION_SSH_CONNECTOR_ADDR
+              value: ":8022"
+            - name: BASTION_SSH_CONNECTOR_TLS_CERT_FILE
+              value: /etc/bastionos/connector-tls/tls.crt
+            - name: BASTION_SSH_CONNECTOR_TLS_KEY_FILE
+              value: /etc/bastionos/connector-tls/tls.key
+            {{- end }}
+            {{- if $entry }}
+            # The relay entry (ADR-0043) hands users' SSH connections here.
+            - name: BASTION_SSH_ENTRY_ADDR
+              value: ":8023"
+            {{- end }}
+            {{- include "bastionos.s3Env" $ | nindent 12 }}
+            {{- end }}
+            {{- if eq $component "relay-entry" }}
+            - name: BASTION_ENTRY_SSH_GATEWAY
+              value: {{ printf "%s-ssh-gateway-entry:8023" $fullname | quote }}
+            - name: BASTION_ENTRY_INSTANCE
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: BASTION_ENTRY_KEY_FILE
+              value: /etc/bastionos/entry-key/entry_key
+            {{- if $v.webTLSSecret }}
+            - name: BASTION_ENTRY_WEB_BACKEND
+              value: {{ printf "http://%s-web:8080" $fullname | quote }}
+            - name: BASTION_ENTRY_WEB_CERT_FILE
+              value: /etc/bastionos/relay-web-tls/tls.crt
+            - name: BASTION_ENTRY_WEB_KEY_FILE
+              value: /etc/bastionos/relay-web-tls/tls.key
+            {{- end }}
+            {{- end }}
+            {{- if and (eq $component "db-gateway") $v.postgresTLSSecret }}
+            {{- if not (and $.Values.internalTLS.enabled $.Values.externalServices.openbao.addr) }}
+            {{- fail "dbGateway.postgresTLSSecret needs internalTLS.enabled and externalServices.openbao.addr" }}
+            {{- end }}
+            - name: BASTION_DB_POSTGRES_ADDR
+              value: ":15432"
+            {{- if $v.mysqlEnabled }}
+            - name: BASTION_DB_MYSQL_ADDR
+              value: ":13306"
+            {{- end }}
+            {{- if $v.redisEnabled }}
+            - name: BASTION_DB_REDIS_ADDR
+              value: ":16379"
+            - name: BASTION_DB_REDIS_SERVER_TLS
+              value: {{ $v.redisServerTLS | default "require" | quote }}
+            {{- end }}
+            {{- if $v.mongodbEnabled }}
+            - name: BASTION_DB_MONGODB_ADDR
+              value: ":17017"
+            - name: BASTION_DB_MONGODB_SERVER_TLS
+              value: {{ $v.mongodbServerTLS | default "off" | quote }}
+            {{- end }}
+            {{- if $v.sqlserverEnabled }}
+            - name: BASTION_DB_SQLSERVER_ADDR
+              value: ":11433"
+            {{- end }}
+            {{- if $v.oracleEnabled }}
+            - name: BASTION_DB_ORACLE_ADDR
+              value: ":12484"
+            {{- end }}
+            {{- if $v.kubernetesEnabled }}
+            - name: BASTION_DB_KUBERNETES_ADDR
+              value: ":16443"
+            {{- if and $v.recording.required (not $.Values.externalServices.s3.bucket) }}
+            {{- fail "dbGateway.recording.required: set externalServices.s3.bucket, or set required to false (or kubernetesEnabled to false) to run kubectl exec and attach unrecorded" }}
+            {{- end }}
+            # The streams of exec and attach (ADR-0084).
+            - name: BASTION_SESSION_RECORDING
+              value: {{ ternary "required" "auto" $v.recording.required | quote }}
+            - name: BASTION_RECORDING_DIR
+              value: /var/lib/bastionos/recordings
+            {{- include "bastionos.s3Env" $ | nindent 12 }}
+            {{- end }}
+            {{- if $v.workbenchEnabled }}
+            - name: BASTION_DB_WEB_ADDR
+              value: ":8091"
+            - name: BASTION_DB_EXPORT_MAX_MB
+              value: {{ $v.workbenchExportMaxMB | int | quote }}
+            {{- end }}
+            - name: BASTION_DB_RECORD_PARAMETERS
+              value: {{ $v.recordParameters | default "truncated" | quote }}
+            - name: BASTION_DB_TLS_CERT_FILE
+              value: /etc/bastionos/db-tls/tls.crt
+            - name: BASTION_DB_TLS_KEY_FILE
+              value: /etc/bastionos/db-tls/tls.key
+            - name: BASTION_DB_CONTROLPLANE_LOSS_LIMIT
+              value: {{ $v.controlPlaneLossLimit | default "15m" | quote }}
+            - name: BASTION_DB_SERVER_TLS
+              value: {{ $v.serverTLS | default "prefer" | quote }}
+            {{- if $v.serverCAConfigMap }}
+            - name: BASTION_DB_SERVER_CA_FILE
+              value: /etc/bastionos/db-server-ca/ca.crt
+            {{- end }}
+            {{- end }}
+            {{- with $v.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+            {{- else }}
+            # nginx resolves at each request, without search domains:
+            # fully qualified names (ADR-0039).
+            - name: BASTION_CONTROLPLANE_URL
+              value: {{ printf "http://%s-controlplane.%s.svc.%s:8080" $fullname $.Release.Namespace $.Values.clusterDomain | quote }}
+            - name: BASTION_SSH_GATEWAY_WEB_URL
+              value: {{ printf "http://%s-ssh-gateway-terminal.%s.svc.%s:8090" $fullname $.Release.Namespace $.Values.clusterDomain | quote }}
+            {{- end }}
+          # 90 seconds: a gateway waits for its predecessor's instance lease
+          # to expire when that one could not give it back (ADR-0114).
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 2
+            failureThreshold: 45
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: {path: {{ if eq $c.kind "web" }}/healthz{{ else }}/readyz{{ end }}, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          resources:
+            {{- toYaml $v.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if eq $c.kind "web" }}
+            - name: nginx-conf
+              mountPath: /etc/nginx/conf.d
+            {{- end }}
+            {{- if and (eq $component "controlplane") $.Values.externalServices.postgres.host }}
+            {{- include "bastionos.databaseMounts" (list $ $.Values.externalServices.postgres.passwordSecret) | nindent 12 }}
+            {{- end }}
+            {{- if and (eq $c.kind "go") $.Values.internalTLS.enabled }}
+            - name: internal-tls
+              mountPath: /etc/bastionos/internal-tls
+              readOnly: true
+            {{- end }}
+            {{- if and (eq $component "ssh-gateway") $v.hostKeySecret.name }}
+            - name: ssh-host-key
+              mountPath: /etc/bastionos/ssh-host-key
+              readOnly: true
+            - name: recordings
+              mountPath: /var/lib/bastionos/recordings
+            {{- if $v.connectorTLSSecret }}
+            - name: connector-tls
+              mountPath: /etc/bastionos/connector-tls
+              readOnly: true
+            {{- end }}
+            {{- end }}
+            {{- if eq $component "relay-entry" }}
+            - name: entry-key
+              mountPath: /etc/bastionos/entry-key
+              readOnly: true
+            {{- if $v.webTLSSecret }}
+            - name: relay-web-tls
+              mountPath: /etc/bastionos/relay-web-tls
+              readOnly: true
+            {{- end }}
+            {{- end }}
+            {{- if and (eq $component "db-gateway") $v.postgresTLSSecret }}
+            - name: db-tls
+              mountPath: /etc/bastionos/db-tls
+              readOnly: true
+            {{- if $v.serverCAConfigMap }}
+            - name: db-server-ca
+              mountPath: /etc/bastionos/db-server-ca
+              readOnly: true
+            {{- end }}
+            {{- if $v.kubernetesEnabled }}
+            - name: recordings
+              mountPath: /var/lib/bastionos/recordings
+            {{- include "bastionos.s3Mounts" $ | nindent 12 }}
+            {{- end }}
+            {{- end }}
+            {{- if and (eq $component "controlplane") $.Values.dbGateway.service.publicCAConfigMap }}
+            - name: db-public-ca
+              mountPath: /etc/bastionos/db-public-ca
+              readOnly: true
+            {{- end }}
+            {{- if or (eq $component "controlplane") (and (eq $component "ssh-gateway") $v.hostKeySecret.name) }}
+            {{- include "bastionos.s3Mounts" $ | nindent 12 }}
+            {{- end }}
+            {{- if and (eq $component "controlplane") $v.mfa.seedKeySecret.name }}
+            - name: mfa-seed-key
+              mountPath: /etc/bastionos/mfa
+              readOnly: true
+            {{- end }}
+            {{- if and (eq $c.kind "go") (ne $component "relay-entry") $.Values.externalServices.openbao.addr }}
+            {{- if $.Values.externalServices.openbao.caSecret.name }}
+            - name: openbao-ca
+              mountPath: /etc/bastionos/openbao-ca
+              readOnly: true
+            {{- end }}
+            - name: openbao-token
+              mountPath: /var/run/secrets/bastionos/openbao
+              readOnly: true
+            {{- end }}
+        {{- if and (eq $component "ssh-gateway") $v.hostKeySecret.name $v.desktops.enabled }}
+        # RDP and VNC (ADR-0067): Apache Guacamole's guacd, listening on the
+        # pod's loopback only. It dials no target: the gateway does, and
+        # hands it a one-shot forward on that loopback.
+        - name: guacd
+          image: {{ printf "%s:%s" $v.desktops.guacd.repository $v.desktops.guacd.tag | quote }}
+          imagePullPolicy: {{ $.Values.global.imagePullPolicy }}
+          args: ["-b", "127.0.0.1", "-l", "4822"]
+          env:
+            # FreeRDP keeps its settings under the home directory.
+            - name: HOME
+              value: /home/guacd
+          securityContext:
+            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
+          # In the pod: the kubelet's own probes would knock on the node's
+          # loopback.
+          readinessProbe:
+            exec:
+              command: ["nc", "-z", "127.0.0.1", "4822"]
+            periodSeconds: 10
+          resources:
+            {{- toYaml $v.desktops.guacd.resources | nindent 12 }}
+          volumeMounts:
+            - name: guacd-tmp
+              mountPath: /tmp
+            - name: guacd-home
+              mountPath: /home/guacd
+        {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        {{- if and (eq $component "ssh-gateway") $v.hostKeySecret.name $v.desktops.enabled }}
+        - name: guacd-tmp
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: guacd-home
+          emptyDir:
+            sizeLimit: 16Mi
+        {{- end }}
+        {{- if eq $c.kind "web" }}
+        - name: nginx-conf
+          emptyDir:
+            sizeLimit: 1Mi
+        {{- end }}
+        {{- if and (eq $component "controlplane") $.Values.externalServices.postgres.host }}
+        {{- include "bastionos.databaseVolumes" (list $ $.Values.externalServices.postgres.passwordSecret) | nindent 8 }}
+        {{- end }}
+        {{- if and (eq $c.kind "go") $.Values.internalTLS.enabled }}
+        - name: internal-tls
+          secret:
+            secretName: {{ required (printf "internalTLS.secrets: a Secret is required for %s" $component) (index $tlsSecrets $component) }}
+            defaultMode: 0440
+        {{- end }}
+        {{- if and (eq $component "ssh-gateway") $v.hostKeySecret.name }}
+        - name: ssh-host-key
+          secret:
+            secretName: {{ $v.hostKeySecret.name }}
+            items:
+              - key: {{ $v.hostKeySecret.key }}
+                path: ssh_host_key
+            defaultMode: 0440
+        {{- if $v.connectorTLSSecret }}
+        - name: connector-tls
+          secret:
+            secretName: {{ $v.connectorTLSSecret }}
+            items:
+              - {key: tls.crt, path: tls.crt}
+              - {key: tls.key, path: tls.key}
+            defaultMode: 0440
+        {{- end }}
+        {{- if not $persistent }}
+        - name: recordings
+          emptyDir:
+            sizeLimit: {{ $v.recording.sizeLimit }}
+        {{- end }}
+        {{- end }}
+        {{- if eq $component "relay-entry" }}
+        - name: entry-key
+          secret:
+            secretName: {{ $v.keySecret.name }}
+            items:
+              - key: {{ $v.keySecret.key }}
+                path: entry_key
+            defaultMode: 0440
+        {{- if $v.webTLSSecret }}
+        - name: relay-web-tls
+          secret:
+            secretName: {{ $v.webTLSSecret }}
+            items:
+              - {key: tls.crt, path: tls.crt}
+              - {key: tls.key, path: tls.key}
+            defaultMode: 0440
+        {{- end }}
+        {{- end }}
+        {{- if and (eq $component "db-gateway") $v.postgresTLSSecret }}
+        - name: db-tls
+          secret:
+            secretName: {{ $v.postgresTLSSecret }}
+            items:
+              - {key: tls.crt, path: tls.crt}
+              - {key: tls.key, path: tls.key}
+            defaultMode: 0440
+        {{- if $v.serverCAConfigMap }}
+        - name: db-server-ca
+          configMap:
+            name: {{ $v.serverCAConfigMap }}
+            items:
+              - {key: ca.crt, path: ca.crt}
+        {{- end }}
+        {{- if $v.kubernetesEnabled }}
+        - name: recordings
+          emptyDir:
+            sizeLimit: {{ $v.recording.sizeLimit }}
+        {{- include "bastionos.s3Volumes" $ | nindent 8 }}
+        {{- end }}
+        {{- end }}
+        {{- if and (eq $component "controlplane") $.Values.dbGateway.service.publicCAConfigMap }}
+        - name: db-public-ca
+          configMap:
+            name: {{ $.Values.dbGateway.service.publicCAConfigMap }}
+            items:
+              - {key: ca.crt, path: ca.crt}
+        {{- end }}
+        {{- if or (eq $component "controlplane") (and (eq $component "ssh-gateway") $v.hostKeySecret.name) }}
+        {{- include "bastionos.s3Volumes" $ | nindent 8 }}
+        {{- end }}
+        {{- if and (eq $component "controlplane") $v.mfa.seedKeySecret.name }}
+        - name: mfa-seed-key
+          secret:
+            secretName: {{ $v.mfa.seedKeySecret.name }}
+            items:
+              - key: {{ $v.mfa.seedKeySecret.key }}
+                path: seed_key
+            defaultMode: 0440
+        {{- end }}
+        {{- with $.Values.externalServices.openbao }}
+        {{- if and (eq $c.kind "go") (ne $component "relay-entry") .addr }}
+        {{- if .caSecret.name }}
+        - name: openbao-ca
+          secret:
+            secretName: {{ .caSecret.name }}
+            items:
+              - key: {{ .caSecret.key }}
+                path: ca.pem
+        {{- end }}
+        # Short-lived service account token for OpenBao Kubernetes/JWT auth,
+        # rotated by the kubelet (the default token is not mounted).
+        - name: openbao-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: {{ .auth.audience | quote }}
+                  expirationSeconds: 600
+        {{- end }}
+        {{- end }}
+{{- if gt (int $v.replicas) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $fullname }}-{{ $component }}
+  labels:
+    {{- include "bastionos.labels" $ | nindent 4 }}
+    {{- include "bastionos.selector" (list $ $component) | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "bastionos.selector" (list $ $component) | nindent 6 }}
+{{- end }}
+{{- end }}

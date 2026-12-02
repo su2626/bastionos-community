@@ -1,0 +1,175 @@
+{{- $fullname := include "bastionos.fullname" . -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-controlplane
+  labels:
+    {{- include "bastionos.metaLabels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "bastionos.selector" (list . "controlplane") | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+    {{- if .Values.internalTLS.enabled }}
+    - name: internal
+      port: 8443
+      targetPort: internal
+    {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-web
+  labels:
+    {{- include "bastionos.metaLabels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "bastionos.selector" (list . "web") | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+# L4 service for native SSH clients. HTTP(S) ingress cannot carry SSH.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-ssh-gateway
+  labels:
+    {{- include "bastionos.metaLabels" . | nindent 4 }}
+  {{- with .Values.sshGateway.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.sshGateway.service.type }}
+  {{- with .Values.sshGateway.service.externalTrafficPolicy }}
+  externalTrafficPolicy: {{ . }}
+  {{- end }}
+  selector:
+    {{- include "bastionos.selector" (list . "ssh-gateway") | nindent 4 }}
+  ports:
+    - name: ssh
+      port: {{ .Values.sshGateway.service.sshPort }}
+      targetPort: ssh
+      protocol: TCP
+    {{- if and .Values.sshGateway.desktops.enabled .Values.sshGateway.service.rdpPort }}
+    - name: rdp
+      port: {{ .Values.sshGateway.service.rdpPort }}
+      targetPort: rdp
+      protocol: TCP
+    {{- end }}
+    {{- if and .Values.sshGateway.hostKeySecret.name .Values.sshGateway.connectorTLSSecret }}
+    - name: connector
+      port: {{ .Values.sshGateway.service.connectorPort | default 8022 }}
+      targetPort: connector
+      protocol: TCP
+    {{- end }}
+---
+# Web terminals of the console (EP-SSH-02): WebSockets at /terminal/ws,
+# reached through the ingress (or the web service's /terminal/) only.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-ssh-gateway-terminal
+  labels:
+    {{- include "bastionos.metaLabels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "bastionos.selector" (list . "ssh-gateway") | nindent 4 }}
+  ports:
+    - name: terminal
+      port: 8090
+      targetPort: terminal
+{{- if and .Values.relayEntry.enabled .Values.sshGateway.hostKeySecret.name }}
+---
+# The gateway's entry listener (ADR-0043): the relay entry only, over
+# internal mTLS. Never exposed.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-ssh-gateway-entry
+  labels:
+    {{- include "bastionos.metaLabels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "bastionos.selector" (list . "ssh-gateway") | nindent 4 }}
+  ports:
+    - name: entry
+      port: 8023
+      targetPort: entry
+{{- end }}
+---
+# L4 service for native database clients (psql, DBeaver, mysql, redis-cli, mongosh...).
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-db-gateway
+  labels:
+    {{- include "bastionos.metaLabels" . | nindent 4 }}
+  {{- with .Values.dbGateway.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.dbGateway.service.type }}
+  {{- with .Values.dbGateway.service.externalTrafficPolicy }}
+  externalTrafficPolicy: {{ . }}
+  {{- end }}
+  sessionAffinity: {{ .Values.dbGateway.service.sessionAffinity | default "ClientIP" }}
+  selector:
+    {{- include "bastionos.selector" (list . "db-gateway") | nindent 4 }}
+  ports:
+    - name: postgres
+      port: {{ .Values.dbGateway.service.postgresPort }}
+      targetPort: postgres
+      protocol: TCP
+    - name: mysql
+      port: {{ .Values.dbGateway.service.mysqlPort }}
+      targetPort: mysql
+      protocol: TCP
+    - name: redis
+      port: {{ .Values.dbGateway.service.redisPort }}
+      targetPort: redis
+      protocol: TCP
+    - name: mongodb
+      port: {{ .Values.dbGateway.service.mongodbPort }}
+      targetPort: mongodb
+      protocol: TCP
+    - name: sqlserver
+      port: {{ .Values.dbGateway.service.sqlserverPort }}
+      targetPort: sqlserver
+      protocol: TCP
+    - name: oracle
+      port: {{ .Values.dbGateway.service.oraclePort }}
+      targetPort: oracle
+      protocol: TCP
+    - name: kubernetes
+      port: {{ .Values.dbGateway.service.kubernetesPort }}
+      targetPort: kubernetes
+      protocol: TCP
+{{- if and .Values.dbGateway.postgresTLSSecret .Values.dbGateway.workbenchEnabled }}
+---
+# The SQL workbench of the console (ADR-0073): WebSockets at /sql/ws,
+# reached through the ingress (or the web service's /sql/ws) only.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-db-gateway-workbench
+  labels:
+    {{- include "bastionos.metaLabels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "bastionos.selector" (list . "db-gateway") | nindent 4 }}
+  ports:
+    - name: workbench
+      port: 8091
+      targetPort: workbench
+{{- end }}

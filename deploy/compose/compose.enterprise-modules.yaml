@@ -1,0 +1,49 @@
+# BastionOS - the premium modules of an Enterprise installation (ADR-0117),
+# with compose.premium.yaml and compose.enterprise.yaml. Written into
+# COMPOSE_FILE by `bastionos upgrade --edition enterprise` and `bastionos
+# apply` once the signed Enterprise archive put the six module images on
+# the host (bastionos/<module>-enterprise:<version>): they are never pulled
+# and nothing is built.
+#
+# Only the modules the imported license names run: the CLI sets
+# BASTION_MODULE_<MODULE>_SCALE to 1 for them and 0 for the others (a
+# module the license no longer names is stopped, its database is kept),
+# and BASTION_ENTERPRISE_MODULE_URLS to the running ones for the control
+# plane. A module that is not running hides its pages.
+
+services:
+  access-workflow:
+    build: !reset null
+    pull_policy: never
+    image: ${BASTION_ENTERPRISE_ACCESS_WORKFLOW_IMAGE:-bastionos/access-workflow-enterprise:${BASTION_VERSION:-dev}}
+    scale: ${BASTION_MODULE_ACCESS_WORKFLOW_SCALE:-0}
+  secrets-autopilot:
+    build: !reset null
+    pull_policy: never
+    image: ${BASTION_ENTERPRISE_SECRETS_AUTOPILOT_IMAGE:-bastionos/secrets-autopilot-enterprise:${BASTION_VERSION:-dev}}
+    scale: ${BASTION_MODULE_SECRETS_AUTOPILOT_SCALE:-0}
+  infrastructure-discovery:
+    build: !reset null
+    pull_policy: never
+    image: ${BASTION_ENTERPRISE_INFRASTRUCTURE_DISCOVERY_IMAGE:-bastionos/infrastructure-discovery-enterprise:${BASTION_VERSION:-dev}}
+    scale: ${BASTION_MODULE_INFRASTRUCTURE_DISCOVERY_SCALE:-0}
+  compliance-center:
+    build: !reset null
+    pull_policy: never
+    image: ${BASTION_ENTERPRISE_COMPLIANCE_CENTER_IMAGE:-bastionos/compliance-center-enterprise:${BASTION_VERSION:-dev}}
+    scale: ${BASTION_MODULE_COMPLIANCE_CENTER_SCALE:-0}
+  operations-ha:
+    build: !reset null
+    pull_policy: never
+    image: ${BASTION_ENTERPRISE_OPERATIONS_HA_IMAGE:-bastionos/operations-ha-enterprise:${BASTION_VERSION:-dev}}
+    scale: ${BASTION_MODULE_OPERATIONS_HA_SCALE:-0}
+  security-intelligence:
+    build: !reset null
+    pull_policy: never
+    image: ${BASTION_ENTERPRISE_SECURITY_INTELLIGENCE_IMAGE:-bastionos/security-intelligence-enterprise:${BASTION_VERSION:-dev}}
+    scale: ${BASTION_MODULE_SECURITY_INTELLIGENCE_SCALE:-0}
+
+  controlplane:
+    environment:
+      # Only the running modules: "id=https://id:8443,...".
+      BASTION_MODULE_URLS: ${BASTION_ENTERPRISE_MODULE_URLS:-}

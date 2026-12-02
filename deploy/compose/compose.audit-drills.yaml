@@ -1,0 +1,21 @@
+# Audit drills (ADR-0097), test only: a Grafana Loki that receives the
+# audit export over plain HTTP, and checkpoints signed every 10 s so that
+# a chain settles quickly. Used by scripts/audit-drills.sh with
+# compose.ssh-e2e.yaml; never deploy it.
+
+services:
+  controlplane:
+    environment:
+      BASTION_AUDIT_EXPORT_ALLOW_HTTP: "true"
+      BASTION_AUDIT_CHECKPOINT_EVERY: 10s
+
+  loki:
+    image: grafana/loki:3.7.10@sha256:b43c257ccfc925d4a50b8717cac61a3b51df8c48d01847936057e5c4075a24a7
+    command: ["-config.file=/etc/loki/local-config.yaml"]
+    ports:
+      - "127.0.0.1:${BASTION_LOKI_PORT:-3100}:3100"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3100/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 30

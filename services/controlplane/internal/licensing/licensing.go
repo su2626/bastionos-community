@@ -1,0 +1,282 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2026 Lefeuvre IT Systems
+
+// Package licensing holds the installation's license and what it entitles
+// (EP-LIC-02, ADR-0013, docs/features/LICENSE-VERIFICATION.md).
+//
+// The license and its trust registry are stored as imported and verified
+// again on every read (libs/go/license), so time, a newer registry and the
+// number of privileged users decide the entitlements now, without a job.
+//
+// Entitlements only gate premium modules. Nothing in this package may
+// refuse a core feature: with no license, an invalid one or an expired one
+// the installation runs Community, which is the whole core.
+package licensing
+
+import (
+	"context"
+	"crypto/ed25519"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/su2626/bastionos/libs/go/license"
+	"github.com/su2626/bastionos/services/controlplane/internal/inventory"
+	"github.com/su2626/bastionos/services/controlplane/internal/store"
+)
+
+// SeatOverageGrace is how long privileged users may exceed the license's
+// seats before premium modules are limited (product owner, 2026-11-17).
+const SeatOverageGrace = 7 * 24 * time.Hour
+
+// AssetOverageGrace is how long the assets may exceed the edition's cap
+// before adding assets is refused (product owner, 2026-11-24). Nothing that
+// exists is ever cut.
+const AssetOverageGrace = 7 * 24 * time.Hour
+
+// AssetGraceCeiling is the most assets an installation may hold during the
+// grace of an overage (ADR-0106): the cap and a fifth more, at least 5
+// more (Basic 60, Standard 600). Beyond it additions are refused at once,
+// so that a grace cannot be used to load assets the edition does not
+// allow and keep them afterwards. 0 for no cap.
+func AssetGraceCeiling(maxAssets int) int {
+	if maxAssets <= 0 {
+		return 0
+	}
+	return maxAssets + max(maxAssets/5, 5)
+}
+
+// ClockTolerance is how far behind the latest time seen the clock may be
+// before it counts as moved back (ADR-0098).
+const ClockTolerance = 24 * time.Hour
+
+// Status of the installation's license.
+const (
+	StatusNone    = "none"    // no license: Community
+	StatusInvalid = "invalid" // stored but no longer verifies: Community
+)
+
+// Why premium modules are limited.
+const (
+	LimitNoLicense   = "no_license"
+	LimitInvalid     = "invalid"
+	LimitNotYetValid = "not_yet_valid"
+	LimitExpired     = "expired"
+	LimitSeats       = "seat_overage"
+	// LimitClock: the clock is more than ClockTolerance behind the latest
+	// time seen; the license counts as expired until it catches up.
+	LimitClock = "clock_rollback"
+)
+
+// Refusal reasons, of an import or of a stored license that no longer
+// verifies.
+const (
+	ReasonMalformed       = "malformed"
+	ReasonBadSignature    = "bad_signature"
+	ReasonUntrustedRoot   = "untrusted_root"
+	ReasonRollback        = "registry_rollback"
+	ReasonUnknownKey      = "unknown_key"
+	ReasonKeyWindow       = "key_window"
+	ReasonRevoked         = "revoked"
+	ReasonInvalidPayload  = "invalid_payload"
+	ReasonExpired         = "expired"
+	ReasonInstance        = "instance_mismatch"
+	ReasonNoRegistry      = "no_registry"
+	ReasonInvalidRegistry = "invalid_registry"
+	// ReasonIssuedInFuture: the license was issued after the clock's now
+	// (with ClockTolerance): the clock is behind, or the license is not
+	// genuine.
+	ReasonIssuedInFuture = "issued_in_future"
+)
+
+// RefusedError is returned by Import when a document is refused.
+type RefusedError struct{ Reason string }
+
+func (e *RefusedError) Error() string { return "license refused: " + e.Reason }
+
+// Seats are the privileged human users against the license's seats.
+type Seats struct {
+	// Entitled is the license's total_privileged_users; 0 without one.
+	Entitled int
+	// Used counts the enabled users that an active allow policy of an
+	// active organization names, directly or through an active group.
+	Used int
+	// OverageSince is when Used first exceeded Entitled; nil when it does
+	// not.
+	OverageSince *time.Time
+	// LimitedFrom is when premium modules are limited for the overage.
+	LimitedFrom *time.Time
+}
+
+// Assets is the asset cap of the edition and the assets of the bastion.
+type Assets struct {
+	// Max is the license's max_assets; 0 is unlimited.
+	Max int
+	// Used counts every asset of every organization, active or disabled.
+	Used int
+	// OverageSince is when Used first exceeded Max; nil when it does not.
+	OverageSince *time.Time
+	// RefusedFrom is when adding assets is refused for the overage.
+	RefusedFrom *time.Time
+	// Ceiling is AssetGraceCeiling(Max): additions are refused once Used
+	// reaches it, grace or not. 0 when there is no cap.
+	Ceiling int
+}
+
+// AdditionsRefused reports whether adding an asset is refused at now: the
+// grace of an overage is over, or the assets reached the grace ceiling.
+func (a Assets) AdditionsRefused(now time.Time) bool {
+	return (a.RefusedFrom != nil && !now.Before(*a.RefusedFrom)) || (a.Ceiling > 0 && a.Used >= a.Ceiling)
+}
+
+// State is the installation's license and what it entitles now.
+type State struct {
+	InstallationID uuid.UUID
+	Status         string // StatusNone, StatusInvalid or a license.Status
+	Reason         string // why a stored license is invalid
+	Edition        license.Edition
+	// Tier is the edition among the four (ADR-0098): Community unless a
+	// license is valid now.
+	Tier license.Edition
+	// Features are the Enterprise features of the tier: none when Limited.
+	Features []license.Feature
+	Assets   Assets
+	// ClockBehind is true when the clock is more than ClockTolerance
+	// behind the latest time seen.
+	ClockBehind     bool
+	License         *license.Inspection
+	RegistryVersion uint64
+	ImportedAt      *time.Time
+	ImportedBy      *uuid.UUID
+	Seats           Seats
+	// Modules are the premium modules entitled now: none when Limited.
+	Modules []string
+	// Limited says why premium modules are refused, "" when they are not.
+	Limited string
+}
+
+// Opens reports whether the license opens the Enterprise feature now.
+func (s State) Opens(f license.Feature) bool {
+	return slices.Contains(s.Features, f)
+}
+
+// Opens reports whether the installation's license opens the Enterprise
+// feature f now: the api.FeatureGate of the control plane (ADR-0098).
+func (s *Store) Opens(ctx context.Context, f license.Feature) (bool, error) {
+	st, err := s.State(ctx)
+	if err != nil {
+		return false, err
+	}
+	return st.Opens(f), nil
+}
+
+// Entitled reports whether the premium module may serve now.
+func (s State) Entitled(module string) bool {
+	return s.Limited == "" && slices.Contains(s.Modules, module)
+}
+
+// Store keeps the license in PostgreSQL.
+type Store struct {
+	db *store.DB
+	// Root, when set, replaces the roots compiled into libs/go/license.
+	// Tests only: a release trusts its compiled roots.
+	Root ed25519.PublicKey
+	now  func() time.Time
+}
+
+// New returns a Store.
+func New(db *store.DB) *Store { return &Store{db: db, now: time.Now} }
+
+type row struct {
+	installationID  uuid.UUID
+	license         []byte
+	registry        []byte
+	registryVersion int64
+	importedAt      *time.Time
+	importedBy      *uuid.UUID
+	overageSince    *time.Time
+	assetsSince     *time.Time
+	clockSeenAt     *time.Time
+}
+
+const rowColumns = `installation_id, license, registry, registry_version, imported_at, imported_by, seat_overage_since,
+	asset_overage_since, clock_seen_at`
+
+func scanRow(r pgx.Row) (row, error) {
+	var x row
+	err := r.Scan(&x.installationID, &x.license, &x.registry, &x.registryVersion, &x.importedAt, &x.importedBy, &x.overageSince,
+		&x.assetsSince, &x.clockSeenAt)
+	return x, err
+}
+
+func (s *Store) verifyRegistry(doc []byte, minVersion uint64) (*license.TrustRegistry, error) {
+	if s.Root != nil {
+		return license.VerifyRegistry(doc, s.Root, minVersion)
+	}
+	return license.VerifyTrustedRegistry(doc, minVersion)
+}
+
+// reason maps a verification error to a refusal reason.
+func reason(err error) string {
+	switch {
+	case errors.Is(err, license.ErrUntrustedRoot):
+		return ReasonUntrustedRoot
+	case errors.Is(err, license.ErrRollback):
+		return ReasonRollback
+	case errors.Is(err, license.ErrBadSignature):
+		return ReasonBadSignature
+	case errors.Is(err, license.ErrUnknownKey):
+		return ReasonUnknownKey
+	case errors.Is(err, license.ErrKeyWindow):
+		return ReasonKeyWindow
+	case errors.Is(err, license.ErrRevoked):
+		return ReasonRevoked
+	case errors.Is(err, license.ErrInvalidPayload):
+		return ReasonInvalidPayload
+	default:
+		return ReasonMalformed
+	}
+}
+
+// verify checks the stored or imported documents at now.
+func (s *Store) verify(r row, now time.Time) (*license.TrustRegistry, *license.Verified, string) {
+	if r.registry == nil {
+		return nil, nil, ReasonNoRegistry
+	}
+	reg, err := s.verifyRegistry(r.registry, uint64(max(r.registryVersion, 0)))
+	if err != nil {
+		if errors.Is(err, license.ErrRollback) || errors.Is(err, license.ErrUntrustedRoot) {
+			return nil, nil, reason(err)
+		}
+		return nil, nil, ReasonInvalidRegistry
+	}
+	if r.license == nil {
+		return reg, nil, ""
+	}
+	v, err := license.VerifyLicense(r.license, reg, now)
+	if err != nil {
+		return reg, nil, reason(err)
+	}
+	if v.Payload.InstanceBinding != "" && v.Payload.InstanceBinding != r.installationID.String() {
+		return reg, nil, ReasonInstance
+	}
+	return reg, v, ""
+}
+
+// AdmitAsset returns inventory.ErrAssetLimit when the assets exceed the
+// edition's cap for more than AssetOverageGrace (ADR-0098), or reached
+// AssetGraceCeiling (ADR-0106): only additions are refused, nothing that
+// exists.
+func (s *Store) AdmitAsset(ctx context.Context) error {
+	st, err := s.State(ctx)
+	if err != nil {
+		return err
+	}
+	if st.Assets.AdditionsRefused(s.now()) {
+		return inventory.ErrAssetLimit
+	}
+	return nil
+}

@@ -1,0 +1,81 @@
+{{- /*
+Retention of session recordings (ADR-0082). Runs "controlplane recordings
+purge --apply" once a day as the schema owner (the runtime role may not
+change recordings) with the recordings' object storage: objects of
+recordings older than the duration are deleted, their rows kept and
+marked purged. Off by default: a purge deletes recordings for good. A
+bucket that refuses a deletion (Object Lock) fails the Job (exit code 3)
+and keeps the recording.
+*/ -}}
+{{- $pg := .Values.externalServices.postgres -}}
+{{- $s3 := .Values.externalServices.s3 -}}
+{{- $r := .Values.recordingRetention -}}
+{{- if and $r.enabled $pg.host $s3.bucket }}
+{{- $fullname := include "bastionos.fullname" . }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $fullname }}-recording-retention
+  labels:
+    {{- include "bastionos.metaLabels" . | nindent 4 }}
+    app.kubernetes.io/component: recording-retention
+spec:
+  schedule: {{ $r.schedule | quote }}
+  {{- with $r.timeZone }}
+  timeZone: {{ . | quote }}
+  {{- end }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        {{- include "bastionos.metaLabels" . | nindent 8 }}
+        app.kubernetes.io/component: recording-retention
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 7200
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            {{- include "bastionos.metaLabels" . | nindent 12 }}
+            app.kubernetes.io/component: recording-retention
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          {{- with .Values.global.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- toYaml .Values.podSecurityContext | nindent 12 }}
+          containers:
+            - name: recording-retention
+              image: {{ include "bastionos.image" (list . .Values.controlplane.image) | quote }}
+              imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+              args: ["recordings", "purge", "--older-than", {{ required "recordingRetention.olderThan is required (e.g. 180d)" $r.olderThan | quote }}, "--apply"]
+              securityContext:
+                {{- toYaml .Values.containerSecurityContext | nindent 16 }}
+              env:
+                - name: BASTION_LOG_LEVEL
+                  value: {{ .Values.logLevel | quote }}
+                {{- include "bastionos.databaseEnv" (list . $pg.migrations.user $pg.migrations.passwordSecret) | nindent 16 }}
+                {{- include "bastionos.s3Env" . | nindent 16 }}
+              resources:
+                requests: {cpu: 50m, memory: 64Mi}
+                limits: {memory: 256Mi}
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+                {{- include "bastionos.databaseMounts" (list . $pg.migrations.passwordSecret) | nindent 16 }}
+                {{- include "bastionos.s3Mounts" . | nindent 16 }}
+          volumes:
+            - name: tmp
+              emptyDir:
+                sizeLimit: 16Mi
+            {{- include "bastionos.databaseVolumes" (list . $pg.migrations.passwordSecret) | nindent 12 }}
+            {{- include "bastionos.s3Volumes" . | nindent 12 }}
+{{- end }}

@@ -1,0 +1,99 @@
+# Rendered at start by the nginx image entrypoint (envsubst on ${BASTION_*}).
+server {
+    listen 8080;
+    server_name _;
+    server_tokens off;
+    # Redirects stay relative: nginx listens on 8080 inside the container,
+    # which is not the port the browser uses.
+    absolute_redirect off;
+    root /usr/share/nginx/html;
+
+    # The control plane and the SSH gateway are resolved at each request
+    # (cached 10 s), not once at start: a replica that is replaced comes
+    # back under a new address, and a name with several replicas gives
+    # all of them, the next one being tried when one cannot be reached
+    # (ADR-0039). The resolvers are the container's own
+    # (NGINX_ENTRYPOINT_LOCAL_RESOLVERS); the names must not rely on a
+    # search domain.
+    resolver ${NGINX_LOCAL_RESOLVERS} valid=10s ipv6=off;
+    resolver_timeout 5s;
+    set $controlplane "${BASTION_CONTROLPLANE_URL}";
+    set $ssh_gateway_web "${BASTION_SSH_GATEWAY_WEB_URL}";
+    set $db_gateway_web "${BASTION_DB_GATEWAY_WEB_URL}";
+
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" always;
+
+    location = /healthz {
+        access_log off;
+        default_type application/json;
+        return 200 '{"status":"ok"}';
+    }
+
+    location /api/ {
+        proxy_pass $controlplane;
+        # The server-level security headers apply; drop the upstream copies
+        # to avoid duplicated headers.
+        proxy_hide_header X-Content-Type-Options;
+        proxy_hide_header X-Frame-Options;
+        proxy_hide_header Referrer-Policy;
+        proxy_hide_header Content-Security-Policy;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Request-ID $request_id;
+    }
+
+    # Web terminals (EP-SSH-02): WebSockets to the SSH gateway. The Host
+    # header keeps its port: the gateway refuses a WebSocket whose Origin
+    # is another host. The gateway pings every 30 seconds, so an idle
+    # terminal stays open. Only the WebSocket path: /terminal itself is a
+    # page of the console, which a reload must get from index.html.
+    location = /terminal/ws {
+        proxy_pass $ssh_gateway_web;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Request-ID $request_id;
+        proxy_buffering off;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
+    }
+
+    # The SQL workbench (ADR-0073): WebSockets to the database gateway,
+    # as for web terminals. /sql itself is a page of the console.
+    location = /sql/ws {
+        proxy_pass $db_gateway_web;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Request-ID $request_id;
+        proxy_buffering off;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
+    }
+
+    location /assets/ {
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        try_files $uri =404;
+    }
+
+    location / {
+        add_header Cache-Control "no-store" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" always;
+        try_files $uri /index.html;
+    }
+}

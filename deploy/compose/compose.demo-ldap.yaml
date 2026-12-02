@@ -1,0 +1,44 @@
+# BastionOS - demonstration directory (ADR-0029, ADR-0030).
+#
+# Adds `demo-ldap`, an OpenLDAP server with a few people and groups, to try
+# the directory synchronization and the login of directory users without a
+# real directory. Development only: never deploy it.
+#
+# scripts/demo-ldap.sh creates its certificates, passwords and entries in
+# deploy/compose/.secrets/demo-ldap/ (git-ignored), starts it and prints the
+# values to enter in the console (Administration > Directories).
+
+services:
+  demo-ldap:
+    image: osixia/openldap:1.5.0@sha256:18742e9c449c9c1afe129d3f2f3ee15fb34cc43e5f940a20f3399728f41d7c28
+    # --copy-service: the image writes into its service directory, which is
+    # mounted read-only here.
+    command: ["--copy-service"]
+    hostname: demo-ldap
+    environment:
+      LDAP_ORGANISATION: BastionOS demo
+      LDAP_DOMAIN: demo.bastionos.local
+      LDAP_ADMIN_PASSWORD_FILE: /run/secrets/demo_ldap_admin_password
+      LDAP_TLS_CRT_FILENAME: ldap.crt
+      LDAP_TLS_KEY_FILENAME: ldap.key
+      LDAP_TLS_CA_CRT_FILENAME: ca.crt
+      LDAP_TLS_VERIFY_CLIENT: never
+    secrets:
+      - demo_ldap_admin_password
+    volumes:
+      - ./.secrets/demo-ldap/certs:/container/service/slapd/assets/certs:ro
+      - ./.secrets/demo-ldap/ldif:/container/service/slapd/assets/config/bootstrap/ldif/custom:ro
+    ports:
+      # Loopback only, to look at it from the host (ldapsearch); the control
+      # plane reaches it as ldaps://demo-ldap:636 on the Compose network.
+      - "127.0.0.1:${BASTION_DEMO_LDAP_PORT:-16636}:636"
+    healthcheck:
+      test: ["CMD-SHELL", "ldapwhoami -x -H ldapi:/// >/dev/null 2>&1 || ldapsearch -x -H ldap://127.0.0.1 -b '' -s base >/dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 60
+      start_period: 10s
+
+secrets:
+  demo_ldap_admin_password:
+    file: ./.secrets/demo-ldap/admin_password

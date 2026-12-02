@@ -1,0 +1,185 @@
+# BastionOS - end-to-end tests of the gateways (EP-SSH-01, ADR-0032).
+#
+# Adds an OpenSSH server, `ssh-target`, that the SSH gateway reaches as
+# ssh-target:2222 on the Compose network, and a PostgreSQL server,
+# `pg-target`, for the database gateway. For zones (ADR-0040),
+# `zone-target` is on a network of its own that only `jump-host` also
+# joins: the gateway reaches it through the jump host alone. For site
+# connectors (ADR-0042), `site-target` is on another network of its own,
+# which only `site-connector` also joins; the connector is started by the
+# test once it has a token. For access relays (ADR-0043), `access-relay`
+# is started by the test too. Test only: never deploy it.
+# Its account and password come from the environment of the run
+# (scripts/ssh-e2e.sh generates them), not from this file.
+#
+#   docker compose -f deploy/compose/compose.yaml \
+#     -f deploy/compose/compose.ssh-e2e.yaml up -d --wait ssh-target pg-target
+
+services:
+  ssh-target:
+    image: linuxserver/openssh-server:10.3_p1-r2-ls243@sha256:161e0b670b31d9539ca1718bc5943e981779331b4e1c9d32e8929d7652a1f22f
+    environment:
+      USER_NAME: ${E2E_TARGET_USER:?set by scripts/ssh-e2e.sh}
+      USER_PASSWORD: ${E2E_TARGET_PASSWORD:?set by scripts/ssh-e2e.sh}
+      PASSWORD_ACCESS: "true"
+      SUDO_ACCESS: "false"
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "2222"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+
+  # A target whose password the tests rotate (ADR-0070): the others keep
+  # the run's password for the tests that follow.
+  rotation-target:
+    image: linuxserver/openssh-server:10.3_p1-r2-ls243@sha256:161e0b670b31d9539ca1718bc5943e981779331b4e1c9d32e8929d7652a1f22f
+    environment:
+      USER_NAME: ${E2E_TARGET_USER:?set by scripts/ssh-e2e.sh}
+      USER_PASSWORD: ${E2E_TARGET_PASSWORD:?set by scripts/ssh-e2e.sh}
+      PASSWORD_ACCESS: "true"
+      SUDO_ACCESS: "false"
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "2222"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+
+  # A target whose SSH key the tests rotate (ADR-0085): it starts with the
+  # public key scripts/ssh-e2e.sh generated, the account signs in by key
+  # only.
+  key-target:
+    image: linuxserver/openssh-server:10.3_p1-r2-ls243@sha256:161e0b670b31d9539ca1718bc5943e981779331b4e1c9d32e8929d7652a1f22f
+    environment:
+      USER_NAME: ${E2E_TARGET_USER:?set by scripts/ssh-e2e.sh}
+      PUBLIC_KEY: ${E2E_KEY_TARGET_PUBLIC_KEY:-}
+      PASSWORD_ACCESS: "false"
+      SUDO_ACCESS: "false"
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "2222"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+
+  # The jump host of a zone: an OpenSSH server that allows TCP forwarding,
+  # on the Compose network and on the zone's.
+  jump-host:
+    image: linuxserver/openssh-server:10.3_p1-r2-ls243@sha256:161e0b670b31d9539ca1718bc5943e981779331b4e1c9d32e8929d7652a1f22f
+    hostname: jump-host
+    environment:
+      USER_NAME: ${E2E_TARGET_USER:?set by scripts/ssh-e2e.sh}
+      USER_PASSWORD: ${E2E_TARGET_PASSWORD:?set by scripts/ssh-e2e.sh}
+      PASSWORD_ACCESS: "true"
+      SUDO_ACCESS: "false"
+    volumes:
+      - ./e2e/jump-sshd:/config/sshd/sshd_config.d:ro
+    networks: [default, e2e-zone]
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "2222"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+
+  # A target in the zone, which the gateways cannot reach directly.
+  zone-target:
+    image: linuxserver/openssh-server:10.3_p1-r2-ls243@sha256:161e0b670b31d9539ca1718bc5943e981779331b4e1c9d32e8929d7652a1f22f
+    hostname: zone-target
+    environment:
+      USER_NAME: ${E2E_TARGET_USER:?set by scripts/ssh-e2e.sh}
+      USER_PASSWORD: ${E2E_TARGET_PASSWORD:?set by scripts/ssh-e2e.sh}
+      PASSWORD_ACCESS: "true"
+      SUDO_ACCESS: "false"
+    networks: [e2e-zone]
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "2222"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+
+  # A target at a customer's site, which nothing reaches from outside.
+  site-target:
+    image: linuxserver/openssh-server:10.3_p1-r2-ls243@sha256:161e0b670b31d9539ca1718bc5943e981779331b4e1c9d32e8929d7652a1f22f
+    hostname: site-target
+    environment:
+      USER_NAME: ${E2E_TARGET_USER:?set by scripts/ssh-e2e.sh}
+      USER_PASSWORD: ${E2E_TARGET_PASSWORD:?set by scripts/ssh-e2e.sh}
+      PASSWORD_ACCESS: "true"
+      SUDO_ACCESS: "false"
+    networks: [e2e-site]
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "2222"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+
+  # The site's connector: it dials out to the gateway, and may reach port
+  # 2222 of the site's network only. Started by the test, with the token
+  # of the connector it created (deploy/compose/e2e/start-connector.sh).
+  site-connector:
+    # Enterprise (ADR-0111): only with BASTION_E2E_ENTERPRISE_BUILD=1.
+    image: ${BASTION_ENTERPRISE_SITE_CONNECTOR_IMAGE:-bastionos/site-connector-enterprise:${BASTION_VERSION:-dev}}
+    pull_policy: never
+    profiles: [connector]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      BASTION_CONNECTOR_GATEWAY: ssh-gateway:8022
+      BASTION_CONNECTOR_TOKEN_FILE: /run/connector/token
+      BASTION_CONNECTOR_CA_FILE: /run/secrets/internal_ca
+      BASTION_CONNECTOR_ALLOW: 172.31.241.0/24:2222
+      BASTION_CONNECTOR_HOST_KEY_FILE: /var/lib/bastionos/connector_host_key
+      BASTION_METRICS_ADDR: ""
+    secrets: [internal_ca]
+    volumes:
+      - ${E2E_CONNECTOR_DIR:-/nonexistent}:/run/connector:ro
+    tmpfs:
+      - /var/lib/bastionos:uid=65532,gid=65532,mode=0700
+    networks: [default, e2e-site]
+
+  # An access relay (ADR-0043), as it runs on a host the Internet reaches:
+  # started by the test with the relay entry's public key, published on
+  # BASTION_RELAY_SSH_PORT and BASTION_RELAY_WEB_PORT.
+  access-relay:
+    # Enterprise (ADR-0111): only with BASTION_E2E_ENTERPRISE_BUILD=1.
+    image: ${BASTION_ENTERPRISE_ACCESS_RELAY_IMAGE:-bastionos/access-relay-enterprise:${BASTION_VERSION:-dev}}
+    pull_policy: never
+    profiles: [relay]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      BASTION_RELAY_CENTRAL_KEYS: ${E2E_RELAY_CENTRAL_KEYS:-}
+      BASTION_RELAY_LINK_ADDR: ":7443"
+      BASTION_RELAY_SSH_ADDR: ":2222"
+      BASTION_RELAY_WEB_ADDR: ":8443"
+      BASTION_METRICS_ADDR: ""
+    tmpfs:
+      - /var/lib/bastionos:uid=65532,gid=65532,mode=0700
+    ports:
+      - "127.0.0.1:${BASTION_RELAY_SSH_PORT:-2224}:2222"
+      - "127.0.0.1:${BASTION_RELAY_WEB_PORT:-8445}:8443"
+
+  # A PostgreSQL server reached as pg-target:5432 through the database
+  # gateway (ADR-0032), with the role `app` and a password of the run.
+  pg-target:
+    image: postgres:17-alpine@sha256:a77aa70e641402a21411b92b721c58d10f23b50ae5fdd2333efd22d166e1e5f7
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_DB: app
+      POSTGRES_PASSWORD: ${E2E_PG_PASSWORD:?set by scripts/ssh-e2e.sh}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "app", "-d", "app"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+
+networks:
+  # The zone's network: no way out, and no gateway on it.
+  e2e-zone:
+    internal: true
+  # A customer's site: the connector allows this network only.
+  e2e-site:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.241.0/24

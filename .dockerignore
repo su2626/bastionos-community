@@ -1,0 +1,8 @@
+**/.git
+**/node_modules
+web/dist
+**/*.test
+**/coverage
+deploy/compose/.secrets
+.github
+docs

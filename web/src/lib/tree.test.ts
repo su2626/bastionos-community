@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2026 Lefeuvre IT Systems
+
+import { describe, expect, it } from 'vitest';
+import { folderRows } from './tree';
+
+const n = (id: string, name: string, parent_id?: string) => ({ id, org_id: 'o', name, created_at: '', updated_at: '', ...(parent_id ? { parent_id } : {}) });
+const nodes = [n('a', 'Client1'), n('b', 'Prod', 'a'), n('c', 'web', 'b'), n('d', 'Test'), n('e', 'Recette', 'a')];
+const names = (r: { name: string }[]) => r.map((x) => x.name);
+
+describe('folder tree', () => {
+  it('shows the top folders folded, by name', () => {
+    expect(names(folderRows(nodes, new Set(), '', ''))).toEqual(['Client1', 'Test']);
+  });
+
+  it('shows the children of opened folders and of the selection', () => {
+    expect(names(folderRows(nodes, new Set(['a']), '', ''))).toEqual(['Client1', 'Prod', 'Recette', 'Test']);
+    const rows = folderRows(nodes, new Set(), 'c', '');
+    expect(names(rows)).toEqual(['Client1', 'Prod', 'web', 'Recette', 'Test']);
+    expect(rows.find((r) => r.name === 'web')?.path).toBe('Client1/Prod/web');
+    expect(rows.find((r) => r.name === 'Client1')?.forced).toBe(true);
+  });
+
+  it('keeps only what matches the search, under its ancestors', () => {
+    const rows = folderRows(nodes, new Set(), '', 'WEB');
+    expect(names(rows)).toEqual(['Client1', 'Prod', 'web']);
+    expect(rows.filter((r) => r.match).map((r) => r.name)).toEqual(['web']);
+  });
+});

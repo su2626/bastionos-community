@@ -1,0 +1,165 @@
+# Backup and restore
+
+[ADR-0055](../adr/0055-backup-and-restore.md). The state of BastionOS lives
+in three places that are restored together, plus the keys that open them:
+
+| What | Where | Holds |
+|---|---|---|
+| Database | PostgreSQL | users, organizations, roles, assets, accounts (not their secrets), policies, audit trail, recording rows |
+| Secrets | OpenBao | account secrets, directory and SSO secrets, audit export secrets, Transit keys of recordings (and of second factors with `BASTION_MFA_SEAL=openbao`) |
+| Recordings | object storage | the encrypted recordings |
+| Keys | files or Secrets | MFA seed key, SSH host key, internal TLS; on the Compose stack OpenBao's unseal key and root token |
+
+## Compose
+
+### Back up
+
+```sh
+./scripts/compose-backup.sh                 # into backups/<UTC time>/
+./scripts/compose-backup.sh /mnt/nas/bastionos-$(date +%F)
+```
+
+The stack keeps running. PostgreSQL and OpenBao are saved while they
+answer. SeaweedFS stops for the few seconds of its copy, and recordings
+that end meanwhile wait on the gateways and are stored after.
+
+The directory holds `postgres.dump`, `postgres-roles.sql`, `openbao.snap`,
+`objects.tar`, `secrets.tar.gpg` and a `MANIFEST`, and `modules/<db>.dump`
+for each premium module database (ADR-0117).
+
+**The secrets are encrypted with a passphrase.** `secrets.tar.gpg` holds
+`deploy/compose/.secrets`: OpenBao's unseal key, the MFA seed key and the
+passwords. It is encrypted with GnuPG: AES-256, with a key derived from
+the passphrase by iterated and salted SHA-512, and an integrity check on
+decryption.
+
+> **Whoever creates the installation must store the passphrase in a vault**
+> (a password manager, a safe, the OpenBao of another installation), away
+> from the backups. The passphrase is never in the backup. Without it,
+> the backup cannot be restored, and nobody can recover it.
+
+The script asks for the passphrase twice on the terminal. It needs at
+least 12 characters. For a scheduled backup, give it a file holding the
+passphrase, readable by its owner only:
+
+```sh
+install -m 600 /dev/null /etc/bastionos/backup-passphrase   # then write the passphrase in it
+BASTION_BACKUP_PASSPHRASE_FILE=/etc/bastionos/backup-passphrase ./scripts/compose-backup.sh
+```
+
+The passphrase is never given on a command line or in the environment,
+where other processes can read it. `gpg` (GnuPG) must be installed: on
+Debian or Ubuntu, `apt install gnupg`.
+
+**Keep `secrets.tar.gpg` apart from the other files too** (another medium,
+another place). The encryption is one barrier; keeping it apart is
+another.
+
+With stacked Compose files, give the same command the stack runs with:
+
+```sh
+BASTION_COMPOSE="docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.demo-ldap.yaml" \
+  ./scripts/compose-backup.sh
+```
+
+An example schedule, a nightly cron entry:
+
+```
+15 2 * * * cd /opt/bastionos && BASTION_BACKUP_PASSPHRASE_FILE=/etc/bastionos/backup-passphrase ./scripts/compose-backup.sh "/backup/bastionos/$(date +\%F)" >>/var/log/bastionos-backup.log 2>&1
+```
+
+### Restore
+
+On a machine with the repository and the images, and **no data**:
+
+```sh
+./scripts/compose-restore.sh /path/to/backup
+```
+
+- The script asks for the backup's passphrase, or reads it from
+  `BASTION_BACKUP_PASSPHRASE_FILE`. With a wrong passphrase, or an altered
+  `secrets.tar.gpg`, it stops before writing anything. A backup taken
+  before encryption, with a clear `secrets.tar`, is still accepted.
+- If `deploy/compose/.secrets` is absent, it is taken from the backup. If it
+  is present, it must be the backup's.
+- The script checks everything before it writes anything. It refuses to run
+  when:
+  - a file does not match the `MANIFEST`;
+  - PostgreSQL already holds a schema;
+  - object storage holds files;
+  - the bundled OpenBao is already initialized.
+- Restore only a backup you made and kept where only you can write. The
+  passphrase authenticates the secrets, not the rest: the `MANIFEST`
+  catches a damaged file, not a forged archive, and the database part is
+  replayed as the PostgreSQL superuser. Whoever can write the archive can
+  write your data and run commands in the database container
+  (W5-SECRETS-01 in [PENTEST-2026-11-30](../security/PENTEST-2026-11-30.md)).
+- It never deletes. To restore over an existing stack, remove its data
+  first, knowingly:
+
+  ```sh
+  docker compose -f deploy/compose/compose.yaml down -v   # removes every volume of the stack
+  ./scripts/compose-restore.sh /path/to/backup
+  ```
+
+The script restores, in this order: object storage, PostgreSQL (roles, then
+the dump), and OpenBao (initialized, then the snapshot restored over it).
+Then it starts the stack: `openbao-bootstrap` issues new AppRole secret
+IDs, and migrations find the schema up to date.
+
+Measured on the test stack: 48 to 52 s from the start of the restore to a ready
+control plane ([FAILURE-DRILLS](../quality/FAILURE-DRILLS.md)).
+
+### Not in the backup
+
+- Console sessions (Valkey): users sign in again.
+- Events in flight (NATS).
+- AppRole identity files: issued again.
+- The gateways' recordings directories. A recording not yet stored at the
+  time of the backup is not in it.
+- An external OpenBao or object storage (`compose.external-openbao.yaml`,
+  your own S3). The script says so when it skips them. Back them up as
+  below.
+
+## Production (Helm, external services)
+
+The services are the operator's, and so are their backups. Restore them to
+points in time close to one another:
+
+- **PostgreSQL**: continuous archiving with point-in-time recovery (or the
+  provider's backups). `pg_dump` also works and is consistent.
+- **OpenBao**: `bao operator raft snapshot save` on the cluster, by its
+  team. It is restored on a cluster with the same seal (HSM, KMS).
+- **Object storage**: versioning and replication of the bucket, plus Object
+  Lock in compliance mode if the recordings are evidence.
+- **Kubernetes Secrets**: the MFA seed key (`controlplane.mfa.seedKeySecret`),
+  the SSH host key (`sshGateway.hostKeySecret`) and internal TLS, backed up
+  apart from the data. Without the MFA seed key, every second factor has to
+  be enrolled again ([MFA](../features/MFA.md)). Encrypt them as on
+  Compose, with a passphrase kept in a vault, never in clear on a backup
+  medium:
+
+  ```sh
+  kubectl -n bastionos get secret mfa-seed-key ssh-host-key -o yaml |
+    gpg --symmetric --cipher-algo AES256 --s2k-digest-algo SHA512 --s2k-count 65011712 -o secrets.yaml.gpg
+  gpg --decrypt secrets.yaml.gpg | kubectl apply -f -     # at the restore
+  ```
+
+  (or the operator's own tool: Velero with encrypted storage, sealed
+  secrets, an external secrets manager).
+
+`scripts/ha-kind.sh` rehearses this on kind (the `ha-kind` workflow):
+`pg_dump` and the roles, a raft snapshot, a copy of the bucket's volume
+and the Secrets are taken while BastionOS runs; BastionOS and every data
+volume are deleted; the services start empty and are restored in this
+order: Secrets, PostgreSQL (roles, then the dump), object storage, OpenBao
+(a new one initialized, the snapshot restored over it with `-force`, then
+unsealed with the backed-up cluster's key), then the chart is installed
+again. An account, an OpenBao secret, the Transit keys and an object from
+before must be found again. OpenBao's Kubernetes auth keeps working
+because the restore is in the same cluster; on another cluster, write
+`auth/kubernetes/config` again for it.
+
+A row whose recording is missing or altered answers `409 RECORDING_CORRUPT`
+at replay. A secret whose version is not in OpenBao fails the sign-in that
+needs it. Neither is used silently.

@@ -1,0 +1,63 @@
+name: tag a version
+
+# Tags a version and starts its CI run (docs/deployment/RELEASING.md).
+# A version is released by merging the change that sets it: when the Helm
+# chart's version on main has no tag yet, this workflow checks it
+# (scripts/release-check.sh), creates the tag vX.Y.Z on that commit through
+# the API, then dispatches ci.yml on the tag, which publishes like a pushed
+# tag (a tag created with the workflow's token starts no workflow by
+# itself). It can also be run by hand on main. An existing tag is never
+# moved.
+on:
+  push:
+    branches: [main]
+    paths: ["deploy/helm/bastionos/Chart.yaml", "CHANGELOG.md", ".github/workflows/tag.yml"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to tag, X.Y.Z or X.Y.Z-rc.N (default: the Helm chart's)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tag-a-version
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Never in the public copy bastionos-community.
+    if: github.repository == 'su2626/bastionos' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: check, tag and start the release run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          [ -n "$VERSION" ] || VERSION=$(sed -n 's/^version: *"\{0,1\}\([^"]*\)"\{0,1\} *$/\1/p' deploy/helm/bastionos/Chart.yaml)
+          printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' || { echo "not a version: $VERSION" >&2; exit 1; }
+          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY"
+          auth=(-H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json")
+          code=$(curl -sS -o /dev/null -w '%{http_code}' "${auth[@]}" "$api/git/ref/tags/v$VERSION")
+          if [ "$code" = 200 ]; then
+            # Merges after a release leave its version: nothing to do.
+            [ "$GITHUB_EVENT_NAME" = push ] && { echo "v$VERSION is tagged already"; exit 0; }
+            echo "tag v$VERSION exists already" >&2; exit 1
+          fi
+          [ "$code" = 404 ] || { echo "GitHub answered $code for tag v$VERSION" >&2; exit 1; }
+          scripts/release-check.sh "$VERSION"
+          curl -fsS -o /dev/null -X POST "${auth[@]}" "$api/git/refs" \
+            -d "{\"ref\":\"refs/tags/v$VERSION\",\"sha\":\"$GITHUB_SHA\"}"
+          curl -fsS -o /dev/null -X POST "${auth[@]}" "$api/actions/workflows/ci.yml/dispatches" \
+            -d "{\"ref\":\"v$VERSION\"}"
+          echo "### v$VERSION tagged on ${GITHUB_SHA::12}, ci.yml started on it" >> "$GITHUB_STEP_SUMMARY"

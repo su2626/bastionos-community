@@ -1,0 +1,120 @@
+# ADR-0019: Local authentication and browser sessions
+
+- Status: Accepted
+- Date: 2026-11-17
+- Deciders: lead architect
+
+## Context
+
+EP-IAM-02 needs local accounts: the installation administrator before any
+identity provider is configured, small deployments without a directory,
+and the break-glass account that must keep working when OIDC, SAML or
+LDAP is down ([IAM-SSO-AD-SYNC](../features/IAM-SSO-AD-SYNC.md)). The
+API contract already declares a `sessionCookie` scheme, and
+[ADR-0015](0015-frontend-stack.md) requires an HttpOnly, Secure,
+SameSite=Strict cookie, a CSRF token for state-changing requests and no
+token in JavaScript storage. Threats T1 (credential stuffing) and T2
+(XSS/CSRF) of the [threat model](../security/THREAT-MODEL.md) apply.
+
+## Decision
+
+**Password storage.** Argon2id (RFC 9106) from `golang.org/x/crypto/argon2`,
+encoded in the PHC string format
+(`$argon2id$v=19$m=65536,t=3,p=4$<salt>$<hash>`), with a 16-byte random
+salt and a 32-byte output. The parameters are RFC 9106's second
+recommended set (64 MiB, 3 passes, 4 lanes). Parameters are read from the
+stored string, so they can be raised later; a hash with weaker parameters
+than the current ones is replaced at the next successful login. At most 2
+hashes run at once per replica (128 MiB), and a login that cannot get a
+slot within 5 seconds is answered `503` instead of queueing without bound.
+
+**Password policy** (NIST SP 800-63B §3.1.1.2): 12 to 256 characters,
+valid UTF-8, no composition rules, not equal to the username, not in an
+embedded list of common passwords. No periodic expiry.
+
+**Credentials table.** Users are global to the installation
+([ADR-0004](0004-tenancy-model.md)), so are their password and sessions:
+`local_credentials` holds at most one hash per user. Users of identity
+providers authenticate there (EP-IAM-04/05/09) and have no row:
+BastionOS never stores their passwords.
+
+**Login.** `POST /api/v1/auth/login` with the username and the password.
+Every failure, whatever the cause (unknown user, wrong password, locked
+account, disabled user, user without a local password), returns the same
+`401 INVALID_CREDENTIALS` after the same amount of work: an unknown user
+is verified against a dummy hash. The cause goes to the log for the audit
+pipeline. The response lists the active organizations the user belongs
+to; each later request names the organization it acts in, and
+authorization (EP-AUTHZ) checks the membership.
+
+**Lockout.** After 10 consecutive failures an account is locked for 15
+minutes; a successful login resets the counter. A per-client-address
+limit (20 attempts a minute per replica) slows guessing across accounts.
+Amended 2026-11-20: only failed attempts count (an attempt is counted when
+it starts and given back when it succeeds), so the users of an office
+behind one address are not held back at 9 o'clock while guesses still
+are. A refund gives back only what its own window charged: the step
+that succeeded, and the earlier steps of its sign-in (a single sign-on's
+start and SAML response, a security key's challenge) as far as the
+window holds them as pending; a failure is never given back. The limit is set by `BASTION_LOGIN_ATTEMPTS_PER_MINUTE` (Helm
+`controlplane.session.loginAttemptsPerMinute`).
+The address is the connection's peer, or the right-most untrusted
+`X-Forwarded-For` hop when the peer is in `BASTION_TRUSTED_PROXIES`.
+Lockout can be used to deny service to a known username; the break-glass
+procedure ([§ below](#break-glass)) works around it.
+
+**Sessions.** A login creates a row in `sessions` and sets the cookie
+`__Host-bastionos_session` (HttpOnly, Secure, SameSite=Strict, Path=/,
+no Domain). The cookie value is 32 random bytes (base64url); the
+database stores only their SHA-256, so a database dump yields no usable
+session. Sessions end after 30 minutes without a request
+(`BASTION_SESSION_IDLE_TIMEOUT`) and 12 hours after login
+(`BASTION_SESSION_MAX_LIFETIME`), on logout, when the user is disabled
+(re-enabling does not revive them), and when the password changes. The idle
+deadline is extended at most once a minute (a quarter of the idle
+timeout when that is shorter), to bound writes. A login locks the user
+row while creating its session, so a concurrent disable either revokes
+the new session or makes the login fail.
+
+**CSRF.** Each session has a random CSRF token, returned by the login and
+by `GET /api/v1/auth/session`, and stored with the session (it is not a
+credential on its own). Requests authenticated by the cookie with a
+method other than GET, HEAD or OPTIONS must send it in `X-CSRF-Token`;
+otherwise `403 CSRF_FAILED`. This adds to SameSite=Strict, which older or
+misconfigured clients may not honour.
+
+**Break-glass.** `controlplane admin set-password --username <name>
+[--org <slug>] [--password-file <file>]` (the password is read from the
+file or standard input, never from the command line) runs with database
+access only, on the server: it creates the user if needed, makes it a
+member of the organization (default `system`), re-enables it, sets the
+password, unlocks the account and revokes its sessions.
+It is how the first administrator is created and how a locked-out
+installation is recovered. Strong MFA on this account comes with
+EP-IAM-03.
+
+## Alternatives considered
+
+- **bcrypt**: limited to 72 bytes of input and not memory-hard.
+- **scrypt**: acceptable, but Argon2id is the current recommendation of
+  RFC 9106 and OWASP.
+- **Signed stateless tokens (JWT) in the cookie**: cannot be revoked
+  before expiry without a server-side list, which is the session table
+  again.
+- **Sessions in Valkey**: faster, but Valkey is a cache
+  ([ADR-0009](0009-cache-valkey.md)) and losing it must not log everyone
+  out or, worse, lose revocations. PostgreSQL is already the source of
+  truth; caching can come later.
+- **Double-submit CSRF cookie**: needs a signing key to bind it to the
+  session; the session-bound token needs none.
+
+## Consequences
+
+- Positive: no password or usable token at rest; revocation is immediate;
+  no new infrastructure.
+- Negative: each authenticated request reads PostgreSQL; logins cost 64
+  MiB and about 100 ms of CPU, which is the point but bounds throughput;
+  the address limit is per replica until it moves to Valkey.
+- Follow-up: TOTP MFA (EP-IAM-03), API tokens for automation (EP-IAM-07),
+  audit events for logins once the audit pipeline exists, admin RBAC
+  (EP-AUTHZ-01) before the identity endpoints are opened.

@@ -1,0 +1,9 @@
+# Go server generation for the control plane (scripts/generate-api.sh).
+package: apigen
+generate:
+  std-http-server: true
+  strict-server: true
+  models: true
+  embedded-spec: true
+# Relative to services/controlplane (the script runs there).
+output: internal/api/apigen/apigen.gen.go

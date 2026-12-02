@@ -1,0 +1,14 @@
+# Accepted findings in third-party images (postgres, valkey, nats, openbao,
+# seaweedfs). CI fails on any fixable CRITICAL vulnerability in these images
+# unless it is listed here. Each entry needs a reason and an expiry date
+# (at most 90 days); an expired entry fails CI again, forcing a new review.
+# Never add BastionOS images or Go modules here: fix them instead.
+vulnerabilities:
+  - id: CVE-2025-68121
+    paths: ["usr/local/bin/gosu"]
+    statement: >-
+      Go standard library flaw compiled into gosu in the official postgres
+      image, the latest upstream build. gosu only drops privileges in the
+      entrypoint and does no network or TLS work. Remove once upstream
+      rebuilds gosu.
+    expired_at: 2027-02-15

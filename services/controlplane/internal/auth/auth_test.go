@@ -1,0 +1,629 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2026 Lefeuvre IT Systems
+
+package auth
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/su2626/bastionos/services/controlplane/internal/audit"
+	"github.com/su2626/bastionos/services/controlplane/internal/iam"
+	"github.com/su2626/bastionos/services/controlplane/internal/store"
+	"github.com/su2626/bastionos/services/controlplane/internal/store/storetest"
+)
+
+var production = current
+
+func TestMain(m *testing.M) {
+	// Cheap parameters keep the suite fast; TestProductionParameters pins
+	// the real ones.
+	current = params{memory: 8 * 1024, time: 1, threads: 1}
+	os.Exit(m.Run())
+}
+
+func TestProductionParameters(t *testing.T) {
+	if production != (params{memory: 64 * 1024, time: 3, threads: 4}) {
+		t.Fatalf("Argon2id parameters changed: %+v (update ADR-0019)", production)
+	}
+}
+
+func TestHashAndVerify(t *testing.T) {
+	h := newHasher(1, time.Second)
+	ctx := t.Context()
+	enc, err := h.hash(ctx, "correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(enc, "$argon2id$v=19$m=8192,t=1,p=1$") {
+		t.Fatalf("encoding %q", enc)
+	}
+	if again, _ := h.hash(ctx, "correct horse battery"); again == enc {
+		t.Error("salt not random")
+	}
+	if ok, rehash, err := h.verify(ctx, enc, "correct horse battery"); !ok || rehash || err != nil {
+		t.Errorf("verify: %v %v %v", ok, rehash, err)
+	}
+	if ok, _, _ := h.verify(ctx, enc, "correct horse batterY"); ok {
+		t.Error("wrong password accepted")
+	}
+	// A hash with weaker parameters verifies and asks for an upgrade.
+	weak := enc
+	saved := current
+	current = params{memory: 8 * 1024, time: 2, threads: 1}
+	if ok, rehash, _ := h.verify(ctx, weak, "correct horse battery"); !ok || !rehash {
+		t.Errorf("weaker hash: ok=%v rehash=%v", ok, rehash)
+	}
+	current = saved
+	for _, bad := range []string{
+		"", "$argon2i$v=19$m=8192,t=1,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA",
+		"$argon2id$v=16$m=8192,t=1,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA",
+		"$argon2id$v=19$m=99999999,t=1,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA",
+		"$argon2id$v=19$m=8192,t=1000,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA",
+		"$argon2id$v=19$m=8192,t=1,p=1,x=2$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA",
+		"$argon2id$v=19$m=8192,t=1,p=1$!!$aGFzaGhhc2hoYXNoaGFzaA",
+	} {
+		if _, _, _, err := decodePHC(bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+		if ok, _, err := h.verify(ctx, bad, "x"); ok || err != nil {
+			t.Errorf("verify(%q) = %v %v", bad, ok, err)
+		}
+	}
+}
+
+func TestHasherBusy(t *testing.T) {
+	h := newHasher(1, 20*time.Millisecond)
+	release, err := h.acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if _, err := h.hash(t.Context(), "whatever password"); !errors.Is(err, ErrBusy) {
+		t.Errorf("got %v, want ErrBusy", err)
+	}
+}
+
+func TestPolicy(t *testing.T) {
+	cases := map[string]error{
+		"short":                  ErrPasswordTooShort,
+		strings.Repeat("a", 257): ErrPasswordTooLong,
+		"bad\x00password-long":   ErrPasswordEncoding,
+		"bad\xffpassword-long":   ErrPasswordEncoding,
+		"Alice.Admin@corp":       ErrPasswordUsername,
+		"Password1234":           ErrPasswordCommon,
+		"correct horse battery":  nil,
+		"éléphant rose 🐘":        nil,
+		strings.Repeat("é", 12):  nil, // characters, not bytes
+	}
+	for pw, want := range cases {
+		if got := CheckPolicy("alice.admin@corp", pw); !errors.Is(got, want) {
+			t.Errorf("CheckPolicy(%q) = %v, want %v", pw, got, want)
+		}
+	}
+}
+
+func TestLimiter(t *testing.T) {
+	l := newLimiter(2, time.Minute)
+	t0 := time.Unix(0, 0)
+	allow := func(key string, now time.Time) bool { _, ok := l.allow(key, now); return ok }
+	for i, want := range []bool{true, true, false} {
+		if got := allow("a", t0); got != want {
+			t.Errorf("attempt %d: allowed=%v", i+1, got)
+		}
+	}
+	if !allow("b", t0) {
+		t.Error("other address limited")
+	}
+	if !allow("a", t0.Add(time.Minute)) {
+		t.Error("new window still limited")
+	}
+
+	// An attempt given back (it succeeded) does not count.
+	l = newLimiter(2, time.Minute)
+	for range 10 {
+		c, ok := l.allow("office", t0)
+		if !ok {
+			t.Fatal("successful attempts limited")
+		}
+		l.refund("office", c, 5, t0) // no pending step: only itself
+	}
+	for i, want := range []bool{true, true, false} {
+		if got := allow("office", t0); got != want {
+			t.Errorf("failed attempt %d: allowed=%v", i+1, got)
+		}
+	}
+
+	// A refund falling in a later window erases nothing recorded there.
+	l = newLimiter(2, time.Minute)
+	c, _ := l.allow("late", t0)
+	t1 := t0.Add(time.Minute)
+	allow("late", t1) // a failure of the new window
+	l.refund("late", c, 1, t1)
+	allow("late", t1)
+	if allow("late", t1) {
+		t.Error("a refund from an earlier window erased a failure")
+	}
+
+	// A sign-in's earlier steps are given back with its end, only as far
+	// as they are pending in the current window.
+	l = newLimiter(3, time.Minute)
+	for range 10 {
+		s1, _ := l.allow("sso", t0) // start
+		l.pend("sso", s1, t0)
+		s2, _ := l.allow("sso", t0) // SAML assertion consumer
+		l.pend("sso", s2, t0)
+		end, ok := l.allow("sso", t0)
+		if !ok {
+			t.Fatal("successful single sign-ons limited")
+		}
+		l.refund("sso", end, 2, t0)
+	}
+	allow("sso", t0) // a failure
+	start, _ := l.allow("sso", t0)
+	l.pend("sso", start, t0)
+	end, _ := l.allow("sso", t0)
+	l.refund("sso", end, 5, t0) // asks too much: the failure stays
+	allow("sso", t0)
+	allow("sso", t0)
+	if allow("sso", t0) {
+		t.Error("a sign-in's end gave back a failure")
+	}
+
+	// The steps of a sign-in that began in an earlier window are gone with
+	// it: its end in the new window gives back only itself.
+	l = newLimiter(2, time.Minute)
+	s1, _ := l.allow("edge", t0)
+	l.pend("edge", s1, t0)
+	allow("edge", t1) // a failure of the new window
+	end, _ = l.allow("edge", t1)
+	l.refund("edge", end, 1, t1)
+	allow("edge", t1)
+	if allow("edge", t1) {
+		t.Error("a step of an earlier window erased a failure")
+	}
+}
+
+// Integration tests below need BASTION_TEST_DATABASE_URL (see storetest).
+
+type fixture struct {
+	svc   *Service
+	iam   *iam.Store
+	db    *store.DB
+	clock time.Time
+	alice iam.User
+}
+
+const alicePassword = "correct horse battery"
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	db := storetest.Migrated(t)
+	cfg := DefaultConfig()
+	cfg.AttemptsPerMinute = 1000
+	svc, err := New(t.Context(), db, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{svc: svc, iam: iam.New(db), db: db, clock: time.Date(2030, 1, 1, 8, 0, 0, 0, time.UTC)}
+	svc.now = func() time.Time { return f.clock }
+	f.alice, err = f.iam.CreateMember(t.Context(), store.SystemOrgID, iam.UserCreate{Username: "alice", DisplayName: "Alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SetPassword(t.Context(), f.alice, alicePassword); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+var client = Client{Address: "192.0.2.10", UserAgent: "test"}
+
+func (f *fixture) login(t *testing.T, user, pw string) (string, error) {
+	t.Helper()
+	cookie, p, err := f.svc.Login(t.Context(), user, pw, client)
+	if err == nil && (p.User.ID != f.alice.ID || p.Session.CSRFToken == "" || cookie == "") {
+		t.Fatalf("login returned %+v", p)
+	}
+	return cookie, err
+}
+
+func TestLoginAndSession(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	cookie, err := f.login(t, "ALICE", alicePassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := f.svc.Authenticate(ctx, cookie)
+	if err != nil || p.User.ID != f.alice.ID {
+		t.Fatalf("authenticate: %+v %v", p, err)
+	}
+	// The database never holds the token.
+	err = f.db.InSystem(ctx, func(tx pgx.Tx) error {
+		var n int
+		err := tx.QueryRow(ctx, "SELECT count(*) FROM sessions WHERE encode(token_hash, 'base64') LIKE '%' || $1 || '%'", cookie[:20]).Scan(&n)
+		if n != 0 {
+			t.Error("token stored in clear")
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"", "x", cookie + "A", strings.ToUpper(cookie), uuid.NewString()} {
+		if _, err := f.svc.Authenticate(ctx, bad); !errors.Is(err, ErrUnauthenticated) {
+			t.Errorf("Authenticate(%q) = %v", bad, err)
+		}
+	}
+	if err := f.svc.Logout(ctx, p.Session); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Authenticate(ctx, cookie); !errors.Is(err, ErrUnauthenticated) {
+		t.Errorf("after logout: %v", err)
+	}
+}
+
+func TestLoginFailuresLookAlike(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	if _, err := f.iam.CreateUser(ctx, iam.UserCreate{Username: "bob", DisplayName: "Bob"}); err != nil { // no password
+		t.Fatal(err)
+	}
+	carol, err := f.iam.CreateUser(ctx, iam.UserCreate{Username: "carol", DisplayName: "Carol"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.SetPassword(ctx, carol, alicePassword); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.iam.SetUserStatus(ctx, carol.ID, iam.StatusDisabled); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ user, pw string }{
+		{"alice", "wrong password!!"}, {"nobody", alicePassword}, {"bob", alicePassword},
+		{"carol", alicePassword}, {"not a username", alicePassword},
+	} {
+		if _, err := f.login(t, c.user, c.pw); !errors.Is(err, ErrInvalidCredentials) {
+			t.Errorf("%s: %v", c.user, err)
+		}
+	}
+}
+
+func TestLockout(t *testing.T) {
+	f := newFixture(t)
+	for i := range f.svc.cfg.LockoutThreshold {
+		if _, err := f.login(t, "alice", "wrong password!!"); !errors.Is(err, ErrInvalidCredentials) {
+			t.Fatalf("attempt %d: %v", i, err)
+		}
+	}
+	if _, err := f.login(t, "alice", alicePassword); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("locked account accepted the right password: %v", err)
+	}
+	f.clock = f.clock.Add(f.svc.cfg.LockoutDuration)
+	if _, err := f.login(t, "alice", alicePassword); err != nil {
+		t.Fatalf("after lockout: %v", err)
+	}
+	// Success resets the counter.
+	for range f.svc.cfg.LockoutThreshold - 1 {
+		_, _ = f.login(t, "alice", "wrong password!!")
+	}
+	if _, err := f.login(t, "alice", alicePassword); err != nil {
+		t.Fatalf("counter not reset: %v", err)
+	}
+	// An administrator's password reset unlocks immediately.
+	for range f.svc.cfg.LockoutThreshold {
+		_, _ = f.login(t, "alice", "wrong password!!")
+	}
+	if err := f.svc.SetPassword(t.Context(), f.alice, "another long password"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.login(t, "alice", "another long password"); err != nil {
+		t.Fatalf("after reset: %v", err)
+	}
+}
+
+func TestRateLimit(t *testing.T) {
+	f := newFixture(t)
+	f.svc.limiter = newLimiter(2, time.Minute)
+	// Users behind one address who sign in are not held back.
+	for i := range 5 {
+		if _, err := f.login(t, "alice", alicePassword); err != nil {
+			t.Fatalf("sign-in %d: %v", i+1, err)
+		}
+	}
+	// Failures are.
+	_, _ = f.login(t, "alice", "wrong password")
+	_, _ = f.login(t, "alice", "wrong password")
+	if _, err := f.login(t, "alice", alicePassword); !errors.Is(err, ErrRateLimited) {
+		t.Errorf("after two failures: %v", err)
+	}
+}
+
+func TestSessionLifetime(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	cookie, err := f.login(t, "alice", alicePassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Activity extends the idle deadline, up to the absolute lifetime.
+	step := f.svc.cfg.IdleTimeout - time.Minute
+	for elapsed := step; elapsed < f.svc.cfg.MaxLifetime-step; elapsed += step {
+		f.clock = f.clock.Add(step)
+		if _, err := f.svc.Authenticate(ctx, cookie); err != nil {
+			t.Fatalf("active session expired after %v: %v", elapsed, err)
+		}
+	}
+	f.clock = f.clock.Add(2 * step)
+	if _, err := f.svc.Authenticate(ctx, cookie); !errors.Is(err, ErrUnauthenticated) {
+		t.Errorf("session outlived its maximum lifetime: %v", err)
+	}
+	// Idle expiry.
+	cookie, err = f.login(t, "alice", alicePassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.clock = f.clock.Add(f.svc.cfg.IdleTimeout)
+	if _, err := f.svc.Authenticate(ctx, cookie); !errors.Is(err, ErrUnauthenticated) {
+		t.Errorf("idle session still valid: %v", err)
+	}
+}
+
+func TestMinimumIdleTimeout(t *testing.T) {
+	f := newFixture(t)
+	f.svc.cfg.IdleTimeout = time.Minute
+	cookie, err := f.login(t, "alice", alicePassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A request every 30 seconds keeps a 1-minute session alive.
+	for i := range 10 {
+		f.clock = f.clock.Add(30 * time.Second)
+		if _, err := f.svc.Authenticate(t.Context(), cookie); err != nil {
+			t.Fatalf("active session expired after request %d: %v", i, err)
+		}
+	}
+	f.clock = f.clock.Add(time.Minute)
+	if _, err := f.svc.Authenticate(t.Context(), cookie); !errors.Is(err, ErrUnauthenticated) {
+		t.Errorf("idle session still valid: %v", err)
+	}
+}
+
+// TestLoginRacingDisable covers a user disabled between the password check
+// and the session insert: no session may be created, since re-enabling the
+// user would otherwise revive it.
+func TestLoginRacingDisable(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	_, cred, err := f.svc.lookup(ctx, "alice")
+	if err != nil || cred == nil {
+		t.Fatal(cred, err)
+	}
+	if _, err := f.iam.SetUserStatus(ctx, f.alice.ID, iam.StatusDisabled); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.svc.openSession(ctx, f.alice, cred.changedAt, "", client, false, "local", nil, nil, ""); !errors.Is(err, errUserDisabled) {
+		t.Fatalf("session opened for a disabled user: %v", err)
+	}
+	if _, err := f.iam.SetUserStatus(ctx, f.alice.ID, iam.StatusActive); err != nil {
+		t.Fatal(err)
+	}
+	err = f.db.InSystem(ctx, func(tx pgx.Tx) error {
+		var n int
+		if err := tx.QueryRow(ctx, "SELECT count(*) FROM sessions WHERE user_id = $1", f.alice.ID).Scan(&n); err != nil {
+			return err
+		}
+		if n != 0 {
+			t.Errorf("%d sessions exist", n)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRevocation(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	open := func() string {
+		c, err := f.login(t, "alice", alicePassword)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	// Password change revokes every session.
+	c1, c2 := open(), open()
+	if err := f.svc.SetPassword(ctx, f.alice, alicePassword); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []string{c1, c2} {
+		if _, err := f.svc.Authenticate(ctx, c); !errors.Is(err, ErrUnauthenticated) {
+			t.Errorf("session survived password change: %v", err)
+		}
+	}
+	// Disabling revokes; re-enabling does not revive.
+	c3 := open()
+	if _, err := f.iam.SetUserStatus(ctx, f.alice.ID, iam.StatusDisabled); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.iam.SetUserStatus(ctx, f.alice.ID, iam.StatusActive); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Authenticate(ctx, c3); !errors.Is(err, ErrUnauthenticated) {
+		t.Errorf("session revived by re-enabling: %v", err)
+	}
+}
+
+func TestRehashOnLogin(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	saved := current
+	t.Cleanup(func() { current = saved })
+	current = params{memory: 8 * 1024, time: 2, threads: 1}
+	if _, err := f.login(t, "alice", alicePassword); err != nil {
+		t.Fatal(err)
+	}
+	var stored string
+	err := f.db.InSystem(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, "SELECT password_hash FROM local_credentials WHERE user_id = $1", f.alice.ID).Scan(&stored)
+	})
+	if err != nil || !strings.Contains(stored, "t=2") {
+		t.Errorf("hash not upgraded: %q %v", stored, err)
+	}
+	if _, err := f.login(t, "alice", alicePassword); err != nil {
+		t.Errorf("login after upgrade: %v", err)
+	}
+}
+
+func TestSetPasswordPolicy(t *testing.T) {
+	f := newFixture(t)
+	if err := f.svc.SetPassword(context.Background(), f.alice, "short"); !errors.Is(err, ErrPasswordTooShort) {
+		t.Errorf("got %v", err)
+	}
+}
+
+type testRefusal struct{ reason string }
+
+func (r testRefusal) Error() string         { return "refused: " + r.reason }
+func (r testRefusal) RefusalReason() string { return r.reason }
+
+// A user a directory owns proves their password to it, never to a local
+// hash; the others keep their local password.
+func TestLoginThroughDirectory(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	bob, err := f.iam.CreateMember(ctx, store.SystemOrgID, iam.UserCreate{Username: "bob", DisplayName: "Bob"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asked []string
+	f.svc.External = func(_ context.Context, user uuid.UUID, password string) (bool, error) {
+		if user != f.alice.ID {
+			return false, nil
+		}
+		asked = append(asked, password)
+		if password == "directory password" {
+			return true, nil
+		}
+		return true, testRefusal{"wrong_password"}
+	}
+	// alice still has a local password: it no longer opens anything.
+	if _, err := f.login(t, "alice", alicePassword); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("local password of a directory user: %v", err)
+	}
+	cookie, err := f.login(t, "alice", "directory password")
+	if err != nil || cookie == "" {
+		t.Fatalf("directory password: %v", err)
+	}
+	if len(asked) != 2 {
+		t.Errorf("the directory was asked %d times", len(asked))
+	}
+	// A refusal is audited with its reason and method, and counts nothing
+	// locally: the directory keeps its own lockout.
+	var reason, method string
+	var failed int
+	if err := f.db.InSystem(ctx, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `SELECT failed_attempts FROM local_credentials WHERE user_id = $1`, f.alice.ID).Scan(&failed); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.InOrg(ctx, store.SystemOrgID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT e->'data'->>'reason', e->'data'->>'method'
+			FROM (SELECT convert_from(envelope, 'UTF8')::jsonb AS e, seq FROM audit_events WHERE org_id = $1 AND schema = $2) x
+			ORDER BY seq DESC LIMIT 1`, store.SystemOrgID, audit.LoginFailed).Scan(&reason, &method)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if reason != "wrong_password" || method != "ldap" || failed != 0 {
+		t.Errorf("refusal audited as %q/%q, local failures %d", reason, method, failed)
+	}
+	// A user no directory owns is unchanged.
+	if err := f.svc.SetPassword(ctx, bob, "bob's long password"); err != nil {
+		t.Fatal(err)
+	}
+	if _, p, err := f.svc.Login(ctx, "bob", "bob's long password", client); err != nil || p.User.ID != bob.ID {
+		t.Errorf("local user: %v", err)
+	}
+	// The directory failing (not refusing) is the control plane's error.
+	f.svc.External = func(context.Context, uuid.UUID, string) (bool, error) { return true, errors.New("database down") }
+	if _, err := f.login(t, "alice", "directory password"); err == nil || errors.Is(err, ErrInvalidCredentials) {
+		t.Errorf("internal failure: %v", err)
+	}
+}
+
+// A directory user has no local credential, yet wrong second-factor codes
+// still lock them out: the lock is checked before the directory is asked.
+func TestDirectoryUserSecondFactorLockout(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	dan, err := f.iam.CreateMember(ctx, store.SystemOrgID, iam.UserCreate{Username: "dan", DisplayName: "Dan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	f.svc.External = func(_ context.Context, user uuid.UUID, _ string) (bool, error) {
+		if user != dan.ID {
+			return false, nil
+		}
+		asked++
+		return true, nil
+	}
+	_, p, err := f.svc.Login(ctx, "dan", "directory password", client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var locked bool
+	for i := range f.svc.cfg.LockoutThreshold {
+		if locked, err = f.svc.SecondFactorFailed(ctx, p, client); err != nil {
+			t.Fatal(err)
+		}
+		if locked != (i == f.svc.cfg.LockoutThreshold-1) {
+			t.Fatalf("code %d: locked %v", i, locked)
+		}
+	}
+	asked = 0
+	if _, _, err := f.svc.Login(ctx, "dan", "directory password", client); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("locked directory user: %v", err)
+	}
+	if asked != 0 {
+		t.Errorf("the directory was asked %d times during the lockout", asked)
+	}
+	f.clock = f.clock.Add(f.svc.cfg.LockoutDuration)
+	if _, _, err := f.svc.Login(ctx, "dan", "directory password", client); err != nil || asked != 1 {
+		t.Fatalf("after lockout: %v (asked %d)", err, asked)
+	}
+}
+
+// While RADIUS is the second factor, every password sign-in asks for a
+// code, with or without an authenticator app (ADR-0102).
+func TestRemoteFactorAsksForACode(t *testing.T) {
+	f := newFixture(t)
+	_, p, err := f.svc.Login(t.Context(), "alice", alicePassword, client)
+	if err != nil || p.MFA != MFAComplete {
+		t.Fatalf("without RADIUS: %q, %v", p.MFA, err)
+	}
+	on := true
+	f.svc.RemoteFactor = func(context.Context) (bool, error) { return on, nil }
+	if _, p, err = f.svc.Login(t.Context(), "alice", alicePassword, client); err != nil || p.MFA != MFAVerify {
+		t.Fatalf("with RADIUS: %q, %v", p.MFA, err)
+	}
+	on = false
+	if _, p, err = f.svc.Login(t.Context(), "alice", alicePassword, client); err != nil || p.MFA != MFAComplete {
+		t.Fatalf("RADIUS closed: %q, %v", p.MFA, err)
+	}
+}

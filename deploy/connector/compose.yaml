@@ -1,0 +1,60 @@
+# BastionOS site connector (ADR-0042): what a customer's site runs.
+#
+# Enterprise Basic (ADR-0111): the image is in the Enterprise archive of
+# the version, never pulled. Load it on this host first, from the files
+# the customer portal gives:
+#   docker load -i bastionos-enterprise-<version>.tar
+#
+# The connector dials out to the central BastionOS and keeps that link
+# open. The site opens no inbound port and needs no VPN. Through the link,
+# the central SSH gateway reaches only the destinations listed in
+# BASTION_CONNECTOR_ALLOW, and the connector carries encrypted SSH: it
+# holds no credential, no policy and no recording.
+#
+#   1. In the console: Site connectors, New connector. Copy the token into
+#      ./connector_token (it is shown once).
+#   2. Set BASTION_CONNECTOR_GATEWAY and BASTION_CONNECTOR_ALLOW below.
+#   3. docker compose up -d
+#   4. In the console: the connector shows as connected. Put a zone behind
+#      it (Zones), then the site's assets in that zone.
+#
+# Outbound: one TCP connection to BASTION_CONNECTOR_GATEWAY, TLS 1.3.
+# Keep the volume: it holds the connector's host key, which the central
+# BastionOS trusts on the first link and requires afterwards. After a
+# reinstall without it, an administrator clears the trusted key in the
+# console.
+
+services:
+  site-connector:
+    image: bastionos/site-connector-enterprise:${BASTION_VERSION:?set the BastionOS version}
+    pull_policy: never
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    environment:
+      # The central gateway's connector listener, by the name of its
+      # certificate.
+      BASTION_CONNECTOR_GATEWAY: ${BASTION_CONNECTOR_GATEWAY:?host:port of the central gateway}
+      # What the central BastionOS may reach here, and nothing else:
+      # networks or addresses with a port or a range of ports.
+      BASTION_CONNECTOR_ALLOW: ${BASTION_CONNECTOR_ALLOW:?for example 10.20.0.0/16:22}
+      BASTION_CONNECTOR_TOKEN_FILE: /run/secrets/connector_token
+      # One link per replica of the central gateway is a good number.
+      BASTION_CONNECTOR_LINKS: ${BASTION_CONNECTOR_LINKS:-2}
+      # Health only, never published: the connector listens to nobody.
+      BASTION_HTTP_ADDR: 127.0.0.1:8080
+      BASTION_METRICS_ADDR: ""
+      # A private certificate authority for the gateway's certificate:
+      # mount it and name it here.
+      # BASTION_CONNECTOR_CA_FILE: /run/secrets/gateway_ca
+    secrets: [connector_token]
+    volumes:
+      - connector-state:/var/lib/bastionos
+
+secrets:
+  connector_token:
+    file: ./connector_token
+
+volumes:
+  connector-state:

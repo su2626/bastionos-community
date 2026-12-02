@@ -1,0 +1,23 @@
+# False positives of gitleaks, one fingerprint per line (commit:path:rule:line).
+# apigen.gen.go embeds the OpenAPI document as gzip+base64; a chunk happened
+# to contain the letters KEY next to high-entropy text. The source document
+# (api/openapi/bastionos.v1.yaml) is scanned as usual.
+# A test fixture password (service/templates_test.go), replaced since by a
+# phrase the rule does not match; the earlier commit stays in branch history.
+7a3197265fad4a4a66198c04f2e92686d6a04e65:services/controlplane/internal/service/templates_test.go:generic-api-key:45
+bbb6f2364a187b5c89530ce798450c3ec698edbb:services/controlplane/internal/service/templates_test.go:generic-api-key:45
+ad0c9fec842ab0ca4afda7d07c05be8985e1fbe8:services/controlplane/internal/service/templates_test.go:generic-api-key:45
+474ed12a7172b27f1a493e041e76ebb34b635928:scripts/relay-local.sh:generic-api-key:33
+32519a8772ac6fe3c407ccdaf41550fb198de6e0:scripts/ha-kind.sh:generic-api-key:241
+897703e401268ae6ee1f59a7db71f6746eab5535:scripts/ha-kind.sh:generic-api-key:241
+0bce6eeef8448ae852bbc1b0f2522800f5e2a7c8:docs/STATUS.md:generic-api-key:60
+# A fake AWS secret in a console test (web/src/pages/Discovery.test.tsx,
+# cloud discovery sources), replaced since by a low-entropy placeholder.
+f9f4c1df5ddb886ae2217c65c13163528b55b9f0:web/src/pages/Discovery.test.tsx:generic-api-key:136
+# The sample WebSocket key of RFC 6455 in a gateway test
+# (services/db-gateway/internal/kube/stream_test.go), replaced since by a
+# low-entropy placeholder.
+d5c68e2be3291d270a6cb30046c2024101b0ee7a:services/db-gateway/internal/kube/stream_test.go:generic-api-key:213
+# The doc comment of o5logon's speedyKey (a constant's name next to
+# "key:"), reworded in the next commit of the same branch.
+8925a12ee6bc7a9679be05d0c8bdbb815bda8bfb:libs/go/platform/o5logon/o5logon.go:generic-api-key:44

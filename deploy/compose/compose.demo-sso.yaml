@@ -1,0 +1,50 @@
+# BastionOS - demonstration identity provider (ADR-0031).
+#
+# Adds `demo-sso`, a Dex OpenID Connect provider in front of the
+# demonstration directory (compose.demo-ldap.yaml, which must be used too),
+# to try single sign-on without a real provider. Development only: never
+# deploy it.
+#
+# The browser and the control plane must both reach the provider at its
+# issuer, http://dex.localhost:<port>/dex: browsers resolve *.localhost to
+# the loopback address, where the port is published, and the Compose
+# network resolves the same name to the container. http:// issuers beyond
+# loopback are refused unless BASTION_SSO_ALLOW_HTTP_ISSUERS is set, which
+# this file does for the demonstration only.
+#
+# scripts/demo-sso.sh writes Dex's configuration (with the client secret
+# and the directory's bind password) in deploy/compose/.secrets/demo-sso/
+# (git-ignored), starts it, restarts the control plane with the settings
+# below, and prints the values to enter in the console.
+
+services:
+  demo-sso:
+    image: dexidp/dex:v2.46.1@sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab
+    command: ["dex", "serve", "/etc/dex/demo/config.yaml"]
+    read_only: true
+    # Dex writes its configuration, with variables expanded, to /tmp.
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./.secrets/demo-sso:/etc/dex/demo:ro
+      - ./.secrets/demo-ldap/certs/ca.crt:/etc/dex/ldap-ca.crt:ro
+    networks:
+      default:
+        aliases: [dex.localhost]
+    ports:
+      - "127.0.0.1:${BASTION_DEMO_SSO_PORT:-15556}:${BASTION_DEMO_SSO_PORT:-15556}"
+    depends_on:
+      demo-ldap:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:${BASTION_DEMO_SSO_PORT:-15556}/dex/.well-known/openid-configuration"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+      start_period: 5s
+
+  controlplane:
+    environment:
+      BASTION_PUBLIC_URL: ${BASTION_PUBLIC_URL:-http://127.0.0.1:${BASTION_WEB_PORT:-8081}}
+      BASTION_SSO_ALLOW_HTTP_ISSUERS: "true"

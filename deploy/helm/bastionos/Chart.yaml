@@ -1,0 +1,11 @@
+apiVersion: v2
+name: bastionos
+description: BastionOS Privileged Access Management - control plane, protocol gateways and web UI.
+type: application
+version: 1.5.1
+appVersion: "1.5.1"
+home: https://bastion-os.com
+kubeVersion: ">=1.28.0-0"
+keywords: [pam, bastion, ssh, privileged-access]
+annotations:
+  bastion-os.com/status: "stable"

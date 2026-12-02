@@ -1,0 +1,71 @@
+# HTTPS front of the console (ADR-0096): Traefik terminates TLS for the
+# console's public name and forwards to the web container. Added by
+# `bastionos install` unless an existing reverse proxy carries the
+# certificate. See deploy/compose/tls/start.sh for the modes.
+#
+#   BASTION_TLS_MODE (letsencrypt, letsencrypt-dns, files, selfsigned)
+#   BASTION_TLS_HOST             the console's public name
+#   BASTION_HTTPS_PORT (443)     BASTION_HTTP_PORT (80, redirect and HTTP-01)
+#   BASTION_TLS_BIND_ADDR (0.0.0.0)
+#   BASTION_TLS_ACME_EMAIL       Let's Encrypt account (expiry notices)
+#   BASTION_TLS_DNS_PROVIDER     lego provider code, credentials in .secrets/tls/dns.env
+#   BASTION_TLS_ACME_CA_SERVER   another ACME directory (empty: Let's Encrypt)
+#   BASTION_TLS_USER (0:0)       uid:gid Traefik runs as: the owner of .secrets
+#
+# Traefik has no capability: it reads the certificate and writes acme.json
+# as the owner of the files (root when installed with sudo, the installing
+# user otherwise; root inside the user namespace with rootless Docker), so
+# the key stays 600 in .secrets/tls (700).
+#
+# The certificate files (modes files and selfsigned) are
+# .secrets/tls/console.crt (chain, leaf first) and console.key. Let's
+# Encrypt certificates are kept and renewed in .secrets/tls-acme/acme.json
+# (in the backup with the other secrets).
+services:
+  tls:
+    image: traefik:v3.7.18@sha256:9c437ac4f09ce6f4980a8544902d3475fdf70a1a7c578729581d2535dfa7d635
+    entrypoint: ["/bin/sh", "/etc/bastionos-tls/start.sh"]
+    user: ${BASTION_TLS_USER:-0:0}
+    command: []
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    environment:
+      BASTION_TLS_MODE: ${BASTION_TLS_MODE:-selfsigned}
+      BASTION_TLS_HOST: ${BASTION_TLS_HOST:-localhost}
+      BASTION_HTTPS_PORT: ${BASTION_HTTPS_PORT:-443}
+      BASTION_TLS_ACME_EMAIL: ${BASTION_TLS_ACME_EMAIL:-}
+      BASTION_TLS_DNS_PROVIDER: ${BASTION_TLS_DNS_PROVIDER:-}
+      BASTION_TLS_ACME_CA_SERVER: ${BASTION_TLS_ACME_CA_SERVER:-}
+    # The DNS provider's credentials (mode letsencrypt-dns), mode 600.
+    env_file:
+      - path: ./.secrets/tls/dns.env
+        required: false
+    volumes:
+      - {type: bind, source: ./tls, target: /etc/bastionos-tls, read_only: true}
+      - {type: bind, source: ./.secrets/tls, target: /certs, read_only: true, bind: {create_host_path: true}}
+      - {type: bind, source: ./.secrets/tls-acme, target: /data, bind: {create_host_path: true}}
+    tmpfs:
+      - /tmp
+    ports:
+      - "${BASTION_TLS_BIND_ADDR:-0.0.0.0}:${BASTION_HTTPS_PORT:-443}:8443"
+      - "${BASTION_TLS_BIND_ADDR:-0.0.0.0}:${BASTION_HTTP_PORT:-80}:8000"
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping", "--entryPoints.ping.address=:8082", "--ping.entryPoint=ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    depends_on:
+      web: {condition: service_started}
+
+  # The client address of sign-in limits, source rules and audit comes from
+  # X-Forwarded-For through the front and the console's nginx. Traefik
+  # never takes that header from a client (it writes its own), and the API
+  # and console ports listen on 127.0.0.1 only, so the private ranges of
+  # the Compose network can be trusted to set it.
+  controlplane:
+    environment:
+      BASTION_TRUSTED_PROXIES: ${BASTION_TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+

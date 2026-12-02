@@ -1,0 +1,604 @@
+# BastionOS - Docker Compose for local development and single-node evaluation.
+#
+# NOT a production topology: OpenBao is unsealed automatically with a key
+# kept on this machine, PostgreSQL/NATS/Valkey/SeaweedFS are single
+# instances. Everything is kept in volumes: the stack survives a restart of
+# the machine (ADR-0051).
+# See docs/deployment/DEPLOYMENT-AND-HA.md.
+#
+# Usage (from the repository root):
+#   ./scripts/dev-secrets.sh            # generates local random secrets (git-ignored)
+#   docker compose -f deploy/compose/compose.yaml up -d --build --wait
+#
+# To use an OpenBao you already operate instead of the bundled dev one, add
+# the override file (see compose.external-openbao.yaml and ADR-0018):
+#   docker compose -f deploy/compose/compose.yaml \
+#     -f deploy/compose/compose.external-openbao.yaml up -d --build --wait
+#
+# Published ports are bound to 127.0.0.1 by default. Override them when a
+# port is already taken on the host (shell or a git-ignored .env file):
+#   BASTION_API_PORT (8080)   control-plane API
+#   BASTION_WEB_PORT (8081)   web UI
+#   BASTION_SSH_PORT (2222)   SSH gateway
+#   BASTION_RDP_PORT (3389)   SSH gateway, native RDP clients (ADR-0109)
+#   BASTION_PG_PORT (15432)   database gateway, PostgreSQL protocol
+#   BASTION_MYSQL_PORT (13306) database gateway, MySQL protocol
+#   BASTION_REDIS_PORT (16379) database gateway, Redis protocol
+#   BASTION_MONGODB_PORT (17017) database gateway, MongoDB protocol
+#   BASTION_SQLSERVER_PORT (11433) database gateway, SQL Server protocol
+#   BASTION_ORACLE_PORT (12484) database gateway, Oracle thin clients (TCPS)
+#   BASTION_KUBERNETES_PORT (16443) database gateway, Kubernetes API
+#   BASTION_BIND_ADDR (127.0.0.1) host address; 0.0.0.0 exposes the stack
+#     on the network, only on a trusted host.
+#   BASTION_WEB_BIND_ADDR, BASTION_API_BIND_ADDR (BASTION_BIND_ADDR) host
+#     address of the console and of the API alone (127.0.0.1 behind the
+#     HTTPS front of compose.tls.yaml, ADR-0096).
+# Example: BASTION_SSH_PORT=2223 docker compose -f deploy/compose/compose.yaml up -d
+
+name: bastionos
+
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+
+secrets:
+  postgres_password:
+    file: ./.secrets/postgres_password
+  valkey_password:
+    file: ./.secrets/valkey_password
+  openbao_dev_root_token:
+    file: ./.secrets/openbao_dev_root_token
+  # Unseals the bundled OpenBao at each start (test stack only, ADR-0051).
+  openbao_unseal_key:
+    file: ./.secrets/openbao_unseal_key
+  # Internal mTLS (development CA from scripts/dev-secrets.sh).
+  internal_ca:
+    file: ./.secrets/internal-tls/ca.pem
+  controlplane_tls_cert:
+    file: ./.secrets/internal-tls/controlplane.pem
+  controlplane_tls_key:
+    file: ./.secrets/internal-tls/controlplane.key
+  ssh_gateway_tls_cert:
+    file: ./.secrets/internal-tls/ssh-gateway.pem
+  ssh_gateway_tls_key:
+    file: ./.secrets/internal-tls/ssh-gateway.key
+  ssh_host_key:
+    file: ./.secrets/ssh_host_ed25519_key
+  db_gateway_tls_cert:
+    file: ./.secrets/internal-tls/db-gateway.pem
+  db_gateway_tls_key:
+    file: ./.secrets/internal-tls/db-gateway.key
+  # Certificate database and Kubernetes clients see on the database
+  # gateway (ADR-0032, ADR-0072).
+  db_listener_tls_cert:
+    file: ./.secrets/db-listener-tls/cert.pem
+  db_listener_tls_key:
+    file: ./.secrets/db-listener-tls/key.pem
+  # Object storage credentials (SeaweedFS), for session recordings.
+  s3_access_key:
+    file: ./.secrets/s3_access_key
+  s3_secret_key:
+    file: ./.secrets/s3_secret_key
+  # Encrypts the TOTP seeds of second factors (ADR-0022): 64 hexadecimal
+  # characters. Losing it means resetting every second factor
+  # (`controlplane admin reset-mfa`) and enrolling again.
+  mfa_seed_key:
+    file: ./.secrets/mfa_seed_key
+
+x-internal-tls-env: &internal-tls-env
+  BASTION_INTERNAL_TLS_CERT_FILE: /run/secrets/internal_tls_cert
+  BASTION_INTERNAL_TLS_KEY_FILE: /run/secrets/internal_tls_key
+  BASTION_INTERNAL_TLS_CA_FILE: /run/secrets/internal_ca
+
+x-openbao-env: &openbao-env
+  BASTION_OPENBAO_ADDR: http://openbao:8200
+  # Plain HTTP is accepted only for this bundled dev OpenBao.
+  BASTION_OPENBAO_ALLOW_HTTP: "true"
+  BASTION_OPENBAO_AUTH_METHOD: approle
+  BASTION_OPENBAO_APPROLE_ROLE_ID_FILE: /run/bastionos/openbao/role_id
+  BASTION_OPENBAO_APPROLE_SECRET_ID_FILE: /run/bastionos/openbao/secret_id
+
+# Session recordings (EP-SSH-04, ADR-0023): encrypted objects in the
+# SeaweedFS bucket. Plain HTTP is accepted only for this development store.
+x-s3-env: &s3-env
+  BASTION_S3_ENDPOINT: http://seaweedfs:8333
+  BASTION_S3_ALLOW_HTTP: "true"
+  BASTION_S3_BUCKET: bastionos-recordings
+  BASTION_S3_ACCESS_KEY_FILE: /run/secrets/s3_access_key
+  BASTION_S3_SECRET_KEY_FILE: /run/secrets/s3_secret_key
+
+volumes:
+  # role_id/secret_id per component, written by openbao-bootstrap; each
+  # service mounts only its own sub-directory.
+  openbao-identities:
+  # The bundled OpenBao's storage (ADR-0051).
+  openbao-data:
+  postgres-data:
+  nats-data:
+  seaweedfs-data:
+  ssh-gateway-recordings:
+  db-gateway-recordings:
+
+x-database-env: &database-env
+  # Dev only: plain TCP inside the Compose network. Production requires
+  # sslmode=verify-full (or verify-ca) and a dedicated runtime login role,
+  # see docs/features/DATABASE-SCHEMA.md.
+  BASTION_DATABASE_URL: postgres://bastionos@postgres:5432/bastionos?sslmode=disable
+  BASTION_DATABASE_ALLOW_PLAINTEXT: "true"
+  BASTION_DATABASE_PASSWORD_FILE: /run/secrets/postgres_password
+
+services:
+  # ---------------------------------------------------------------- BastionOS
+  # One-shot schema migration, run before the control plane starts.
+  migrate:
+    <<: *hardened
+    restart: "no"
+    image: ${BASTION_REGISTRY:-bastionos}/controlplane:${BASTION_VERSION:-dev}
+    command: ["migrate"]
+    environment:
+      <<: *database-env
+      BASTION_LOG_LEVEL: ${BASTION_LOG_LEVEL:-info}
+    secrets: [postgres_password]
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  controlplane:
+    <<: *hardened
+    image: ${BASTION_REGISTRY:-bastionos}/controlplane:${BASTION_VERSION:-dev}
+    build:
+      context: ../..
+      dockerfile: build/docker/go-service.Dockerfile
+      args:
+        SERVICE: controlplane
+        VERSION: ${BASTION_VERSION:-0.0.0-dev}
+        # devlicense: a development image that accepts the development
+        # license (ADR-0081). Never for an installation.
+        GO_TAGS: ${BASTION_GO_TAGS:-}
+    environment:
+      <<: [*database-env, *openbao-env, *internal-tls-env, *s3-env]
+      BASTION_LOG_LEVEL: ${BASTION_LOG_LEVEL:-info}
+      BASTION_DEPENDENCIES: valkey=valkey:6379,nats=nats:4222
+      # Where native SSH clients reach the gateway, shown in the console.
+      BASTION_SSH_PUBLIC_HOST: ${BASTION_SSH_PUBLIC_HOST:-}
+      BASTION_SSH_PUBLIC_PORT: ${BASTION_SSH_PORT:-2222}
+      # Where native RDP clients reach the gateway (ADR-0109), in the .rdp
+      # files of the console; the host is BASTION_SSH_PUBLIC_HOST's.
+      BASTION_RDP_PUBLIC_PORT: ${BASTION_RDP_PORT:-3389}
+      # Where users reach the console: the redirect URI of single sign-on
+      # (ADR-0031). Empty: single sign-on is off.
+      BASTION_PUBLIC_URL: ${BASTION_PUBLIC_URL:-}
+      BASTION_DB_PUBLIC_HOST: ${BASTION_DB_PUBLIC_HOST:-}
+      BASTION_DB_PUBLIC_PORT: ${BASTION_PG_PORT:-15432}
+      BASTION_DB_PUBLIC_MYSQL_PORT: ${BASTION_MYSQL_PORT:-13306}
+      BASTION_DB_PUBLIC_REDIS_PORT: ${BASTION_REDIS_PORT:-16379}
+      BASTION_DB_PUBLIC_MONGODB_PORT: ${BASTION_MONGODB_PORT:-17017}
+      BASTION_DB_PUBLIC_SQLSERVER_PORT: ${BASTION_SQLSERVER_PORT:-11433}
+      BASTION_DB_PUBLIC_ORACLE_PORT: ${BASTION_ORACLE_PORT:-12484}
+      BASTION_DB_PUBLIC_KUBERNETES_PORT: ${BASTION_KUBERNETES_PORT:-16443}
+      # The authority of the database gateway's certificate, given to
+      # kubectl in each kubeconfig (ADR-0072): here the self-signed
+      # development certificate itself.
+      BASTION_DB_PUBLIC_CA_FILE: /run/secrets/db_listener_tls_cert
+      BASTION_OPENBAO_AUTH_ROLE: bastionos-controlplane
+      # Development store only: the control plane creates the bucket.
+      BASTION_S3_CREATE_BUCKET: "true"
+      BASTION_MFA_SEED_KEY_FILE: /run/secrets/mfa_seed_key
+      # Every user must enrol a second factor (ADR-0089); false keeps the
+      # requirement to administrators.
+      BASTION_MFA_REQUIRE_USERS: ${BASTION_MFA_REQUIRE_USERS:-true}
+      # Administrators must sign in to the console with a security key
+      # (ADR-0062). Needs BASTION_PUBLIC_URL with a host name.
+      BASTION_MFA_REQUIRE_ADMIN_KEYS: ${BASTION_MFA_REQUIRE_ADMIN_KEYS:-false}
+      # An open connection no gateway reports for that long is ended as
+      # gateway_lost (ADR-0039); above the gateways' loss limit (15m).
+      BASTION_CONNECTION_LOST_AFTER: ${BASTION_CONNECTION_LOST_AFTER:-16m}
+      # A newer release, for the administrators (ADR-0107): twice a day the
+      # control plane reads BASTION_LATEST of the public installer
+      # (nothing about the installation in the request). false without
+      # Internet access: no outbound call at all. The air-gapped installer
+      # writes false.
+      BASTION_UPDATE_CHECK: ${BASTION_UPDATE_CHECK:-true}
+      BASTION_LATEST_URL: ${BASTION_LATEST_URL:-}
+    secrets:
+      - postgres_password
+      - mfa_seed_key
+      - s3_access_key
+      - s3_secret_key
+      - internal_ca
+      - {source: controlplane_tls_cert, target: internal_tls_cert}
+      - {source: controlplane_tls_key, target: internal_tls_key}
+      - db_listener_tls_cert
+    volumes:
+      - {type: volume, source: openbao-identities, target: /run/bastionos/openbao, read_only: true, volume: {subpath: controlplane}}
+    ports:
+      - "${BASTION_API_BIND_ADDR:-${BASTION_BIND_ADDR:-127.0.0.1}}:${BASTION_API_PORT:-8080}:8080"
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      openbao-bootstrap: {condition: service_completed_successfully}
+      valkey: {condition: service_healthy}
+      nats: {condition: service_healthy}
+      openbao: {condition: service_healthy}
+      seaweedfs: {condition: service_healthy}
+    stop_grace_period: 40s
+
+  # Audit retention (ADR-0063): purges the events older than
+  # BASTION_AUDIT_RETENTION (400 days by default) once a day, never an event
+  # an export destination has not received, never a chain that does not
+  # verify. BASTION_AUDIT_RETENTION=off keeps every event. It runs as the
+  # schema owner (the application role may not delete) with the control
+  # plane's OpenBao identity.
+  audit-retention:
+    <<: *hardened
+    restart: on-failure
+    image: ${BASTION_REGISTRY:-bastionos}/controlplane:${BASTION_VERSION:-dev}
+    command: ["audit", "purge", "--older-than", "${BASTION_AUDIT_RETENTION:-400d}", "--apply", "--repeat", "24h"]
+    environment:
+      <<: [*database-env, *openbao-env]
+      BASTION_LOG_LEVEL: ${BASTION_LOG_LEVEL:-info}
+      BASTION_OPENBAO_AUTH_ROLE: bastionos-controlplane
+    secrets: [postgres_password]
+    volumes:
+      - {type: volume, source: openbao-identities, target: /run/bastionos/openbao, read_only: true, volume: {subpath: controlplane}}
+    # The schedule serves no HTTP: healthy while it runs (each run is
+    # logged; a refused purge is an error in the logs, not a restart).
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/service", "version"]
+      interval: 30s
+      timeout: 4s
+      start_period: 5s
+      retries: 3
+    depends_on:
+      controlplane: {condition: service_healthy}
+    stop_grace_period: 10s
+
+  # Retention of session recordings (ADR-0082): off unless
+  # BASTION_RECORDING_RETENTION gives a duration such as 180d, since a purge
+  # deletes recordings for good.
+  recording-retention:
+    <<: *hardened
+    restart: on-failure
+    image: ${BASTION_REGISTRY:-bastionos}/controlplane:${BASTION_VERSION:-dev}
+    command: ["recordings", "purge", "--older-than", "${BASTION_RECORDING_RETENTION:-off}", "--apply", "--repeat", "24h"]
+    environment:
+      <<: [*database-env, *s3-env]
+      BASTION_LOG_LEVEL: ${BASTION_LOG_LEVEL:-info}
+    secrets: [postgres_password, s3_access_key, s3_secret_key]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/service", "version"]
+      interval: 30s
+      timeout: 4s
+      start_period: 5s
+      retries: 3
+    depends_on:
+      controlplane: {condition: service_healthy}
+    stop_grace_period: 10s
+
+  ssh-gateway:
+    <<: *hardened
+    image: ${BASTION_REGISTRY:-bastionos}/ssh-gateway:${BASTION_VERSION:-dev}
+    # The gateway serves once it holds its instance lease (ADR-0114). When
+    # an upgrade recreates the control plane with it, the previous gateway
+    # cannot give the lease back and the new one waits for it to expire
+    # (up to a minute): the start period keeps `up --wait` from calling it
+    # unhealthy meanwhile.
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/service", "healthcheck"]
+      interval: 10s
+      timeout: 4s
+      start_period: 90s
+      retries: 3
+    build:
+      context: ../..
+      dockerfile: build/docker/go-service.Dockerfile
+      args:
+        SERVICE: ssh-gateway
+        VERSION: ${BASTION_VERSION:-0.0.0-dev}
+    environment:
+      <<: [*openbao-env, *internal-tls-env, *s3-env]
+      BASTION_CONTROLPLANE_URL: http://controlplane:8080
+      BASTION_CONTROLPLANE_INTERNAL_URL: https://controlplane:8443
+      BASTION_DEPENDENCIES: nats=nats:4222
+      BASTION_OPENBAO_AUTH_ROLE: bastionos-ssh-gateway
+      BASTION_SSH_HOST_KEY_FILE: /run/secrets/ssh_host_key
+      # Every session is recorded: the gateway refuses to start without
+      # object storage.
+      BASTION_SESSION_RECORDING: required
+      # Open connections end after this long without an answer from the
+      # control plane ("0": never).
+      BASTION_SSH_CONTROLPLANE_LOSS_LIMIT: ${BASTION_SSH_CONTROLPLANE_LOSS_LIMIT:-15m}
+      BASTION_RECORDING_DIR: /var/lib/bastionos/recordings
+      # A stable name: a recording left by a stop is reported under it
+      # after the restart (ADR-0052).
+      BASTION_GATEWAY_INSTANCE: ssh-gateway
+      # Web terminals of the console (EP-SSH-02), reached through the web
+      # service's /terminal/ws only (not published).
+      BASTION_SSH_WEB_ADDR: ":8090"
+      # Remote desktops (ADR-0067): the guacd beside the gateway, on the
+      # loopback of the network the two share.
+      BASTION_SSH_GUACD_ADDR: 127.0.0.1:4822
+      # Native RDP clients (ADR-0109): mstsc, FreeRDP or Remmina, with a
+      # .rdp file from the console. Without BASTION_SSH_RDP_TLS_CERT_FILE
+      # and _KEY_FILE, a self-signed certificate derived from the host key.
+      BASTION_SSH_RDP_ADDR: ":3389"
+    secrets:
+      - internal_ca
+      - {source: ssh_gateway_tls_cert, target: internal_tls_cert}
+      - {source: ssh_gateway_tls_key, target: internal_tls_key}
+      - ssh_host_key
+      - s3_access_key
+      - s3_secret_key
+    volumes:
+      - {type: volume, source: openbao-identities, target: /run/bastionos/openbao, read_only: true, volume: {subpath: ssh-gateway}}
+      # Encrypted recordings while their sessions run, and those not
+      # uploaded or reported yet: kept over a restart of the gateway, which
+      # settles them when it starts (ADR-0052). One volume per gateway.
+      - {type: volume, source: ssh-gateway-recordings, target: /var/lib/bastionos/recordings}
+    # SSH listener (EP-SSH-01): ssh -p 2222 'user#account@asset'@host
+    # RDP listener (ADR-0109): mstsc with the console's .rdp file.
+    ports:
+      - "${BASTION_BIND_ADDR:-127.0.0.1}:${BASTION_SSH_PORT:-2222}:2222"
+      - "${BASTION_BIND_ADDR:-127.0.0.1}:${BASTION_RDP_PORT:-3389}:3389"
+    depends_on:
+      controlplane: {condition: service_healthy}
+    stop_grace_period: 40s
+
+  # RDP and VNC for the web desktops (ADR-0067): Apache Guacamole's guacd,
+  # in the SSH gateway's network namespace and listening on its loopback
+  # only. It reaches no target of its own: the gateway dials each desktop
+  # and hands guacd a one-shot forward on that loopback.
+  guacd:
+    <<: *hardened
+    image: guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f
+    network_mode: service:ssh-gateway
+    command: ["-b", "127.0.0.1", "-l", "4822"]
+    # FreeRDP keeps its settings, and its certificate store, under the home
+    # directory: without a writable one every RDP connection fails with
+    # "Security negotiation failed". The mode is explicit because Docker
+    # mounts a bare tmpfs 0755 and owned by root on some hosts (an
+    # unprivileged LXC container, for one), where guacd (uid 1000) cannot
+    # write to it.
+    tmpfs: ["/tmp:mode=1777", "/home/guacd:mode=1777"]
+    # The image checks every 5 minutes: too late for `up --wait`.
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "4822"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    # The two share one network namespace: recreating the gateway restarts
+    # guacd with it. A gateway that restarts by itself leaves guacd outside
+    # its new namespace and desktops refused until `docker compose up -d`.
+    depends_on:
+      ssh-gateway: {condition: service_started, restart: true}
+
+  db-gateway:
+    <<: *hardened
+    image: ${BASTION_REGISTRY:-bastionos}/db-gateway:${BASTION_VERSION:-dev}
+    # The gateway serves once it holds its instance lease (ADR-0114). When
+    # an upgrade recreates the control plane with it, the previous gateway
+    # cannot give the lease back and the new one waits for it to expire
+    # (up to a minute): the start period keeps `up --wait` from calling it
+    # unhealthy meanwhile.
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/service", "healthcheck"]
+      interval: 10s
+      timeout: 4s
+      start_period: 90s
+      retries: 3
+    build:
+      context: ../..
+      dockerfile: build/docker/go-service.Dockerfile
+      args:
+        SERVICE: db-gateway
+        VERSION: ${BASTION_VERSION:-0.0.0-dev}
+    environment:
+      <<: [*openbao-env, *internal-tls-env, *s3-env]
+      BASTION_CONTROLPLANE_URL: http://controlplane:8080
+      BASTION_CONTROLPLANE_INTERNAL_URL: https://controlplane:8443
+      BASTION_DEPENDENCIES: nats=nats:4222
+      BASTION_OPENBAO_AUTH_ROLE: bastionos-db-gateway
+      # The streams of kubectl exec and attach are recorded like SSH
+      # sessions (ADR-0084): the gateway refuses to start without object
+      # storage.
+      BASTION_SESSION_RECORDING: required
+      BASTION_RECORDING_DIR: /var/lib/bastionos/recordings
+      # PostgreSQL (ADR-0032), MySQL and MariaDB (ADR-0033), Redis and
+      # Valkey (ADR-0060), MongoDB (ADR-0064) clients (SQL Server and
+      # Oracle Database are the Enterprise build's, compose.enterprise.yaml):
+      # TLS only, a connection token from the console as the
+      # password; Kubernetes clients (ADR-0072): kubectl with a kubeconfig
+      # from the console, API servers always verified.
+      BASTION_DB_POSTGRES_ADDR: ":15432"
+      BASTION_DB_MYSQL_ADDR: ":13306"
+      BASTION_DB_REDIS_ADDR: ":16379"
+      BASTION_DB_MONGODB_ADDR: ":17017"
+      BASTION_DB_KUBERNETES_ADDR: ":16443"
+      # The SQL workbench of the console (ADR-0073), reached through the
+      # web service's /sql/ws only (not published).
+      BASTION_DB_WEB_ADDR: ":8091"
+      BASTION_DB_TLS_CERT_FILE: /run/secrets/db_listener_tls_cert
+      BASTION_DB_TLS_KEY_FILE: /run/secrets/db_listener_tls_key
+      # The link to database servers: prefer (TLS when offered, certificate
+      # not verified), require, or verify-full (with BASTION_DB_SERVER_CA_FILE
+      # mounted, or the system's roots). SQL Server's link is always TLS,
+      # verified in verify-full only.
+      BASTION_DB_SERVER_TLS: ${BASTION_DB_SERVER_TLS:-prefer}
+      # Redis servers speak TLS on their port or not at all: off (default),
+      # require, or verify-full.
+      BASTION_DB_REDIS_SERVER_TLS: ${BASTION_DB_REDIS_SERVER_TLS:-require}
+      # The parameter values of executions of prepared statements, in their
+      # records: truncated (256 bytes each, credentials as ***) or off.
+      BASTION_DB_RECORD_PARAMETERS: ${BASTION_DB_RECORD_PARAMETERS:-truncated}
+      BASTION_DB_EXPORT_MAX_MB: ${BASTION_DB_EXPORT_MAX_MB:-256}
+      # The same for MongoDB servers, whose SCRAM sign-in never sends the
+      # password: off (default), require, or verify-full.
+      BASTION_DB_MONGODB_SERVER_TLS: ${BASTION_DB_MONGODB_SERVER_TLS:-off}
+    secrets:
+      - internal_ca
+      - {source: db_gateway_tls_cert, target: internal_tls_cert}
+      - {source: db_gateway_tls_key, target: internal_tls_key}
+      - db_listener_tls_cert
+      - db_listener_tls_key
+      - s3_access_key
+      - s3_secret_key
+    volumes:
+      - {type: volume, source: openbao-identities, target: /run/bastionos/openbao, read_only: true, volume: {subpath: db-gateway}}
+      # Encrypted recordings of Kubernetes streams not settled yet, kept
+      # over a restart (ADR-0052).
+      - {type: volume, source: db-gateway-recordings, target: /var/lib/bastionos/recordings}
+    # 15432: PostgreSQL clients. 13306: MySQL and MariaDB clients. 16379:
+    # Redis and Valkey clients. 17017: MongoDB clients. 16443: Kubernetes
+    # clients.
+    ports:
+      - "${BASTION_BIND_ADDR:-127.0.0.1}:${BASTION_PG_PORT:-15432}:15432"
+      - "${BASTION_BIND_ADDR:-127.0.0.1}:${BASTION_MYSQL_PORT:-13306}:13306"
+      - "${BASTION_BIND_ADDR:-127.0.0.1}:${BASTION_REDIS_PORT:-16379}:16379"
+      - "${BASTION_BIND_ADDR:-127.0.0.1}:${BASTION_MONGODB_PORT:-17017}:17017"
+      - "${BASTION_BIND_ADDR:-127.0.0.1}:${BASTION_KUBERNETES_PORT:-16443}:16443"
+    depends_on:
+      controlplane: {condition: service_healthy}
+    stop_grace_period: 40s
+
+  web:
+    <<: *hardened
+    image: ${BASTION_REGISTRY:-bastionos}/web:${BASTION_VERSION:-dev}
+    build:
+      context: ../..
+      dockerfile: build/docker/web.Dockerfile
+    environment:
+      BASTION_CONTROLPLANE_URL: http://controlplane:8080
+      BASTION_SSH_GATEWAY_WEB_URL: http://ssh-gateway:8090
+    tmpfs:
+      - /tmp:uid=101,gid=101
+      - /etc/nginx/conf.d:uid=101,gid=101
+    ports:
+      - "${BASTION_WEB_BIND_ADDR:-${BASTION_BIND_ADDR:-127.0.0.1}}:${BASTION_WEB_PORT:-8081}:8080"
+    depends_on:
+      controlplane: {condition: service_healthy}
+      ssh-gateway: {condition: service_started}
+
+  # ------------------------------------------------------- Dependencies (dev)
+  postgres:
+    image: postgres:17-alpine@sha256:a77aa70e641402a21411b92b721c58d10f23b50ae5fdd2333efd22d166e1e5f7
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: bastionos
+      POSTGRES_DB: bastionos
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets: [postgres_password]
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "bastionos", "-d", "bastionos"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  valkey:
+    image: valkey/valkey:9.2-alpine@sha256:c8e2d17498838af5d91e12eb7c11220b3434a7b7131a333e3af52ad5e0b80882
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    secrets: [valkey_password]
+    # The password is read from a secret file so it never appears in the
+    # Compose file or in `docker inspect` output.
+    entrypoint: ["/bin/sh", "-c", "exec valkey-server --save '' --appendonly no --requirepass \"$$(cat /run/secrets/valkey_password)\""]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(cat /run/secrets/valkey_password)\" valkey-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  nats:
+    image: nats:2.15.3-alpine@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    command: ["--jetstream", "--store_dir=/data", "--http_port=8222"]
+    volumes:
+      - nats-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8222/healthz?js-enabled-only=true"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  openbao:
+    # TEST STACK ONLY, never in production (ADR-0051): persistent storage on
+    # the "openbao-data" volume, unsealed automatically at each start with
+    # the key in .secrets/openbao_unseal_key (see openbao/openbao.hcl).
+    # Secrets, AppRoles and Transit keys survive a restart of the machine.
+    # openbao-bootstrap initializes it once; the root token is the one in
+    # .secrets/openbao_dev_root_token, used only by openbao-bootstrap.
+    # BastionOS services authenticate with AppRole. To use an OpenBao you
+    # operate, see compose.external-openbao.yaml.
+    image: openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    secrets: [openbao_unseal_key]
+    command: ["server"]
+    environment:
+      BAO_ADDR: http://127.0.0.1:8200
+    volumes:
+      - ./openbao/openbao.hcl:/openbao/config/openbao.hcl:ro
+      - openbao-data:/openbao/file
+    healthcheck:
+      # Answering is enough here (bao status exits 1 only when it cannot
+      # reach the server): openbao-bootstrap initializes a new one.
+      test: ["CMD-SHELL", "bao status >/dev/null 2>&1; [ $$? -ne 1 ]"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  openbao-bootstrap:
+    # Test stack only: initialization (once), mounts, shipped policies and
+    # one AppRole per component. Runs at each `up`; idempotent.
+    image: openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9
+    # The image runs as "openbao" since 2.5; this one-shot job needs root
+    # (with only the three capabilities below) to hand each identity
+    # directory to the uid of the service that reads it.
+    user: "0:0"
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER, DAC_OVERRIDE]
+    restart: "no"
+    entrypoint: ["/bin/sh", "/bootstrap/bootstrap.sh"]
+    secrets: [openbao_dev_root_token]
+    volumes:
+      - ./openbao/bootstrap.sh:/bootstrap/bootstrap.sh:ro
+      - ../openbao/policies:/policies:ro
+      - openbao-identities:/identities
+    depends_on:
+      openbao: {condition: service_healthy}
+
+  seaweedfs:
+    # S3-compatible object storage for development (Apache-2.0), see ADR-0010.
+    image: chrislusf/seaweedfs:4.54@sha256:4b42c212543a0acd4c0e675215ecdcaf62a186ef98def76c7e12701871222d15
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    secrets: [s3_access_key, s3_secret_key]
+    # The S3 identity is built from the secret files at start, so the
+    # credentials appear neither in this file nor in `docker inspect`. The
+    # file left by a previous start is removed first: /tmp is sticky, and
+    # with fs.protected_regular set (Debian 13, many hardened hosts) root
+    # may not reopen a file there that seaweed owns, so a restart failed.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        umask 077 &&
+        rm -f /tmp/s3.json &&
+        printf '{"identities":[{"name":"bastionos","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Read","Write","List","Tagging","Admin"]}]}'
+        "$$(cat /run/secrets/s3_access_key)" "$$(cat /run/secrets/s3_secret_key)" > /tmp/s3.json &&
+        chown seaweed:seaweed /tmp/s3.json &&
+        exec /entrypoint.sh server -dir=/data -s3 -s3.port=8333 -s3.config=/tmp/s3.json -volume.max=8
+    volumes:
+      - seaweedfs-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9333/cluster/status"]
+      interval: 5s
+      timeout: 3s
+      retries: 30

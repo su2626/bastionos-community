@@ -1,0 +1,17 @@
+# BastionOS - the premium modules from their published images (private
+# packages of ghcr.io/su2626/bastionos-premium), with compose.premium.yaml
+# and compose.registry.yaml. No checkout of bastionos-premium is needed.
+
+services:
+  access-workflow:
+    build: !reset null
+  secrets-autopilot:
+    build: !reset null
+  infrastructure-discovery:
+    build: !reset null
+  compliance-center:
+    build: !reset null
+  operations-ha:
+    build: !reset null
+  security-intelligence:
+    build: !reset null

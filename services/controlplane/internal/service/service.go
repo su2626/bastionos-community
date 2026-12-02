@@ -1,0 +1,621 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2026 Lefeuvre IT Systems
+
+// Package service wires the control-plane HTTP routes and readiness checks.
+//
+// Scope: operational endpoints, a system health summary, the database
+// foundation (migrations, tenant isolation) and local authentication with
+// browser sessions (EP-IAM-02). Inventory, policies and protocol sessions
+// are not implemented yet (see docs/STATUS.md).
+package service
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/netip"
+	"os"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/su2626/bastionos/libs/go/license"
+	"github.com/su2626/bastionos/libs/go/platform/app"
+	"github.com/su2626/bastionos/libs/go/platform/lease"
+	"github.com/su2626/bastionos/libs/go/platform/mtls"
+	"github.com/su2626/bastionos/libs/go/platform/objectstore"
+	"github.com/su2626/bastionos/libs/go/platform/openbao"
+	"github.com/su2626/bastionos/libs/go/platform/version"
+	"github.com/su2626/bastionos/services/controlplane/internal/access"
+	"github.com/su2626/bastionos/services/controlplane/internal/api"
+	"github.com/su2626/bastionos/services/controlplane/internal/audit"
+	"github.com/su2626/bastionos/services/controlplane/internal/auth"
+	"github.com/su2626/bastionos/services/controlplane/internal/authz"
+	"github.com/su2626/bastionos/services/controlplane/internal/commandpolicy"
+	"github.com/su2626/bastionos/services/controlplane/internal/connect"
+	"github.com/su2626/bastionos/services/controlplane/internal/directory"
+	"github.com/su2626/bastionos/services/controlplane/internal/ext"
+	"github.com/su2626/bastionos/services/controlplane/internal/gatewayapi"
+	"github.com/su2626/bastionos/services/controlplane/internal/iam"
+	"github.com/su2626/bastionos/services/controlplane/internal/idempotency"
+	"github.com/su2626/bastionos/services/controlplane/internal/inventory"
+	"github.com/su2626/bastionos/services/controlplane/internal/leases"
+	"github.com/su2626/bastionos/services/controlplane/internal/licensing"
+	"github.com/su2626/bastionos/services/controlplane/internal/maskpolicy"
+	"github.com/su2626/bastionos/services/controlplane/internal/mfa"
+	"github.com/su2626/bastionos/services/controlplane/internal/moduleapi"
+	"github.com/su2626/bastionos/services/controlplane/internal/modules"
+	"github.com/su2626/bastionos/services/controlplane/internal/panicmode"
+	"github.com/su2626/bastionos/services/controlplane/internal/radius"
+	"github.com/su2626/bastionos/services/controlplane/internal/sso"
+	"github.com/su2626/bastionos/services/controlplane/internal/store"
+	"github.com/su2626/bastionos/services/controlplane/internal/updates"
+	"github.com/su2626/bastionos/services/controlplane/internal/vault"
+)
+
+// ensureRecordingKey creates the derived Transit key of recordings
+// (gateways cannot), retrying in the background until OpenBao answers. The
+// "recording-key" readiness check fails until then; it is a degraded check
+// (ADR-0048), so a control plane started during an OpenBao outage still
+// serves what does not need recordings. A key that exists but
+// is not derived is a configuration error that retrying cannot fix: it is
+// logged, and replays and recordings fail until an operator replaces it.
+func ensureRecordingKey(a *app.App, keys *vault.RecordingKeys) {
+	var ready atomic.Bool
+	a.Health.RegisterDegraded("recording-key", func(context.Context) error {
+		if !ready.Load() {
+			return errors.New("not created yet")
+		}
+		return nil
+	})
+	a.Go(func(ctx context.Context) {
+		for {
+			cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			err := keys.EnsureKey(cctx)
+			cancel()
+			if err == nil {
+				ready.Store(true)
+				return
+			}
+			if errors.Is(err, vault.ErrKeyNotDerived) {
+				a.Logger.Error("recordings disabled", "error", err.Error())
+				return
+			}
+			a.Logger.Warn("recording key not ready", "error", err.Error())
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Second):
+			}
+		}
+	})
+}
+
+// entitlements reads the license for the module API.
+type entitlements struct{ store *licensing.Store }
+
+func (e entitlements) Entitled(ctx context.Context, module string) (bool, error) {
+	st, err := e.store.State(ctx)
+	if err != nil {
+		return false, err
+	}
+	return st.Entitled(module), nil
+}
+
+// licenseSummary is what Operations & HA reads of the license (ADR-0080).
+func licenseSummary(l *licensing.Store) moduleapi.LicenseState {
+	return func(ctx context.Context) (moduleapi.LicenseSummary, error) {
+		st, err := l.State(ctx)
+		if err != nil {
+			return moduleapi.LicenseSummary{}, err
+		}
+		out := moduleapi.LicenseSummary{Status: st.Status, Edition: string(st.Edition), SeatsUsed: st.Seats.Used, SeatsTotal: st.Seats.Entitled, Limited: st.Limited}
+		if st.License != nil {
+			na, gu := st.License.NotAfter, st.License.GraceUntil
+			out.NotAfter, out.GraceUntil = &na, &gu
+		}
+		return out, nil
+	}
+}
+
+// purgeGrantsEvery purges ended module grants at start and then hourly.
+func purgeGrantsEvery(ctx context.Context, grants *access.Store, log *slog.Logger) {
+	t := time.NewTicker(time.Hour)
+	defer t.Stop()
+	for {
+		if n, err := grants.PurgeEndedGrants(ctx, time.Now().Add(-access.GrantPurgeAfter)); err != nil && ctx.Err() == nil {
+			log.WarnContext(ctx, "module grants not purged", "error", err.Error())
+		} else if n > 0 {
+			log.InfoContext(ctx, "ended module grants purged", "count", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// Name is the service name used in logs, metrics and /version.
+const Name = "controlplane"
+
+// Setup registers routes and readiness checks.
+//
+// Configuration:
+//   - BASTION_DEPENDENCIES: comma-separated name=host:port TCP reachability checks
+//     (e.g. postgres=postgres:5432,valkey=valkey:6379,nats=nats:4222).
+//   - BASTION_OPENBAO_*: bundled or customer-managed OpenBao (see package
+//     openbao, ADR-0007 and ADR-0018): sys/health readiness check, and with
+//     a machine identity, login + preflight at startup (refuses to start on
+//     missing capabilities) and token renewal.
+//   - BASTION_INTERNAL_TLS_*: internal mTLS (package mtls); when set, an
+//     internal listener on BASTION_INTERNAL_ADDR (default :8443) accepts only
+//     the SSH and database gateways (EP-PLAT-04) and the premium modules
+//     (ADR-0075). It serves the gateway API
+//     (package gatewayapi): user sign-in for SSH, connection decisions with
+//     wrapped credentials, connection history (EP-SSH-01).
+//   - BASTION_MODULE_URLS: premium modules, id=https://host:port, comma
+//     separated (ADR-0075), such as
+//     access-workflow=https://access-workflow:8443. Needs the internal mTLS
+//     certificates; each module is accepted only with its own identity.
+//   - BASTION_DATABASE_*: PostgreSQL (see package store); adds a "database"
+//     readiness check that also fails while migrations are pending, and
+//     enables login and sessions (package auth).
+//   - BASTION_SESSION_IDLE_TIMEOUT, BASTION_SESSION_MAX_LIFETIME: session
+//     lifetimes (default 30m and 12h).
+//   - BASTION_MFA_REQUIRE_ADMINS (default true): holders of an
+//     administrative role must enrol a TOTP (ADR-0022).
+//   - BASTION_MFA_REQUIRE_USERS (default true): every user must enrol one
+//     (ADR-0089), except after an identity provider that checks the
+//     second factor itself (MFA "provider").
+//   - BASTION_MFA_REQUIRE_ADMIN_KEYS (default false): they must also sign
+//     in to the console with a security key (ADR-0062); needs
+//     BASTION_PUBLIC_URL.
+//   - BASTION_MFA_SEAL (local or openbao, default local) and
+//     BASTION_MFA_SEED_KEY_FILE (64 hexadecimal characters): what encrypts
+//     TOTP seeds. With local, the key file is required while
+//     administrators must enrol; without it, nobody can enrol.
+//   - BASTION_AUDIT_CHECKPOINT_EVERY (default 1m, 10s to 1h): how often
+//     the head of each audit chain is signed with OpenBao's Transit key
+//     audit-checkpoints (ADR-0054); nothing is signed without OpenBao.
+//   - BASTION_S3_*: object storage of session recordings (package
+//     objectstore, ADR-0010, ADR-0023); with OpenBao, recordings can be
+//     replayed. An "s3" readiness check follows the bucket.
+//   - BASTION_TRUSTED_PROXIES: comma-separated CIDRs of reverse proxies
+//     allowed to set X-Forwarded-For (client address for rate limiting and
+//     logs). Empty: the connection's peer address is used.
+//   - BASTION_SSH_PUBLIC_HOST and BASTION_SSH_PUBLIC_PORT (default 22):
+//     where native SSH clients reach the SSH gateway, shown in the console's
+//     command; an empty host is the console's own host name.
+//   - BASTION_RDP_PUBLIC_PORT (default 3389): where native RDP clients
+//     reach the SSH gateway's RDP listener, on BASTION_SSH_PUBLIC_HOST, put
+//     in the .rdp files of the console (ADR-0109).
+//   - BASTION_DB_PUBLIC_HOST and BASTION_DB_PUBLIC_PORT (default 15432):
+//     where database clients reach the database gateway (ADR-0032), shown
+//     with connection tokens; an empty host is the console's own host name.
+//     BASTION_DB_PUBLIC_MYSQL_PORT (default 13306) is the port of MySQL and
+//     MariaDB clients (ADR-0033), BASTION_DB_PUBLIC_REDIS_PORT (default
+//     16379) the port of Redis and Valkey clients (ADR-0060),
+//     BASTION_DB_PUBLIC_MONGODB_PORT (default 17017) the port of MongoDB
+//     clients (ADR-0064), BASTION_DB_PUBLIC_SQLSERVER_PORT (default 11433)
+//     the port of SQL Server clients (ADR-0065),
+//     BASTION_DB_PUBLIC_KUBERNETES_PORT (default 16443) the port of kubectl
+//     (ADR-0072). BASTION_DB_PUBLIC_CA_FILE: the PEM certificates of the
+//     authority of the gateway's certificate, put in kubeconfigs; unset,
+//     kubectl trusts the system's roots.
+//   - BASTION_PUBLIC_URL: the address users reach the console at (https://,
+//     or http:// on a loopback address); single sign-on needs it for its
+//     redirect URI (ADR-0031). Empty: single sign-on is off.
+//   - BASTION_SSO_ALLOW_HTTP_ISSUERS (default false): accept http://
+//     identity providers beyond loopback. Demonstration only.
+//   - BASTION_UPDATE_CHECK (default true): twice a day, the control plane
+//     reads BASTION_LATEST of the public installer (BASTION_LATEST_URL,
+//     https://, default updates.DefaultURL) to tell administrators a newer
+//     one is out (ADR-0107). false: no outbound call at all.
+//   - BASTION_CONNECTION_LOST_AFTER (default 16m, 0 turns it off): an open
+//     connection no gateway has reported for that long is ended as
+//     gateway_lost (ADR-0039). Keep it above the gateways' control-plane
+//     loss limit (BASTION_SSH_CONTROLPLANE_LOSS_LIMIT,
+//     BASTION_DB_CONTROLPLANE_LOSS_LIMIT, 15m by default).
+func Setup(a *app.App) error { return SetupWith(ext.Extensions{})(a) }
+
+// SetupWith is Setup for a build that adds extensions to the core
+// (ADR-0098): the Enterprise build's main calls it with its own.
+func SetupWith(x ext.Extensions) func(*app.App) error {
+	return func(a *app.App) error { return setup(a, x) }
+}
+
+func setup(a *app.App, x ext.Extensions) error {
+	a.RegisterTCPDependencies("DEPENDENCIES")
+	a.Logger.Info("build", "edition_build", x.Name())
+	if license.DevRootTrusted {
+		a.Logger.Warn("development build: licenses signed with the publicly known development root are accepted; never run this image in production")
+	}
+	srv := &api.Server{Service: Name, Version: version.Get(Name).Version}
+	for _, c := range a.Config.List("TRUSTED_PROXIES") {
+		p, err := netip.ParsePrefix(c)
+		if err != nil {
+			a.Config.Fail("BASTION_TRUSTED_PROXIES: %q is not a CIDR", c)
+			continue
+		}
+		srv.TrustedProxies = append(srv.TrustedProxies, p.Masked())
+	}
+	srv.SSHPublicHost = a.Config.String("SSH_PUBLIC_HOST", "")
+	if srv.SSHPublicPort = a.Config.Int("SSH_PUBLIC_PORT", 22); srv.SSHPublicPort < 1 || srv.SSHPublicPort > 65535 {
+		a.Config.Fail("BASTION_SSH_PUBLIC_PORT: %d is not a port", srv.SSHPublicPort)
+	}
+	if srv.RDPPublicPort = a.Config.Int("RDP_PUBLIC_PORT", 3389); srv.RDPPublicPort < 1 || srv.RDPPublicPort > 65535 {
+		a.Config.Fail("BASTION_RDP_PUBLIC_PORT: %d is not a port", srv.RDPPublicPort)
+	}
+	srv.DBPublicHost = a.Config.String("DB_PUBLIC_HOST", "")
+	if srv.DBPublicPort = a.Config.Int("DB_PUBLIC_PORT", 15432); srv.DBPublicPort < 1 || srv.DBPublicPort > 65535 {
+		a.Config.Fail("BASTION_DB_PUBLIC_PORT: %d is not a port", srv.DBPublicPort)
+	}
+	if srv.DBPublicMySQLPort = a.Config.Int("DB_PUBLIC_MYSQL_PORT", 13306); srv.DBPublicMySQLPort < 1 || srv.DBPublicMySQLPort > 65535 {
+		a.Config.Fail("BASTION_DB_PUBLIC_MYSQL_PORT: %d is not a port", srv.DBPublicMySQLPort)
+	}
+	if srv.DBPublicRedisPort = a.Config.Int("DB_PUBLIC_REDIS_PORT", 16379); srv.DBPublicRedisPort < 1 || srv.DBPublicRedisPort > 65535 {
+		a.Config.Fail("BASTION_DB_PUBLIC_REDIS_PORT: %d is not a port", srv.DBPublicRedisPort)
+	}
+	if srv.DBPublicMongoDBPort = a.Config.Int("DB_PUBLIC_MONGODB_PORT", 17017); srv.DBPublicMongoDBPort < 1 || srv.DBPublicMongoDBPort > 65535 {
+		a.Config.Fail("BASTION_DB_PUBLIC_MONGODB_PORT: %d is not a port", srv.DBPublicMongoDBPort)
+	}
+	if srv.DBPublicSQLServerPort = a.Config.Int("DB_PUBLIC_SQLSERVER_PORT", 11433); srv.DBPublicSQLServerPort < 1 || srv.DBPublicSQLServerPort > 65535 {
+		a.Config.Fail("BASTION_DB_PUBLIC_SQLSERVER_PORT: %d is not a port", srv.DBPublicSQLServerPort)
+	}
+	if srv.DBPublicOraclePort = a.Config.Int("DB_PUBLIC_ORACLE_PORT", 12484); srv.DBPublicOraclePort < 1 || srv.DBPublicOraclePort > 65535 {
+		a.Config.Fail("BASTION_DB_PUBLIC_ORACLE_PORT: %d is not a port", srv.DBPublicOraclePort)
+	}
+	if srv.DBPublicKubernetesPort = a.Config.Int("DB_PUBLIC_KUBERNETES_PORT", 16443); srv.DBPublicKubernetesPort < 1 || srv.DBPublicKubernetesPort > 65535 {
+		a.Config.Fail("BASTION_DB_PUBLIC_KUBERNETES_PORT: %d is not a port", srv.DBPublicKubernetesPort)
+	}
+	if f := a.Config.String("DB_PUBLIC_CA_FILE", ""); f != "" {
+		b, err := os.ReadFile(f) // #nosec G304 -- a path the operator sets
+		if err != nil || !pemCertificates(b) {
+			a.Config.Fail("BASTION_DB_PUBLIC_CA_FILE: %q is not a readable file of PEM certificates", f)
+		} else {
+			srv.DBPublicCA = string(b)
+		}
+	}
+	if !publicHost(srv.DBPublicHost) {
+		a.Config.Fail("BASTION_DB_PUBLIC_HOST: %q is not a host name or address", srv.DBPublicHost)
+	}
+	if !publicHost(srv.SSHPublicHost) {
+		a.Config.Fail("BASTION_SSH_PUBLIC_HOST: %q is not a host name or address", srv.SSHPublicHost)
+	}
+	publicURL := strings.TrimRight(a.Config.String("PUBLIC_URL", ""), "/")
+	if publicURL != "" && !sso.CheckIssuer(publicURL, false) {
+		a.Config.Fail("BASTION_PUBLIC_URL: %q must be an https:// address (http:// only on loopback)", publicURL)
+	}
+	// A newer release, for the administrators (ADR-0107): read by the
+	// control plane in the background; off without Internet access.
+	updateURL := a.Config.String("LATEST_URL", updates.DefaultURL)
+	if err := updates.CheckURL(updateURL); err != nil {
+		a.Config.Fail("BASTION_LATEST_URL: %s", err.Error())
+	}
+	srv.Updates = updates.New(srv.Version, updateURL, a.Config.Bool("UPDATE_CHECK", true))
+	srv.Updates.Log = a.Logger
+	a.Go(srv.Updates.Run)
+	authCfg := auth.LoadConfig(a.Config)
+	var db *store.DB
+	var svc *auth.Service
+	var az *authz.Service
+	if cfg := store.LoadConfig(a.Config); cfg != nil && a.Config.Err() == nil {
+		var err error
+		if db, err = store.Open(context.Background(), cfg); err != nil {
+			return err
+		}
+		if svc, err = auth.New(context.Background(), db, authCfg, a.Logger); err != nil {
+			return err
+		}
+		dir := iam.New(db)
+		srv.Auth, srv.Directory, srv.IAM = svc, dir, dir
+		az = authz.New(db)
+		srv.Authz, srv.Idempotency, srv.Audit = az, idempotency.New(db), audit.NewStore(db)
+		srv.Inventory = inventory.New(db)
+		srv.License = licensing.New(db)
+		srv.Inventory.Admit = srv.License.AdmitAsset
+		srv.Features = srv.License
+		srv.Panic = panicmode.New(db)
+		srv.Access = access.New(db)
+		srv.CommandPolicies = commandpolicy.New(db)
+		srv.MaskingPolicies = maskpolicy.New(db)
+		a.Health.Register("database", func(ctx context.Context) error {
+			if err := db.Ping(ctx); err != nil {
+				return errors.New("unreachable")
+			}
+			if err := db.RequireCurrent(ctx); err != nil {
+				return err
+			}
+			return db.RequireExtensionCurrent(ctx, x.Migrations)
+		})
+	}
+	var instances *leases.Store
+	if db != nil && !x.Replicas {
+		// One control plane serves in Community (ADR-0114).
+		instances = leases.New(db)
+		if err := keepLease(a, instances); err != nil {
+			return err
+		}
+	}
+	bao, err := openbao.Setup(a, Name)
+	if err != nil {
+		return err
+	}
+	var kv *vault.KV
+	if bao != nil {
+		kv = vault.New(bao)
+		srv.Vault = kv
+		// Sealing with the full freeze, unsealing from the panic page
+		// (ADR-0047).
+		srv.OpenBao = bao
+	}
+	if db != nil {
+		// TOTP seeds (ADR-0022, amended): sealed by a local key by default,
+		// or by OpenBao Transit when chosen. Seeds sealed by the other one
+		// still open while it is configured.
+		seal, err := mfaSealer(a, bao, authCfg.RequireAdminMFA || authCfg.RequireUserMFA)
+		if err != nil {
+			return err
+		}
+		if seal != nil {
+			svc.Admin = az.HoldsAnyRole
+		}
+		srv.MFA = mfa.New(db, seal)
+		// RADIUS as the second factor (ADR-0102): its shared secret is
+		// sealed like the seeds.
+		srv.RADIUS = radius.New(db, seal)
+		srv.MFA.SetRemote(srv.RADIUS)
+		svc.RemoteFactor = srv.RADIUS.Active
+		if a.Config.String("MFA_SEAL", "local") == "openbao" {
+			// Sealed, OpenBao could not check a code: nobody could sign in
+			// to unseal it or lift the freeze (ADR-0047).
+			srv.OpenBaoSealRefusal = "Second factors are kept in OpenBao (BASTION_MFA_SEAL=openbao): sealing it would lock everyone out."
+		}
+		// Security keys and passkeys (ADR-0056) need the console's address.
+		if publicURL != "" {
+			if err := srv.MFA.SetWebAuthn(publicURL); err != nil {
+				a.Logger.Warn("security keys are off", "error", err.Error())
+			}
+		}
+		if authCfg.RequireAdminKeys && !srv.MFA.WebAuthnAvailable() {
+			return errors.New("BASTION_MFA_REQUIRE_ADMIN_KEYS needs security keys: set BASTION_PUBLIC_URL to the console's address, with a host name (ADR-0062)")
+		}
+		// LDAP and Active Directory synchronization (EP-IAM-04, ADR-0029):
+		// bind passwords in OpenBao; scheduled runs in the background.
+		srv.Directories = directory.New(db)
+		if kv != nil {
+			srv.Directories.Vault = kv
+		}
+		srv.Directories.Log = a.Logger.WarnContext
+		a.Go(srv.Directories.Schedule)
+		// Single sign-on (ADR-0031, ADR-0058) and SCIM provisioning
+		// (ADR-0103) are the Enterprise build's (ADR-0098): its Setup sets
+		// srv.SSO and srv.SCIM and mounts the SCIM endpoints.
+		// Directory users prove their password to their directory
+		// (ADR-0030); users of an identity provider have no local password
+		// (ADR-0031).
+		svc.External = ExternalPassword(srv.Directories, func() sso.Service { return srv.SSO }, srv.Features)
+		// Signed audit checkpoints (EP-AUD-04, ADR-0054): with OpenBao
+		// only, the signing key stays there.
+		every := a.Config.Duration("AUDIT_CHECKPOINT_EVERY", audit.DefaultCheckpointEvery)
+		if every < 10*time.Second || every > time.Hour {
+			a.Config.Fail("BASTION_AUDIT_CHECKPOINT_EVERY: between 10s and 1h")
+		}
+		srv.AuditCheckpointEvery = every
+		if bao != nil {
+			signer, anchors := vault.NewCheckpointSigner(bao), vault.NewCheckpointAnchors(bao)
+			srv.AuditKeys, srv.AuditAnchors = signer, anchors
+			cp := audit.NewCheckpointer(db, signer, anchors)
+			cp.Every, cp.Log = every, a.Logger.WarnContext
+			a.Go(cp.Run)
+		}
+		// The audit export to log platforms (ADR-0050) is the Enterprise
+		// build's (ADR-0098): its Setup sets srv.AuditExport.
+		// Connections through the gateways (EP-SSH-01, EP-SSH-05).
+		srv.Connections = connect.New(db, srv.Inventory)
+		srv.Connections.Permissions = srv.Authz
+		if kv != nil {
+			srv.Connections.Vault = kv
+			srv.Connections.Secrets = kv
+			// Client certificates of database connections (ADR-0090).
+			srv.Connections.Certificates = bao
+			srv.DatabaseCAs = bao
+			// Password rotations nobody reports (ADR-0070).
+			a.Go(func(ctx context.Context) { srv.Connections.SweepRotationsEvery(ctx, a.Logger.WarnContext) })
+		}
+		// Connections whose gateway was lost (ADR-0039).
+		lostAfter := a.Config.Duration("CONNECTION_LOST_AFTER", connect.DefaultLostAfter)
+		if lostAfter < 0 || (lostAfter > 0 && lostAfter < 2*time.Minute) {
+			a.Config.Fail("BASTION_CONNECTION_LOST_AFTER: 0 (never) or at least 2m")
+		}
+		// The wait follows the installation's loss limit when one is set
+		// (ADR-0047).
+		srv.Connections.GatewayLossLimit = srv.Panic.GatewayLossLimit
+		conns := srv.Connections
+		a.Go(func(ctx context.Context) { conns.SweepLostEvery(ctx, lostAfter, a.Logger.WarnContext) })
+		// Command reviews nobody decided (ADR-0076).
+		a.Go(func(ctx context.Context) { conns.ExpireReviewsEvery(ctx, a.Logger.WarnContext) })
+		// Session recordings (EP-SSH-04, ADR-0023): replay needs the bucket
+		// and OpenBao.
+		objects, err := objectstore.Setup(a)
+		if err != nil {
+			return err
+		}
+		// Without a bucket nothing is recorded: the key is not needed and
+		// the control plane does not wait for it.
+		if bao != nil && objects != nil {
+			keys := vault.NewRecordingKeys(bao)
+			ensureRecordingKey(a, keys)
+			srv.Connections.Replayer = &connect.Replayer{Objects: objects, Keys: keys}
+		}
+	}
+	if srv.Inventory != nil {
+		srv.Inventory.Log = a.Logger
+	}
+	src, err := mtls.Setup(a)
+	if err != nil {
+		return err
+	}
+	// Premium modules (ADR-0075): reached over the internal mTLS network,
+	// each accepted only with its own identity.
+	moduleURLs, err := modules.ParseURLs(a.Config.String("MODULE_URLS", ""))
+	if err != nil {
+		a.Config.Fail("BASTION_MODULE_URLS: %s", err.Error())
+	}
+	if len(moduleURLs) > 0 {
+		if src == nil {
+			a.Config.Fail("BASTION_MODULE_URLS needs the internal mTLS certificates (BASTION_INTERNAL_TLS_*)")
+		} else {
+			srv.Modules = modules.New(moduleURLs, func(id string) *http.Client {
+				return mtls.HTTPClient(src, modules.SPIFFEPath(id), 20*time.Second)
+			})
+		}
+	}
+	if src != nil {
+		internal := http.NewServeMux()
+		internal.HandleFunc("GET "+mtls.WhoAmIPath, mtls.WhoAmIHandler)
+		if db != nil {
+			// Gateways authenticate users and get connections here (EP-SSH-01).
+			(&gatewayapi.Handler{Auth: svc, MFA: srv.MFA, Connect: srv.Connections, Authz: srv.Authz, Connectors: srv.Inventory,
+				Relays: srv.Inventory, LossLimit: srv.Panic.GatewayLossLimit, Leases: gatewayLeases(instances), Log: a.Logger}).Register(internal)
+			// Premium modules grant access and read what their rules name
+			// here (ADR-0075).
+			(&moduleapi.Handler{DB: db, Access: srv.Access, License: entitlements{srv.License}, Log: a.Logger,
+				Rotations: srv.Connections, Authz: srv.Authz, Inventory: srv.Inventory, Panic: srv.Panic, Roles: srv.Authz,
+				Version: srv.Version, Health: func(ctx context.Context) (string, map[string]string, bool) { return srv.Health(ctx) },
+				LicenseState: licenseSummary(srv.License)}).Register(internal)
+		}
+		addr := a.Config.String("INTERNAL_ADDR", ":8443")
+		if err := mtls.ServeInternal(a, src, addr, internal, mtls.SSHGateway, mtls.DBGateway, mtls.Entry, mtls.Module); err != nil {
+			return err
+		}
+	}
+	if db != nil {
+		// Ended module grants are purged a week after their end.
+		grants := srv.Access
+		a.Go(func(ctx context.Context) { purgeGrantsEvery(ctx, grants, a.Logger) })
+	}
+	srv.Health = func(ctx context.Context) (string, map[string]string, bool) {
+		rep, ready := a.Health.Evaluate(ctx)
+		return rep.Status, rep.Checks, ready
+	}
+	if x.Setup != nil {
+		if err := x.Setup(ext.Host{App: a, Server: srv, DB: db, Mux: a.Mux, KV: kv, PublicURL: publicURL}); err != nil {
+			return fmt.Errorf("%s build: %w", x.Name(), err)
+		}
+	}
+	if err := api.Mount(a.Mux, srv, a.Logger); err != nil {
+		return err
+	}
+	return nil
+}
+
+// keepLease takes the control plane's instance lease and keeps it while
+// it serves (ADR-0114): a second control plane waits for the first one's
+// to expire, then fails.
+func keepLease(a *app.App, s *leases.Store) error {
+	holder := instanceName()
+	k := lease.Keeper{Log: a.Logger,
+		Take:    func(ctx context.Context) error { return s.Take(ctx, leases.KindControlPlane, holder) },
+		Release: func(ctx context.Context) error { return s.Release(ctx, leases.KindControlPlane, holder) }}
+	if err := k.Acquire(context.Background()); err != nil {
+		return err
+	}
+	a.Go(func(ctx context.Context) {
+		if err := k.Run(ctx); err != nil {
+			a.Fail(err)
+		}
+	})
+	return nil
+}
+
+// instanceName names this process among the instances of its service:
+// its host name and a random suffix.
+func instanceName() string {
+	host, _ := os.Hostname()
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return host + "/" + hex.EncodeToString(b[:])
+}
+
+// gatewayLeases is nil, every gateway instance served, when s is.
+func gatewayLeases(s *leases.Store) gatewayapi.Leases {
+	if s == nil {
+		return nil
+	}
+	return s
+}
+
+// publicHost reports whether h is empty or a DNS name or IP address the
+// console can print in a shell command as it is: letters, digits, '.', '-',
+// and ':' or brackets for IPv6.
+func publicHost(h string) bool {
+	if len(h) > 253 {
+		return false
+	}
+	for _, r := range h {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', strings.ContainsRune(".-:[]", r):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// ExternalPassword decides for users whose password is not local:
+// directory users prove it to their directory (ADR-0030), users of an
+// identity provider have none and are told to use single sign-on
+// (ADR-0031).
+func ExternalPassword(dirs *directory.Store, providers func() sso.Service, features api.FeatureGate) func(context.Context, uuid.UUID, string) (bool, error) {
+	return func(ctx context.Context, user uuid.UUID, password string) (bool, error) {
+		linked, err := dirs.Verify(ctx, user, password)
+		if linked || err != nil {
+			return linked, err
+		}
+		// While the license does not open single sign-on, a user of an
+		// identity provider signs in with the local password an
+		// administrator gave them (ADR-0098).
+		if features != nil {
+			if open, err := features.Opens(ctx, license.FeatureSSO); err != nil || !open {
+				return false, err
+			}
+		}
+		ps := providers()
+		if ps == nil { // Community build: no identity provider
+			return false, nil
+		}
+		owned, err := ps.Owns(ctx, user)
+		if err != nil || !owned {
+			return false, err
+		}
+		return true, &sso.Refusal{Reason: sso.RefusedUseSSO}
+	}
+}
+
+// pemCertificates reports whether b holds PEM certificates only.
+func pemCertificates(b []byte) bool {
+	n := 0
+	for {
+		var blk *pem.Block
+		blk, b = pem.Decode(b)
+		if blk == nil {
+			break
+		}
+		if _, err := x509.ParseCertificate(blk.Bytes); blk.Type != "CERTIFICATE" || err != nil {
+			return false
+		}
+		n++
+	}
+	return n > 0 && len(bytes.TrimSpace(b)) == 0
+}

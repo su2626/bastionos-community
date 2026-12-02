@@ -1,0 +1,61 @@
+# BastionOS access relay (ADR-0043): what the Internet-facing host runs.
+#
+# Enterprise Basic (ADR-0111): the image is in the Enterprise archive of
+# the version, never pulled. Load it on this host first, from the files
+# the customer portal gives:
+#   docker load -i bastionos-enterprise-<version>.tar
+#
+# The relay is only a relay. It holds no account, no right and no secret
+# of BastionOS: TLS ends at the central BastionOS and SSH at the central
+# gateway, so it carries bytes it cannot read. The central BastionOS opens
+# no port: its relay entry dials out to this host's link port.
+#
+#   1. On the central BastionOS: the relay entry prints its public key when
+#      it starts ("key" in its log). Put it in BASTION_RELAY_CENTRAL_KEYS.
+#   2. docker compose up -d. The relay prints the fingerprint of its own
+#      key ("host_key" in its log).
+#   3. In the console: Access relays, New relay, with the address the
+#      central BastionOS reaches the link port at and that fingerprint.
+#   4. Point the public name users type at this host: the HTTPS and SSH
+#      ports. Lock its certificate down with DNS CAA records (ADR-0043).
+#
+# Keep the volume: it holds the relay's key, which the central BastionOS
+# requires. After a reinstall without it, declare the new fingerprint.
+#
+# Only external members of the relay's organization come in through it
+# (ADR-0043).
+
+services:
+  access-relay:
+    image: bastionos/access-relay-enterprise:${BASTION_VERSION:?set the BastionOS version}
+    pull_policy: never
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    environment:
+      # The relay entry's public key (authorized_keys format); several,
+      # comma-separated, for several central installations or a rotation.
+      BASTION_RELAY_CENTRAL_KEYS: ${BASTION_RELAY_CENTRAL_KEYS:?the public key of the central relay entry}
+      BASTION_RELAY_LINK_ADDR: ":7443"
+      BASTION_RELAY_WEB_ADDR: ":8443"
+      BASTION_RELAY_SSH_ADDR: ":2222"
+      # Limits per source address, before anything reaches the central
+      # BastionOS.
+      BASTION_RELAY_MAX_CONNECTIONS: ${BASTION_RELAY_MAX_CONNECTIONS:-2000}
+      BASTION_RELAY_MAX_PER_ADDRESS: ${BASTION_RELAY_MAX_PER_ADDRESS:-20}
+      BASTION_RELAY_RATE_PER_ADDRESS: ${BASTION_RELAY_RATE_PER_ADDRESS:-60}
+      # Health only, never published.
+      BASTION_HTTP_ADDR: 127.0.0.1:8080
+      BASTION_METRICS_ADDR: ""
+    volumes:
+      - relay-state:/var/lib/bastionos
+    ports:
+      # Users: HTTPS and SSH. Link: only the central BastionOS's address
+      # needs to reach it (restrict it in the host's firewall).
+      - "443:8443"
+      - "22:2222"
+      - "7443:7443"
+
+volumes:
+  relay-state:

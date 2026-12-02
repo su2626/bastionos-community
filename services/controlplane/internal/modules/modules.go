@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2026 Lefeuvre IT Systems
+
+// Package modules reaches the premium modules (ADR-0075): separate
+// services on the internal mTLS network, each identified by the SPIFFE ID
+// module/<id>. The control plane forwards the console's module operations
+// to them with the caller in headers, which a module trusts only from the
+// control plane's certificate.
+package modules
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/su2626/bastionos/services/controlplane/internal/audit"
+)
+
+// Module IDs: those of the premium manifests (bastionos-premium/modules).
+const (
+	AccessWorkflow          = "access-workflow"
+	SecretsAutopilot        = "secrets-autopilot"
+	InfrastructureDiscovery = "infrastructure-discovery"
+	ComplianceCenter        = "compliance-center"
+	OperationsHA            = "operations-ha"
+	SecurityIntelligence    = "security-intelligence"
+)
+
+// Known lists every module ID, in display order.
+var Known = []string{AccessWorkflow, SecretsAutopilot, InfrastructureDiscovery, ComplianceCenter, OperationsHA, SecurityIntelligence}
+
+// Headers naming the caller of a forwarded operation.
+const (
+	HeaderOrg         = "X-Bastion-Org"
+	HeaderUser        = "X-Bastion-User"
+	HeaderUserName    = "X-Bastion-User-Name"
+	HeaderPermissions = "X-Bastion-Permissions"
+	HeaderRequestID   = "X-Request-Id"
+)
+
+// SPIFFEPath is the path of a module's SPIFFE ID (module/<id>).
+func SPIFFEPath(id string) string { return "module/" + id }
+
+// ParseURLs reads BASTION_MODULE_URLS: id=https://host:port, comma
+// separated. Only known IDs and https URLs without credentials, query or
+// fragment are accepted.
+func ParseURLs(spec string) (map[string]*url.URL, error) {
+	out := map[string]*url.URL{}
+	for item := range strings.SplitSeq(spec, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		id, raw, ok := strings.Cut(item, "=")
+		if !ok || !slices.Contains(Known, id) {
+			return nil, fmt.Errorf("modules: %q is not id=url with a known module id", item)
+		}
+		if _, dup := out[id]; dup {
+			return nil, fmt.Errorf("modules: %s given twice", id)
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return nil, fmt.Errorf("modules: %s needs an https URL", id)
+		}
+		u.Path = strings.TrimSuffix(u.Path, "/")
+		out[id] = u
+	}
+	return out, nil
+}
+
+// Caller is who a forwarded operation acts for.
+type Caller struct {
+	Org         uuid.UUID
+	User        uuid.UUID
+	Username    string
+	Permissions []string
+}
+
+// Response is a module's answer.
+type Response struct {
+	Status int
+	Body   []byte
+}
+
+// ErrUnavailable means the module is not configured, cannot be reached, or
+// answered something that is not JSON.
+var ErrUnavailable = errors.New("module unavailable")
+
+// MaxResponse bounds a module's answer.
+const MaxResponse = 4 << 20
+
+// Registry holds the configured modules and an mTLS client for each.
+type Registry struct {
+	urls    map[string]*url.URL
+	clients map[string]*http.Client
+}
+
+// New returns a registry of the modules at urls; client returns the HTTP
+// client that reaches module id (mTLS, accepting only its identity).
+func New(urls map[string]*url.URL, client func(id string) *http.Client) *Registry {
+	r := &Registry{urls: urls, clients: map[string]*http.Client{}}
+	for id := range urls {
+		r.clients[id] = client(id)
+	}
+	return r
+}
+
+// Configured reports whether module id is reachable from this installation.
+func (r *Registry) Configured(id string) bool {
+	if r == nil {
+		return false
+	}
+	_, ok := r.urls[id]
+	return ok
+}
+
+// Do sends an operation to module id at path (below /module/v1) for c,
+// with body as JSON when it is not nil.
+func (r *Registry) Do(ctx context.Context, id, method, path string, query url.Values, c Caller, body any) (Response, error) {
+	if !r.Configured(id) {
+		return Response{}, ErrUnavailable
+	}
+	u := *r.urls[id]
+	u.Path += "/module/v1" + path
+	u.RawQuery = query.Encode()
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return Response{}, err
+		}
+		rd = bytes.NewReader(b)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), rd)
+	if err != nil {
+		return Response{}, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set(HeaderOrg, c.Org.String())
+	req.Header.Set(HeaderUser, c.User.String())
+	req.Header.Set(HeaderUserName, url.QueryEscape(c.Username))
+	req.Header.Set(HeaderPermissions, strings.Join(c.Permissions, ","))
+	if rid := audit.CorrelationFrom(ctx); rid != "" {
+		req.Header.Set(HeaderRequestID, rid)
+	}
+	res, err := r.clients[id].Do(req)
+	if err != nil {
+		return Response{}, fmt.Errorf("%w: %s", ErrUnavailable, err.Error())
+	}
+	defer func() { _ = res.Body.Close() }()
+	b, err := io.ReadAll(io.LimitReader(res.Body, MaxResponse+1))
+	if err != nil || len(b) > MaxResponse {
+		return Response{}, fmt.Errorf("%w: unreadable answer", ErrUnavailable)
+	}
+	if res.StatusCode != http.StatusNoContent {
+		mt, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
+		if (mt != "application/json" && mt != "application/problem+json") || !json.Valid(b) {
+			return Response{}, fmt.Errorf("%w: answer of status %d is not JSON", ErrUnavailable, res.StatusCode)
+		}
+	}
+	return Response{Status: res.StatusCode, Body: b}, nil
+}

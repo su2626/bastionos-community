@@ -1,0 +1,107 @@
+# Override: connect BastionOS to an OpenBao cluster the organization already
+# operates, instead of the bundled test-stack OpenBao (ADR-0018, ADR-0051).
+#
+# Required environment (shell or a local, git-ignored .env file):
+#   BASTION_OPENBAO_ADDR   https:// base URL of your OpenBao, e.g. https://openbao.corp.example:8200
+# Optional:
+#   BASTION_OPENBAO_NAMESPACE, BASTION_OPENBAO_AUTH_METHOD (approle in Compose),
+#   BASTION_OPENBAO_AUTH_MOUNT, BASTION_OPENBAO_KV_MOUNT, BASTION_OPENBAO_TRANSIT_MOUNT,
+#   BASTION_OPENBAO_TLS_SERVER_NAME,
+#   BASTION_OPENBAO_PKI_MOUNT (default bastionos-pki; set it empty to turn off
+#   database client certificates), BASTION_OPENBAO_PKI_ROLE (default db-client)
+# CA: put the PEM bundle that signs your OpenBao certificate in
+#   deploy/compose/.secrets/openbao_ca.pem (git-ignored). If OpenBao uses a
+#   publicly trusted certificate, copy that issuer's PEM there instead.
+#
+# Machine identity: one AppRole per component, created by your OpenBao team
+# with the policies from deploy/openbao/policies/ (see
+# docs/integrations/OPENBAO.md). Put each role_id and secret_id in
+# deploy/compose/.secrets/ (git-ignored):
+#   openbao_controlplane_role_id   openbao_controlplane_secret_id
+#   openbao_ssh-gateway_role_id    openbao_ssh-gateway_secret_id
+#   openbao_db-gateway_role_id     openbao_db-gateway_secret_id
+# Check with: docker compose ... run --rm controlplane openbao check
+# No token is configured: BastionOS never uses a root token.
+
+x-external-openbao: &external-openbao
+  BASTION_OPENBAO_ADDR: ${BASTION_OPENBAO_ADDR:?set BASTION_OPENBAO_ADDR to your OpenBao https URL}
+  BASTION_OPENBAO_ALLOW_HTTP: "false"
+  BASTION_OPENBAO_CA_FILE: /run/secrets/openbao_ca
+  BASTION_OPENBAO_NAMESPACE: ${BASTION_OPENBAO_NAMESPACE:-}
+  BASTION_OPENBAO_AUTH_METHOD: approle
+  BASTION_OPENBAO_AUTH_MOUNT: ${BASTION_OPENBAO_AUTH_MOUNT:-approle}
+  BASTION_OPENBAO_KV_MOUNT: ${BASTION_OPENBAO_KV_MOUNT:-bastionos-kv}
+  BASTION_OPENBAO_TRANSIT_MOUNT: ${BASTION_OPENBAO_TRANSIT_MOUNT:-bastionos-transit}
+  BASTION_OPENBAO_TLS_SERVER_NAME: ${BASTION_OPENBAO_TLS_SERVER_NAME:-}
+  BASTION_OPENBAO_PKI_MOUNT: ${BASTION_OPENBAO_PKI_MOUNT-bastionos-pki}
+  BASTION_OPENBAO_PKI_ROLE: ${BASTION_OPENBAO_PKI_ROLE:-db-client}
+  BASTION_OPENBAO_APPROLE_ROLE_ID_FILE: /run/secrets/openbao_role_id
+  BASTION_OPENBAO_APPROLE_SECRET_ID_FILE: /run/secrets/openbao_secret_id
+
+secrets:
+  openbao_ca:
+    file: ./.secrets/openbao_ca.pem
+  openbao_controlplane_role_id:
+    file: ./.secrets/openbao_controlplane_role_id
+  openbao_controlplane_secret_id:
+    file: ./.secrets/openbao_controlplane_secret_id
+  openbao_ssh_gateway_role_id:
+    file: ./.secrets/openbao_ssh-gateway_role_id
+  openbao_ssh_gateway_secret_id:
+    file: ./.secrets/openbao_ssh-gateway_secret_id
+  openbao_db_gateway_role_id:
+    file: ./.secrets/openbao_db-gateway_role_id
+  openbao_db_gateway_secret_id:
+    file: ./.secrets/openbao_db-gateway_secret_id
+
+services:
+  controlplane:
+    environment:
+      <<: *external-openbao
+    secrets:
+      - postgres_password
+      - openbao_ca
+      - {source: openbao_controlplane_role_id, target: openbao_role_id}
+      - {source: openbao_controlplane_secret_id, target: openbao_secret_id}
+    volumes: !reset []
+    # Same dependencies as compose.yaml, without the bundled OpenBao.
+    depends_on: !override
+      migrate: {condition: service_completed_successfully}
+      valkey: {condition: service_healthy}
+      nats: {condition: service_healthy}
+      seaweedfs: {condition: service_healthy}
+
+  # Audit retention runs with the control plane's identity.
+  audit-retention:
+    environment:
+      <<: *external-openbao
+    secrets:
+      - postgres_password
+      - openbao_ca
+      - {source: openbao_controlplane_role_id, target: openbao_role_id}
+      - {source: openbao_controlplane_secret_id, target: openbao_secret_id}
+    volumes: !reset []
+
+  ssh-gateway:
+    environment:
+      <<: *external-openbao
+    secrets:
+      - openbao_ca
+      - {source: openbao_ssh_gateway_role_id, target: openbao_role_id}
+      - {source: openbao_ssh_gateway_secret_id, target: openbao_secret_id}
+    volumes: !reset []
+
+  db-gateway:
+    environment:
+      <<: *external-openbao
+    secrets:
+      - openbao_ca
+      - {source: openbao_db_gateway_role_id, target: openbao_role_id}
+      - {source: openbao_db_gateway_secret_id, target: openbao_secret_id}
+    volumes: !reset []
+
+  # The bundled dev OpenBao and its bootstrap are not started with this override.
+  openbao:
+    profiles: [bundled-openbao-disabled]
+  openbao-bootstrap:
+    profiles: [bundled-openbao-disabled]

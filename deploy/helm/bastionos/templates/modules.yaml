@@ -1,0 +1,224 @@
+{{- /*
+Premium modules (ADR-0075): Access Workflow, Secrets Autopilot,
+Infrastructure Discovery, Compliance Center, Operations & HA and Security
+Intelligence. Each is a peer of the control plane over internal mTLS
+(spiffe://<domain>/module/<id>) with its own PostgreSQL database, which it
+migrates itself. Off by default.
+*/ -}}
+{{- $fullname := include "bastionos.fullname" . -}}
+{{- $cpInternalURL := printf "https://%s-controlplane:8443" $fullname -}}
+{{- $pg := .Values.externalServices.postgres -}}
+{{- range $id, $key := fromJson (include "bastionos.premiumModuleKeys" .) }}
+{{- $v := index $.Values.premiumModules $key }}
+{{- if $v.enabled }}
+{{- if not $.Values.internalTLS.enabled }}
+{{- fail (printf "premiumModules.%s needs internalTLS.enabled: modules reach the control plane over mTLS only" $key) }}
+{{- end }}
+{{- if not $v.tlsSecret }}
+{{- fail (printf "premiumModules.%s.tlsSecret: a kubernetes.io/tls Secret naming spiffe://%s/module/%s is required" $key $.Values.internalTLS.trustDomain $id) }}
+{{- end }}
+{{- if not $pg.host }}
+{{- fail (printf "premiumModules.%s needs externalServices.postgres.host (its own database on that server)" $key) }}
+{{- end }}
+{{- if and (eq $id "infrastructure-discovery") (not $v.sealKeySecret.name) }}
+{{- fail "premiumModules.infrastructureDiscovery.sealKeySecret.name: a Secret holding the 32-byte key that seals the sources' credentials is required" }}
+{{- end }}
+{{- $registry := default $.Values.global.imageRegistry $.Values.premiumModules.imageRegistry }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-{{ $id }}
+  labels:
+    {{- include "bastionos.labels" $ | nindent 4 }}
+    {{- include "bastionos.selector" (list $ $id) | nindent 4 }}
+spec:
+  replicas: {{ $v.replicas }}
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- include "bastionos.selector" (list $ $id) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "bastionos.labels" $ | nindent 8 }}
+        {{- include "bastionos.selector" (list $ $id) | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "bastionos.componentServiceAccount" (list $ $id) }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ $v.terminationGracePeriodSeconds }}
+      {{- with $.Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "bastionos.selector" (list $ $id) | nindent 20 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "bastionos.selector" (list $ $id) | nindent 14 }}
+      {{- with $v.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $v.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: {{ $id }}
+          image: {{ printf "%s/%s:%s" $registry $v.image.repository (default $.Chart.AppVersion $v.image.tag) | quote }}
+          imagePullPolicy: {{ $.Values.global.imagePullPolicy }}
+          securityContext:
+            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
+          ports:
+            - name: api
+              containerPort: 8443
+              protocol: TCP
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            {{- include "bastionos.databaseEnv" (list $ $v.database.user $v.database.passwordSecret $v.database.name) | nindent 12 }}
+            - name: BASTION_INTERNAL_TLS_CERT_FILE
+              value: /etc/bastionos/internal-tls/tls.crt
+            - name: BASTION_INTERNAL_TLS_KEY_FILE
+              value: /etc/bastionos/internal-tls/tls.key
+            - name: BASTION_INTERNAL_TLS_CA_FILE
+              value: /etc/bastionos/internal-tls/ca.crt
+            - name: BASTION_INTERNAL_TLS_TRUST_DOMAIN
+              value: {{ $.Values.internalTLS.trustDomain | quote }}
+            - name: BASTION_CONTROLPLANE_INTERNAL_URL
+              value: {{ $cpInternalURL | quote }}
+            - name: BASTION_LISTEN_ADDR
+              value: ":8443"
+            - name: BASTION_HEALTH_ADDR
+              value: ":8080"
+            {{- if eq $id "infrastructure-discovery" }}
+            # Seals the sources' credentials: back it up with the database,
+            # which is useless without it.
+            - name: BASTION_DISCOVERY_SEAL_KEY_FILE
+              value: /etc/bastionos/discovery-seal/seal_key
+            {{- end }}
+            {{- with $v.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          resources:
+            {{- toYaml $v.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: internal-tls
+              mountPath: /etc/bastionos/internal-tls
+              readOnly: true
+            {{- include "bastionos.databaseMounts" (list $ $v.database.passwordSecret) | nindent 12 }}
+            {{- if eq $id "infrastructure-discovery" }}
+            - name: discovery-seal
+              mountPath: /etc/bastionos/discovery-seal
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: internal-tls
+          secret:
+            secretName: {{ $v.tlsSecret }}
+            defaultMode: 0440
+        {{- include "bastionos.databaseVolumes" (list $ $v.database.passwordSecret) | nindent 8 }}
+        {{- if eq $id "infrastructure-discovery" }}
+        - name: discovery-seal
+          secret:
+            secretName: {{ $v.sealKeySecret.name }}
+            items:
+              - key: {{ $v.sealKeySecret.key }}
+                path: seal_key
+            defaultMode: 0440
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-{{ $id }}
+  labels:
+    {{- include "bastionos.metaLabels" $ | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "bastionos.selector" (list $ $id) | nindent 4 }}
+  ports:
+    - name: api
+      port: 8443
+      targetPort: api
+{{- if gt (int $v.replicas) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $fullname }}-{{ $id }}
+  labels:
+    {{- include "bastionos.labels" $ | nindent 4 }}
+    {{- include "bastionos.selector" (list $ $id) | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "bastionos.selector" (list $ $id) | nindent 6 }}
+{{- end }}
+{{- if $.Values.networkPolicy.enabled }}
+---
+# The module's API: the control plane only (the certificate is checked
+# too). Its health port answers the kubelet, not other pods.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullname }}-{{ $id }}
+  labels:
+    {{- include "bastionos.metaLabels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "bastionos.selector" (list $ $id) | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "bastionos.selector" (list $ "controlplane") | nindent 14 }}
+      ports:
+        - port: api
+{{- end }}
+{{- end }}
+{{- end }}

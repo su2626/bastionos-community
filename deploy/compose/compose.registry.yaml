@@ -1,0 +1,25 @@
+# BastionOS - run the stack from the published images instead of building
+# them: GitHub Container Registry (ghcr.io), filled by the CI's publish job.
+# Takes the build sections out, so the host needs only deploy/ and
+# scripts/dev-secrets.sh, not the source code.
+#
+#   cp registry.env.example registry.env      # pick the version
+#   docker login ghcr.io                       # while the packages are private
+#   ./scripts/dev-secrets.sh
+#   docker compose --env-file deploy/compose/registry.env \
+#     -f deploy/compose/compose.yaml -f deploy/compose/compose.registry.yaml pull
+#   docker compose --env-file deploy/compose/registry.env \
+#     -f deploy/compose/compose.yaml -f deploy/compose/compose.registry.yaml up -d --wait
+#
+# Premium modules: add compose.premium.yaml and compose.premium-registry.yaml
+# (their images are private and are only pulled with an authorized login).
+
+services:
+  controlplane:
+    build: !reset null
+  ssh-gateway:
+    build: !reset null
+  db-gateway:
+    build: !reset null
+  web:
+    build: !reset null

@@ -1,0 +1,612 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2026 Lefeuvre IT Systems
+
+import { act, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { fakeServer, on, ORG, sessionInfo } from '../test/server';
+import { renderApp } from '../test/render';
+
+const base = `/orgs/${ORG.id}`;
+const asset = {
+  id: '0193a9b0-0000-7000-8000-00000000b001',
+  org_id: ORG.id,
+  name: 'prd-web-01',
+  address: '10.0.0.11',
+  platform: 'linux',
+  node_id: '0193a9b0-0000-7000-8000-00000000c001',
+  description: '',
+  status: 'active',
+  protocols: [{ name: 'ssh', port: 22 }],
+  tags: [],
+  created_at: '2026-11-17T10:00:00Z',
+  updated_at: '2026-11-17T10:00:00Z',
+};
+const nodes = [
+  { id: '0193a9b0-0000-7000-8000-00000000c001', org_id: ORG.id, name: 'production', created_at: '', updated_at: '' },
+  { id: '0193a9b0-0000-7000-8000-00000000c002', org_id: ORG.id, parent_id: '0193a9b0-0000-7000-8000-00000000c001', name: 'web', created_at: '', updated_at: '' },
+  { id: '0193a9b0-0000-7000-8000-00000000c003', org_id: ORG.id, name: 'recette', created_at: '', updated_at: '' },
+];
+const account = (id: string, username: string, has_secret: boolean) => ({
+  id,
+  org_id: ORG.id,
+  asset_id: asset.id,
+  username,
+  credential_type: 'password',
+  privileged: false,
+  description: '',
+  has_secret,
+  status: 'active',
+  created_at: '2026-11-17T10:00:00Z',
+  updated_at: '2026-11-17T10:00:00Z',
+});
+const inUse = (code: string) => ({ status: 409, body: { type: 'about:blank', title: 'Conflict', status: 409, code } });
+const all = ['assets:read', 'assets:write', 'accounts:read', 'accounts:write', 'secrets:write'];
+
+function server(extra: Parameters<typeof fakeServer>[0], permissions = all) {
+  return fakeServer([
+    on('GET', '/auth/session', () => ({ status: 200, body: sessionInfo() })),
+    on('GET', /^\/orgs\?/, () => ({ status: 200, body: { items: [ORG] } })),
+    on('GET', `${base}/permissions`, () => ({ status: 200, body: { permissions } })),
+    on('GET', '/platforms', () => ({
+      status: 200,
+      body: {
+        items: [
+          { id: 'linux', display_name: 'Linux', category: 'host', protocols: [{ name: 'ssh', port: 22 }, { name: 'sftp', port: 22 }], default_protocols: ['ssh'] },
+          { id: 'windows', display_name: 'Windows', category: 'host', protocols: [{ name: 'rdp', port: 3389 }, { name: 'ssh', port: 22 }], default_protocols: ['rdp'] },
+          { id: 'postgresql', display_name: 'PostgreSQL', category: 'database', protocols: [{ name: 'postgresql', port: 5432 }], default_protocols: ['postgresql'] },
+        ],
+      },
+    })),
+    on('GET', `${base}/nodes?limit=500`, () => ({ status: 200, body: { items: nodes } })),
+    on('GET', `${base}/inventory/summary`, () => ({
+      status: 200,
+      body: { nodes: 3, assets_active: 1, assets_disabled: 0, assets_without_account: 0, accounts_active: 1, accounts_privileged: 0, accounts_without_secret: 0 },
+    })),
+    on('GET', /^\/orgs\/[^/]+\/assets\?/, () => ({ status: 200, body: { items: [asset] } })),
+    ...extra,
+  ]);
+}
+
+beforeEach(() => {
+  localStorage.setItem('bastionos.lang', 'fr');
+});
+
+afterEach(() => {
+  localStorage.clear();
+});
+
+/** A WebSocket to a fake gateway, for rotations. */
+class RotationSocket {
+  static all: RotationSocket[] = [];
+  sent: string[] = [];
+  onopen: (() => void) | null = null;
+  onmessage: ((ev: { data: string }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  constructor(readonly url: string) {
+    RotationSocket.all.push(this);
+    setTimeout(() => this.onopen?.(), 0);
+  }
+  send(d: string) {
+    this.sent.push(d);
+  }
+  close() {
+    this.onclose?.();
+  }
+  control(m: object) {
+    this.onmessage?.({ data: JSON.stringify(m) });
+  }
+}
+
+describe('asset page', () => {
+  it('rotates a password through the gateway and resolves an uncertain rotation', async () => {
+    vi.stubGlobal('WebSocket', RotationSocket);
+    RotationSocket.all = [];
+    const root = '0193a9b0-0000-7000-8000-00000000d001';
+    const rotation = (id: string, status: string, reason?: string) => ({
+      id, account_id: root, requested_by: ORG.id, status, created_at: '2026-11-20T10:00:00Z', ...(reason ? { reason } : {}),
+    });
+    let rotations = [rotation('0193a9b0-0000-7000-8000-00000000e001', 'uncertain', 'verify_unreachable')];
+    const calls = server([
+      on('GET', `${base}/assets/${asset.id}`, () => ({ status: 200, body: asset })),
+      on('GET', `${base}/assets/${asset.id}/accounts?limit=500`, () => ({ status: 200, body: { items: [account(root, 'root', true)] } })),
+      on('GET', `${base}/accounts/${root}/rotations`, () => ({ status: 200, body: { items: rotations } })),
+      on('POST', `${base}/accounts/${root}/rotations/0193a9b0-0000-7000-8000-00000000e001/resolve`, () => {
+        rotations = [rotation('0193a9b0-0000-7000-8000-00000000e001', 'failed', 'resolved_old')];
+        return { status: 200, body: rotations[0] };
+      }),
+      on('POST', `${base}/accounts/${root}/rotations`, () => {
+        rotations = [rotation('0193a9b0-0000-7000-8000-00000000e002', 'pending'), ...rotations];
+        return { status: 201, body: { rotation: rotations[0], ticket: 'tk-rotate', expires_at: '2026-11-20T10:00:30Z' } };
+      }),
+    ]);
+    const user = userEvent.setup();
+    renderApp(`/admin/assets/${asset.id}`);
+    const row = (await screen.findByText('root')).closest('tr') as HTMLElement;
+    await user.click(within(row).getByRole('button', { name: 'rotation' }));
+    const panel = screen.getByRole('region', { name: 'rotation du mot de passe de root' });
+    // An uncertain rotation is resolved before another one starts.
+    expect(await within(panel).findByText('incertaine')).toBeInTheDocument();
+    expect(within(panel).getByRole('button', { name: 'faire tourner maintenant' })).toBeDisabled();
+    await user.click(within(panel).getByRole('button', { name: 'la cible a l’ancien' }));
+    await waitFor(() => {
+      expect(calls.filter((c) => c.path.endsWith('/resolve')).map((c) => c.body)).toEqual([{ password: 'old' }]);
+    });
+    const start = within(panel).getByRole('button', { name: 'faire tourner maintenant' });
+    await waitFor(() => {
+      expect(start).toBeEnabled();
+    });
+    await user.click(start);
+    await waitFor(() => {
+      expect(RotationSocket.all[0]?.sent).toEqual([JSON.stringify({ type: 'start', ticket: 'tk-rotate' })]);
+    });
+    const ws = RotationSocket.all[0] as RotationSocket;
+    act(() => {
+      ws.control({ type: 'ready', mode: 'rotate' });
+    });
+    expect(within(panel).getByRole('status')).toHaveTextContent('changement sur la cible');
+    act(() => {
+      ws.control({ type: 'rotation', outcome: 'succeeded' });
+    });
+    expect(within(panel).getByRole('status')).toHaveTextContent('Mot de passe changé sur la cible');
+    vi.unstubAllGlobals();
+  });
+
+  it('rotates an SSH key through the gateway', async () => {
+    vi.stubGlobal('WebSocket', RotationSocket);
+    RotationSocket.all = [];
+    const deploy = '0193a9b0-0000-7000-8000-00000000d002';
+    let rotations: object[] = [];
+    server([
+      on('GET', `${base}/assets/${asset.id}`, () => ({ status: 200, body: asset })),
+      on('GET', `${base}/assets/${asset.id}/accounts?limit=500`, () => ({
+        status: 200,
+        body: { items: [{ ...account(deploy, 'deploy', true), credential_type: 'ssh_key' }] },
+      })),
+      on('GET', `${base}/accounts/${deploy}/rotations`, () => ({ status: 200, body: { items: rotations } })),
+      on('POST', `${base}/accounts/${deploy}/rotations`, () => {
+        rotations = [{ id: '0193a9b0-0000-7000-8000-00000000e003', account_id: deploy, requested_by: ORG.id, status: 'pending', created_at: '2026-11-21T10:00:00Z' }];
+        return { status: 201, body: { rotation: rotations[0], ticket: 'tk-key', expires_at: '2026-11-21T10:00:30Z' } };
+      }),
+    ]);
+    const user = userEvent.setup();
+    renderApp(`/admin/assets/${asset.id}`);
+    const row = (await screen.findByText('deploy')).closest('tr') as HTMLElement;
+    await user.click(within(row).getByRole('button', { name: 'rotation' }));
+    const panel = screen.getByRole('region', { name: 'rotation de la clé SSH de deploy' });
+    expect(within(panel).getByText(/authorized_keys/)).toBeInTheDocument();
+    await user.click(within(panel).getByRole('button', { name: 'faire tourner maintenant' }));
+    await waitFor(() => {
+      expect(RotationSocket.all[0]?.sent).toEqual([JSON.stringify({ type: 'start', ticket: 'tk-key' })]);
+    });
+    act(() => {
+      (RotationSocket.all[0] as RotationSocket).control({ type: 'rotation', outcome: 'succeeded' });
+    });
+    expect(within(panel).getByRole('status')).toHaveTextContent('Clé changée sur la cible');
+    vi.unstubAllGlobals();
+  });
+
+
+  it('pushes a password through a privileged account when Secrets Autopilot is entitled', async () => {
+    vi.stubGlobal('WebSocket', RotationSocket);
+    RotationSocket.all = [];
+    const ops = '0193a9b0-0000-7000-8000-00000000d003';
+    const app = '0193a9b0-0000-7000-8000-00000000d004';
+    let entitled = false;
+    const calls = server([
+      on('GET', `${base}/assets/${asset.id}`, () => ({ status: 200, body: asset })),
+      on('GET', `${base}/assets/${asset.id}/accounts?limit=500`, () => ({
+        status: 200,
+        body: { items: [{ ...account(ops, 'ops', true), privileged: true }, account(app, 'app', false)] },
+      })),
+      on('GET', `${base}/modules`, () => ({ status: 200, body: { items: [{ id: 'secrets-autopilot', entitled, configured: false }] } })),
+      on('GET', `${base}/accounts/${app}/rotations`, () => ({ status: 200, body: { items: [] } })),
+      on('POST', `${base}/accounts/${app}/rotations`, () => ({
+        status: 201,
+        body: {
+          rotation: { id: '0193a9b0-0000-7000-8000-00000000e004', account_id: app, requested_by: ORG.id, status: 'pending', created_at: '2026-11-21T10:00:00Z' },
+          ticket: 'tk-push',
+          expires_at: '2026-11-21T10:00:30Z',
+        },
+      })),
+    ]);
+    const user = userEvent.setup();
+    const view = renderApp(`/admin/assets/${asset.id}`);
+    // Without the entitlement, an account without a secret has nothing to rotate.
+    let row = (await screen.findByText('app')).closest('tr') as HTMLElement;
+    expect(within(row).queryByRole('button', { name: 'pousser' })).toBeNull();
+    view.unmount();
+    entitled = true;
+    renderApp(`/admin/assets/${asset.id}`);
+    row = (await screen.findByText('app')).closest('tr') as HTMLElement;
+    await user.click(await within(row).findByRole('button', { name: 'pousser' }));
+    const panel = screen.getByRole('region', { name: 'rotation du mot de passe de app' });
+    // No secret of its own: only the privileged account is offered.
+    expect(within(panel).getAllByRole('option').map((o) => o.textContent)).toEqual(['ops']);
+    expect(within(panel).getByText(/compte privilégié choisi/)).toBeInTheDocument();
+    await user.click(within(panel).getByRole('checkbox', { name: /créer le compte/ }));
+    await user.click(within(panel).getByRole('button', { name: 'faire tourner maintenant' }));
+    await waitFor(() => {
+      expect(RotationSocket.all[0]?.sent).toEqual([JSON.stringify({ type: 'start', ticket: 'tk-push' })]);
+    });
+    expect(calls.filter((c) => c.method === 'POST').map((c) => c.body)).toEqual([{ via_account_id: ops, create_account: true }]);
+    vi.unstubAllGlobals();
+  });
+
+  it('edits an asset and sends only what changed', async () => {
+    let current = { ...asset };
+    const calls = server([
+      on('GET', `${base}/assets/${asset.id}`, () => ({ status: 200, body: current })),
+      on('GET', `${base}/assets/${asset.id}/accounts?limit=500`, () => ({ status: 200, body: { items: [] } })),
+      on('PATCH', `${base}/assets/${asset.id}`, (c) => {
+        current = { ...current, ...(c.body as object), updated_at: '2026-11-18T08:00:00Z' };
+        return { status: 200, body: current };
+      }),
+    ]);
+    const user = userEvent.setup();
+    renderApp(`/admin/assets/${asset.id}`);
+    await user.click(await screen.findByRole('button', { name: 'modifier' }));
+    const form = screen.getByRole('form', { name: 'modifier l’asset' });
+    const name = within(form).getByLabelText('nom');
+    await user.clear(name);
+    await user.type(name, 'prd-web-02');
+    const port = within(form).getByLabelText('port ssh');
+    await user.clear(port);
+    await user.type(port, '2222');
+    await user.click(within(form).getByLabelText('sftp'));
+    await user.selectOptions(within(form).getByLabelText('nœud'), 'aucun nœud');
+    await user.click(within(form).getByRole('button', { name: /enregistrer/ }));
+    expect(await screen.findByRole('heading', { name: 'prd-web-02' })).toBeInTheDocument();
+    expect(calls.filter((c) => c.method === 'PATCH').map((c) => c.body)).toEqual([
+      {
+        name: 'prd-web-02',
+        node_id: '00000000-0000-0000-0000-000000000000',
+        protocols: [
+          { name: 'ssh', port: 2222 },
+          { name: 'sftp', port: 22 },
+        ],
+      },
+    ]);
+
+    // A platform that accepts none of the protocols starts from its defaults.
+    await user.click(screen.getByRole('button', { name: 'modifier' }));
+    const again = screen.getByRole('form', { name: 'modifier l’asset' });
+    await user.selectOptions(within(again).getByLabelText('plateforme'), 'PostgreSQL');
+    expect(within(again).getByLabelText('postgresql')).toBeChecked();
+    expect(within(again).getByLabelText('port postgresql')).toHaveValue(5432);
+    await user.click(within(again).getByLabelText('postgresql'));
+    expect(within(again).getByText('Choisissez au moins un protocole.')).toBeInTheDocument();
+    expect(within(again).getByRole('button', { name: /enregistrer/ })).toBeDisabled();
+    await user.click(within(again).getByRole('button', { name: 'annuler' }));
+    expect(calls.filter((c) => c.method === 'PATCH')).toHaveLength(1);
+  });
+
+  it('deletes a never-used asset after a confirmation, and explains why a used one stays', async () => {
+    let used = true;
+    const calls = server([
+      on('GET', `${base}/assets/${asset.id}`, () => ({ status: 200, body: asset })),
+      on('GET', `${base}/assets/${asset.id}/accounts?limit=500`, () => ({ status: 200, body: { items: [] } })),
+      on('DELETE', `${base}/assets/${asset.id}`, () => (used ? inUse('ASSET_IN_USE') : { status: 204 })),
+    ]);
+    const user = userEvent.setup();
+    renderApp(`/admin/assets/${asset.id}`);
+    await user.click(await screen.findByRole('button', { name: 'supprimer' }));
+    expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(0);
+    await user.click(screen.getByRole('button', { name: 'confirmer la suppression' }));
+    expect(await screen.findByText(/Cet asset a déjà servi/)).toBeInTheDocument();
+    used = false;
+    await user.click(screen.getByRole('button', { name: 'supprimer' }));
+    await user.click(screen.getByRole('button', { name: 'confirmer la suppression' }));
+    expect(await screen.findByRole('heading', { name: 'Assets' })).toBeInTheDocument();
+    expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(2);
+  });
+
+  it('shows what the gateways trusted and forgets it after a confirmation', async () => {
+    const fp = 'SHA256:' + Array.from({ length: 32 }, () => 'ab').join(':');
+    let current: Record<string, unknown> = {
+      ...asset,
+      platform: 'windows',
+      protocols: [{ name: 'rdp', port: 3389 }, { name: 'ssh', port: 22 }],
+      ssh_host_key_fingerprint: 'SHA256:q9Xk3lH0abcdefghijklmnopqrstuvwxyz0123456789',
+      rdp_certificate_fingerprint: fp,
+    };
+    const calls = server([
+      on('GET', `${base}/assets/${asset.id}`, () => ({ status: 200, body: current })),
+      on('GET', `${base}/assets/${asset.id}/accounts?limit=500`, () => ({ status: 200, body: { items: [] } })),
+      on('PATCH', `${base}/assets/${asset.id}`, () => {
+        current = { ...current, rdp_certificate_fingerprint: undefined };
+        return { status: 200, body: current };
+      }),
+    ]);
+    const user = userEvent.setup();
+    renderApp(`/admin/assets/${asset.id}`);
+    expect(await screen.findByText(fp)).toBeInTheDocument();
+    expect(screen.getByText(/^SHA256:q9Xk3lH0/)).toBeInTheDocument();
+    const forget = screen.getAllByRole('button', { name: 'oublier' });
+    expect(forget).toHaveLength(2);
+    await user.click(forget[1] as HTMLElement);
+    expect(calls.filter((c) => c.method === 'PATCH')).toHaveLength(0);
+    await user.click(screen.getByRole('button', { name: 'oublier le certificat ?' }));
+    await waitFor(() => {
+      expect(screen.queryByText(fp)).not.toBeInTheDocument();
+    });
+    expect(calls.filter((c) => c.method === 'PATCH').map((c) => c.body)).toEqual([{ forget_rdp_certificate: true }]);
+    expect(screen.getByText('pas encore vu : la première connexion le retiendra')).toBeInTheDocument();
+  });
+
+  it('edits and deletes accounts', async () => {
+    const root = '0193a9b0-0000-7000-8000-00000000d001';
+    const spare = '0193a9b0-0000-7000-8000-00000000d002';
+    let items = [account(root, 'root', true), account(spare, 'spare', false)];
+    const calls = server([
+      on('GET', `${base}/assets/${asset.id}`, () => ({ status: 200, body: asset })),
+      on('GET', `${base}/assets/${asset.id}/accounts?limit=500`, () => ({ status: 200, body: { items } })),
+      on('PATCH', `${base}/accounts/${root}`, (c) => {
+        items = items.map((a) => (a.id === root ? { ...a, ...(c.body as object) } : a));
+        return { status: 200, body: items[0] };
+      }),
+      on('DELETE', `${base}/accounts/${spare}`, () => {
+        items = items.filter((a) => a.id !== spare);
+        return { status: 204 };
+      }),
+    ]);
+    const user = userEvent.setup();
+    renderApp(`/admin/assets/${asset.id}`);
+    const row = (await screen.findByText('root')).closest('tr') as HTMLElement;
+    expect(within(row).getByRole('link', { name: 'se connecter' })).toHaveAttribute('href', '/connect/root%40prd-web-01');
+    await user.click(within(row).getByRole('button', { name: 'modifier' }));
+    const form = screen.getByRole('form', { name: 'modifier root' });
+    // A stored secret locks the type.
+    expect(within(form).getByLabelText('type')).toBeDisabled();
+    await user.click(within(form).getByLabelText('compte à privilèges'));
+    await user.type(within(form).getByLabelText('description'), 'admin');
+    await user.click(within(form).getByRole('button', { name: /enregistrer/ }));
+    await waitFor(() => {
+      expect(screen.queryByRole('form', { name: 'modifier root' })).not.toBeInTheDocument();
+    });
+    expect(calls.filter((c) => c.method === 'PATCH').map((c) => c.body)).toEqual([{ privileged: true, description: 'admin' }]);
+    expect(await within(row).findByText('oui')).toBeInTheDocument();
+
+    const spareRow = screen.getByText('spare').closest('tr') as HTMLElement;
+    await user.click(within(spareRow).getByRole('button', { name: 'supprimer' }));
+    await user.click(within(spareRow).getByRole('button', { name: 'supprimer spare ?' }));
+    await waitFor(() => {
+      expect(screen.queryByText('spare')).not.toBeInTheDocument();
+    });
+  });
+
+  it('creates an account with its password in one go, and retries only the secret when the vault fails', async () => {
+    const made = '0193a9b0-0000-7000-8000-00000000d009';
+    let items: ReturnType<typeof account>[] = [];
+    let vault = 0;
+    const calls = server([
+      on('GET', `${base}/assets/${asset.id}`, () => ({ status: 200, body: asset })),
+      on('GET', `${base}/assets/${asset.id}/accounts?limit=500`, () => ({ status: 200, body: { items } })),
+      on('POST', `${base}/assets/${asset.id}/accounts`, () => {
+        items = [account(made, 'deploy', false)];
+        return { status: 201, body: items[0] };
+      }),
+      on('PUT', `${base}/accounts/${made}/secret`, () => {
+        vault += 1;
+        if (vault === 1) return { status: 503, body: { type: 'about:blank', title: 'Secret store unavailable', status: 503, code: 'SECRETS_UNAVAILABLE' } };
+        items = [account(made, 'deploy', true)];
+        return { status: 204 };
+      }),
+    ]);
+    const user = userEvent.setup();
+    renderApp(`/admin/assets/${asset.id}`);
+    await user.click(await screen.findByRole('button', { name: '+ nouveau compte' }));
+    const form = screen.getByRole('form', { name: 'nouveau compte' });
+    await user.type(within(form).getByLabelText('compte'), 'deploy');
+    await user.type(within(form).getByLabelText('mot de passe'), 'Une-Phrase-Longue');
+    await user.click(within(form).getByRole('button', { name: /créer/ }));
+    expect(await within(form).findByText(/Le compte est créé, mais son secret/)).toBeInTheDocument();
+    expect(within(form).getByLabelText('compte')).toBeDisabled();
+    await user.click(within(form).getByRole('button', { name: /envoyer au coffre/ }));
+    await waitFor(() => {
+      expect(screen.queryByRole('form', { name: 'nouveau compte' })).not.toBeInTheDocument();
+    });
+    expect(calls.filter((c) => c.method === 'POST').map((c) => c.body)).toEqual([{ username: 'deploy', credential_type: 'password', privileged: false }]);
+    expect(calls.filter((c) => c.method === 'PUT').map((c) => c.body)).toEqual([{ password: 'Une-Phrase-Longue' }, { password: 'Une-Phrase-Longue' }]);
+  });
+
+  it('creates a token account with its token and the cluster authority', async () => {
+    const made = '0193a9b0-0000-7000-8000-00000000d00a';
+    const calls = server([
+      on('GET', `${base}/assets/${asset.id}`, () => ({ status: 200, body: asset })),
+      on('GET', `${base}/assets/${asset.id}/accounts?limit=500`, () => ({ status: 200, body: { items: [] } })),
+      on('POST', `${base}/assets/${asset.id}/accounts`, () => ({ status: 201, body: { ...account(made, 'deployer', false), credential_type: 'token' } })),
+      on('PUT', `${base}/accounts/${made}/secret`, () => ({ status: 204 })),
+    ]);
+    const user = userEvent.setup();
+    renderApp(`/admin/assets/${asset.id}`);
+    await user.click(await screen.findByRole('button', { name: '+ nouveau compte' }));
+    const form = screen.getByRole('form', { name: 'nouveau compte' });
+    await user.type(within(form).getByLabelText('compte'), 'deployer');
+    await user.selectOptions(within(form).getByLabelText('type'), 'token');
+    expect(within(form).queryByLabelText('mot de passe')).not.toBeInTheDocument();
+    await user.type(within(form).getByLabelText('jeton'), ' fake-cluster-token ');
+    await user.type(within(form).getByLabelText('autorité du serveur'), '-----BEGIN CERTIFICATE-----');
+    await user.click(within(form).getByRole('button', { name: /créer/ }));
+    await waitFor(() => {
+      expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(1);
+    });
+    expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ username: 'deployer', credential_type: 'token', privileged: false });
+    expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ token: 'fake-cluster-token', ca_certificate: '-----BEGIN CERTIFICATE-----\n' });
+  });
+
+  it('creates a certificate account without a secret', async () => {
+    const made = '0193a9b0-0000-7000-8000-00000000d00b';
+    const calls = server([
+      on('GET', `${base}/assets/${asset.id}`, () => ({ status: 200, body: asset })),
+      on('GET', `${base}/assets/${asset.id}/accounts?limit=500`, () => ({ status: 200, body: { items: [] } })),
+      on('POST', `${base}/assets/${asset.id}/accounts`, () => ({ status: 201, body: { ...account(made, 'app', false), credential_type: 'certificate' } })),
+    ]);
+    const user = userEvent.setup();
+    renderApp(`/admin/assets/${asset.id}`);
+    await user.click(await screen.findByRole('button', { name: '+ nouveau compte' }));
+    const form = screen.getByRole('form', { name: 'nouveau compte' });
+    await user.type(within(form).getByLabelText('compte'), 'app');
+    await user.selectOptions(within(form).getByLabelText('type'), 'certificate');
+    expect(within(form).getByText(/certificat émis par OpenBao/)).toBeInTheDocument();
+    // The subject the server must require names the organization (PT-07).
+    expect(within(form).getByText(`/O=BastionOS/CN=app/serialNumber=${ORG.id}`)).toBeInTheDocument();
+    expect(within(form).getByLabelText('mot de passe')).toHaveAttribute('placeholder', 'mot de passe facultatif (obligatoire pour Redis)');
+    await user.click(within(form).getByRole('button', { name: /créer/ }));
+    await waitFor(() => {
+      expect(screen.queryByRole('form', { name: 'nouveau compte' })).not.toBeInTheDocument();
+    });
+    expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ username: 'app', credential_type: 'certificate', privileged: false });
+    expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(0);
+  });
+
+  it('sets up the database authority and shows what to set on the server (ADR-0091)', async () => {
+    const pg = { ...asset, name: 'pg-prod', platform: 'postgresql', protocols: [{ name: 'postgresql', port: 5432 }] };
+    const ca = { certificate: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n', sha256: 'ab12', not_after: '2036-11-22T10:00:00Z' };
+    let set = false;
+    const calls = server([
+      on('GET', `${base}/assets/${asset.id}`, () => ({ status: 200, body: pg })),
+      on('GET', `${base}/assets/${asset.id}/accounts?limit=500`, () => ({
+        status: 200,
+        body: { items: [{ ...account('0193a9b0-0000-7000-8000-00000000d00c', 'app_cert', false), credential_type: 'certificate' }] },
+      })),
+      on('GET', `${base}/assets/${asset.id}/client-ca`, () =>
+        set ? { status: 200, body: ca } : { status: 404, body: { type: 'about:blank', title: 'Not found', status: 404, code: 'NOT_FOUND' } },
+      ),
+      on('POST', `${base}/assets/${asset.id}/client-ca`, () => {
+        set = true;
+        return { status: 200, body: { ...ca, created: true } };
+      }),
+      on('DELETE', `${base}/assets/${asset.id}/client-ca`, () => {
+        set = false;
+        return { status: 204 };
+      }),
+    ]);
+    const user = userEvent.setup();
+    renderApp(`/admin/assets/${asset.id}`);
+    const panel = await screen.findByRole('region', { name: 'mTLS : certificats clients' });
+    expect(await within(panel).findByText(/Pas encore d’autorité/)).toBeInTheDocument();
+    await user.click(within(panel).getByRole('button', { name: 'configurer le mTLS' }));
+    expect(await within(panel).findByText('ab12')).toBeInTheDocument();
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1);
+    // The server requires the account's subject, organization included.
+    const setup = within(panel).getByLabelText('PostgreSQL 14 et plus');
+    expect(setup.textContent).toContain("ssl_ca_file = 'bastionos-pg-prod-ca.pem'");
+    expect(setup.textContent).toContain('hostssl all "app_cert" all cert clientname=DN map=bastionos');
+    expect(setup.textContent).toContain(`bastionos "serialNumber=${ORG.id},CN=app_cert,O=BastionOS" "app_cert"`);
+    expect(within(panel).queryByLabelText('MySQL et MariaDB')).not.toBeInTheDocument();
+    expect(within(panel).getByRole('button', { name: 'télécharger l’autorité' })).toBeInTheDocument();
+    await user.click(within(panel).getByRole('button', { name: 'supprimer l’autorité' }));
+    await user.click(within(panel).getByRole('button', { name: /^confirmer : comptes certificat refusés/ }));
+    await waitFor(() => {
+      expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(1);
+    });
+    expect(await within(panel).findByRole('button', { name: 'configurer le mTLS' })).toBeInTheDocument();
+  });
+
+  it('shows no mTLS panel for an asset without a database protocol', async () => {
+    server([
+      on('GET', `${base}/assets/${asset.id}`, () => ({ status: 200, body: asset })),
+      on('GET', `${base}/assets/${asset.id}/accounts?limit=500`, () => ({ status: 200, body: { items: [] } })),
+    ]);
+    renderApp(`/admin/assets/${asset.id}`);
+    expect(await screen.findByRole('button', { name: '+ nouveau compte' })).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'mTLS : certificats clients' })).not.toBeInTheDocument();
+  });
+
+  it('locks the account type while it is being created, and unlocks it when creation fails', async () => {
+    server([
+      on('GET', `${base}/assets/${asset.id}`, () => ({ status: 200, body: asset })),
+      on('GET', `${base}/assets/${asset.id}/accounts?limit=500`, () => ({ status: 200, body: { items: [] } })),
+      on('POST', `${base}/assets/${asset.id}/accounts`, () => ({ status: 409, delay: 50, body: { type: 'about:blank', title: 'Conflict', status: 409, code: 'CONFLICT' } })),
+    ]);
+    const user = userEvent.setup();
+    renderApp(`/admin/assets/${asset.id}`);
+    await user.click(await screen.findByRole('button', { name: '+ nouveau compte' }));
+    const form = screen.getByRole('form', { name: 'nouveau compte' });
+    await user.type(within(form).getByLabelText('compte'), 'deploy');
+    await user.click(within(form).getByRole('button', { name: /créer/ }));
+    expect(within(form).getByLabelText('type')).toBeDisabled();
+    await waitFor(() => {
+      expect(within(form).getByLabelText('type')).toBeEnabled();
+    });
+    expect(within(form).queryByText(/Le compte est créé/)).not.toBeInTheDocument();
+  });
+
+  it('creates an asset with its first account and password', async () => {
+    const made = '0193a9b0-0000-7000-8000-00000000d009';
+    const calls = server([
+      on('POST', `${base}/assets`, () => ({ status: 201, body: asset })),
+      on('GET', `${base}/assets/${asset.id}`, () => ({ status: 200, body: asset })),
+      on('GET', `${base}/assets/${asset.id}/accounts?limit=500`, () => ({ status: 200, body: { items: [account(made, 'deploy', true)] } })),
+      on('POST', `${base}/assets/${asset.id}/accounts`, () => ({ status: 201, body: account(made, 'deploy', false) })),
+      on('PUT', `${base}/accounts/${made}/secret`, () => ({ status: 204 })),
+    ]);
+    const user = userEvent.setup();
+    renderApp('/admin/assets');
+    await user.click(await screen.findByRole('button', { name: '+ nouvel asset' }));
+    const form = screen.getByRole('form', { name: 'nouvel asset' });
+    await user.type(within(form).getByLabelText('nom'), 'prd-web-01');
+    await user.type(within(form).getByLabelText('adresse'), '10.0.0.11');
+    expect(within(form).queryByLabelText('mot de passe')).not.toBeInTheDocument();
+    await user.type(within(form).getByLabelText('compte'), 'deploy');
+    await user.type(within(form).getByLabelText('mot de passe'), 'Une-Phrase-Longue');
+    await user.click(within(form).getByRole('button', { name: /créer/ }));
+    expect(await screen.findByText('deploy')).toBeInTheDocument();
+    expect(calls.filter((c) => c.method === 'POST').map((c) => c.path)).toEqual([`${base}/assets`, `${base}/assets/${asset.id}/accounts`]);
+    expect(calls.find((c) => c.method === 'POST' && c.path.endsWith('/accounts'))?.body).toEqual({ username: 'deploy', credential_type: 'password', privileged: false });
+    expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ password: 'Une-Phrase-Longue' });
+  });
+
+  it('offers no delete without the permission on secrets', async () => {
+    server(
+      [
+        on('GET', `${base}/assets/${asset.id}`, () => ({ status: 200, body: asset })),
+        on('GET', `${base}/assets/${asset.id}/accounts?limit=500`, () => ({ status: 200, body: { items: [account('0193a9b0-0000-7000-8000-00000000d001', 'root', false)] } })),
+      ],
+      ['assets:read', 'assets:write', 'accounts:read', 'accounts:write'],
+    );
+    renderApp(`/admin/assets/${asset.id}`);
+    const row = (await screen.findByText('root')).closest('tr') as HTMLElement;
+    expect(within(row).getByRole('button', { name: 'modifier' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'supprimer' })).not.toBeInTheDocument();
+  });
+});
+
+describe('nodes', () => {
+  it('creates, moves and deletes nodes from the asset list', async () => {
+    const calls = server([
+      on('POST', `${base}/nodes`, () => ({ status: 201, body: { ...nodes[2], id: '0193a9b0-0000-7000-8000-00000000c009', name: 'bases' } })),
+      on('PATCH', `${base}/nodes/${nodes[1]?.id ?? ''}`, () => ({ status: 200, body: nodes[1] })),
+      on('DELETE', `${base}/nodes/${nodes[0]?.id ?? ''}`, () => inUse('NODE_NOT_EMPTY')),
+    ]);
+    const user = userEvent.setup();
+    renderApp('/admin/assets');
+    await user.click(await screen.findByRole('button', { name: 'gérer les nœuds' }));
+    const panel = screen.getByRole('region', { name: 'nœuds' });
+    const create = within(panel).getByRole('form', { name: 'nouveau nœud' });
+    await user.type(within(create).getByLabelText('nouveau nœud'), 'bases');
+    await user.selectOptions(within(create).getByLabelText('dans'), 'production');
+    await user.click(within(create).getByRole('button', { name: /créer/ }));
+    await waitFor(() => {
+      expect(calls.filter((c) => c.method === 'POST').map((c) => c.body)).toEqual([{ name: 'bases', parent_id: nodes[0]?.id }]);
+    });
+
+    // production/web moves to the top; it cannot go below itself.
+    const row = (text: string) => within(panel).getAllByText(text).find((e) => e.tagName === 'TD')?.closest('tr') as HTMLElement;
+    const web = row('production/web');
+    await user.click(within(web).getByRole('button', { name: 'renommer / déplacer' }));
+    const edit = within(panel).getByRole('form', { name: 'modifier le nœud web' });
+    const parent = within(edit).getByLabelText('dans');
+    expect(within(parent).queryByRole('option', { name: 'production/web' })).not.toBeInTheDocument();
+    await user.selectOptions(parent, '(racine)');
+    await user.click(within(edit).getByRole('button', { name: /enregistrer/ }));
+    await waitFor(() => {
+      expect(calls.filter((c) => c.method === 'PATCH').map((c) => c.body)).toEqual([{ parent_id: '00000000-0000-0000-0000-000000000000' }]);
+    });
+
+    const prod = row('production');
+    await user.click(within(prod).getByRole('button', { name: 'supprimer' }));
+    await user.click(within(prod).getByRole('button', { name: 'supprimer production ?' }));
+    expect(await within(panel).findByText(/Ce nœud contient encore/)).toBeInTheDocument();
+  });
+});

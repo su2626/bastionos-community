@@ -1,0 +1,25 @@
+# Build outputs
+/bin/
+/dist/
+web/dist/
+web/dist-demo/
+web/node_modules/
+*.test
+coverage.out
+sbom*.json
+
+# Local secrets: never commit
+deploy/compose/.secrets/
+*.pem
+*.key
+.env
+.env.*
+!.env.example
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+
+# Backups of the Compose stack (scripts/compose-backup.sh): data and secrets
+backups/

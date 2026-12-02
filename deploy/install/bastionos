@@ -1,0 +1,1284 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: BUSL-1.1
+# Copyright (c) 2026 Lefeuvre IT Systems
+# bastionos - installs and operates BastionOS on one Docker host (ADR-0095).
+#
+#   bastionos install   [--version V] [--yes]  asks the questions, writes the
+#                       configuration and the secrets, pulls, starts, checks
+#   bastionos upgrade   [V] [--no-backup]      backs up, takes the bundle and
+#                       the images of version V (default: the latest
+#                       stable one; "already up to date" when it runs)
+#   bastionos upgrade --edition enterprise|community [--bundle DIR]
+#                       swaps the control plane for the Enterprise one of
+#                       the same version, from the signed archive the
+#                       Control Center links to for the imported license
+#                       (or downloaded from the customer portal, --bundle),
+#                       and starts the premium modules the license names
+#                       (ADR-0117), or back to Community; no data is
+#                       touched (ADR-0098)
+#   bastionos upgrade --edition enterprise --dev-image IMAGE
+#                       test only: the Enterprise control plane IMAGE built
+#                       here with the devlicense tag (ADR-0081), which takes
+#                       a development license and nothing else
+#   bastionos status                           services, version, health,
+#                       certificate expiry
+#   bastionos apply                            starts again after an edit of
+#                       deploy/compose/.env, or after a new license was
+#                       imported (its premium modules)
+#   bastionos backup    [dir]                  PostgreSQL, OpenBao, objects,
+#                       encrypted secrets (ADR-0055)
+#   bastionos restore   <dir>                  into an empty installation
+#   bastionos admin-password [user]            sets a password (break-glass)
+#   bastionos certificate <crt> <key>          replaces the console's
+#                       certificate (ADR-0096)
+#   bastionos logs      [service...]           follows the logs
+#   bastionos compose   ...                    any docker compose command
+#   bastionos version
+#
+# It runs from the installation directory (default /var/dck/bastionos),
+# which holds only the deployment bundle: Compose files, the OpenBao
+# configuration, the operating scripts, the generated secrets and the
+# registry login. No source code is ever installed.
+#
+# Answers can be given in the environment instead of on the terminal
+# (BASTION_INSTALL_* below, BASTION_PUBLIC_URL, BASTION_OPENBAO_ADDR...);
+# --yes takes the default of every question nobody answered. The address
+# and HTTPS (ADR-0096): BASTION_INSTALL_HOST, BASTION_TLS_MODE
+# (letsencrypt, letsencrypt-dns, files, selfsigned, proxy),
+# BASTION_TLS_ACME_EMAIL, BASTION_TLS_DNS_PROVIDER with
+# BASTION_INSTALL_TLS_DNS_ENV (a file of NAME=value lines),
+# BASTION_INSTALL_TLS_CERT and BASTION_INSTALL_TLS_KEY, BASTION_HTTPS_PORT,
+# BASTION_HTTP_PORT.
+set -euo pipefail
+
+BASTION_HOME=${BASTION_HOME:-$(cd "$(dirname "$(readlink -f "$0")")" && pwd)}
+COMPOSE_DIR="$BASTION_HOME/deploy/compose"
+SECRETS="$COMPOSE_DIR/.secrets"
+ENV_FILE="$COMPOSE_DIR/.env"
+export DOCKER_CONFIG="${BASTION_DOCKER_CONFIG:-$BASTION_HOME/.docker}"
+DEFAULT_REGISTRY=ghcr.io/su2626/bastionos
+DEFAULT_PREMIUM_REGISTRY=ghcr.io/su2626/bastionos-premium
+# Where `bastionos upgrade --edition enterprise` asks for the archive's links
+# (BASTION_CONTROL_CENTER_URL in deploy/compose/.env replaces it).
+DEFAULT_CONTROL_CENTER=https://control.bastion-os.com
+
+# ------------------------------------------------------------------ output
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" in fr*) FR=1 ;; *) FR= ;; esac
+# t "English" "Français"
+t() { if [ -n "$FR" ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
+if [ -t 2 ]; then B=$'\033[1m' D=$'\033[2m' R=$'\033[31m' G=$'\033[32m' Y=$'\033[33m' N=$'\033[0m'; else B= D= R= G= Y= N=; fi
+say() { printf '%s\n' "$*" >&2; }
+step() { printf '\n%s==>%s %s%s%s\n' "$G" "$N" "$B" "$*" "$N" >&2; }
+warn() { printf '%s%s%s %s\n' "$Y" "$(t "warning:" "attention :")" "$N" "$*" >&2; }
+die() { printf '%s%s%s %s\n' "$R" "$(t "error:" "erreur :")" "$N" "$*" >&2; exit 1; }
+
+# ------------------------------------------------------------------ questions
+# The terminal, even under `curl | bash` (stdin is the script there).
+YES=${BASTION_INSTALL_YES:-}
+TTY=
+# A failed `exec` redirection would end the script: try it in a subshell.
+if [ -z "$YES" ] && (: </dev/tty) 2>/dev/null; then exec 3</dev/tty; TTY=1; fi
+
+# ask VAR "question" default: keeps VAR when the environment set it.
+ask() {
+  # Locals are prefixed: printf -v must reach the caller's variable, even
+  # one named like a local here.
+  local _v=$1 _q=$2 _d=${3:-} _r
+  if [ -n "${!_v+x}" ] && [ -n "${!_v}" ]; then return; fi
+  if [ -n "$TTY" ]; then
+    printf '%s%s%s%s: ' "$B" "$_q" "$N" "${_d:+ ${D}[${_d}]${N}}" >&2
+    IFS= read -r _r <&3 || _r=
+    printf -v "$_v" '%s' "${_r:-$_d}"
+  elif [ -n "$YES" ] || [ -n "$_d" ]; then
+    printf -v "$_v" '%s' "$_d"
+  else
+    die "$(t "no terminal to ask: set $_v" "pas de terminal pour demander : définissez $_v")"
+  fi
+}
+# ask_secret VAR "question": never echoed, never defaulted.
+ask_secret() {
+  local _v=$1 _q=$2 _r
+  if [ -n "${!_v:-}" ]; then return; fi
+  [ -n "$TTY" ] || die "$(t "no terminal to ask: set $_v" "pas de terminal pour demander : définissez $_v")"
+  printf '%s%s%s: ' "$B" "$_q" "$N" >&2
+  stty -echo <&3 2>/dev/null || true
+  IFS= read -r _r <&3 || _r=
+  stty echo <&3 2>/dev/null || true
+  printf '\n' >&2
+  printf -v "$_v" '%s' "$_r"
+}
+# ask_yn VAR "question" y|n -> VAR=yes|no
+ask_yn() {
+  local _v=$1 _q=$2 _d=$3 _yn
+  case "${!_v:-}" in yes|no) return ;; y|Y|o|O|true|1) printf -v "$_v" yes; return ;; n|N|false|0) printf -v "$_v" no; return ;; esac
+  while :; do
+    _yn=
+    ask _yn "$_q $(t "(y/n)" "(o/n)")" "$_d"
+    case $_yn in y|Y|yes|o|O|oui) printf -v "$_v" yes; return ;; n|N|no|non) printf -v "$_v" no; return ;; esac
+  done
+}
+# choose VAR "question" default option...  (option = value:label)
+choose() {
+  local _v=$1 _q=$2 _d=$3 _i=1 _o _c
+  shift 3
+  if [ -n "${!_v:-}" ]; then return; fi
+  say "$B$_q$N"
+  for _o in "$@"; do say "  $_i) ${_o#*:}"; _i=$((_i + 1)); done
+  while :; do
+    _c=
+    ask _c "$(t Choice Choix)" "$_d"
+    if [[ $_c =~ ^[0-9]+$ ]] && [ "$_c" -ge 1 ] && [ "$_c" -le $# ]; then
+      _o=${!_c}; printf -v "$_v" '%s' "${_o%%:*}"; return
+    fi
+  done
+}
+
+# ------------------------------------------------------------------ helpers
+compose() { (cd "$COMPOSE_DIR" && docker compose --progress quiet "$@"); }
+# compose_loud: the progress of pulls and starts is worth showing.
+compose_loud() { (cd "$COMPOSE_DIR" && docker compose "$@"); }
+envget() { [ -f "$ENV_FILE" ] && sed -n "s/^$1=//p" "$ENV_FILE" | tail -1; }
+envset() {
+  local k=$1 v=$2 tmp
+  tmp=$(mktemp "$COMPOSE_DIR/.env.XXXXXX")
+  if grep -q "^$k=" "$ENV_FILE"; then
+    awk -v k="$k" -v v="$v" 'BEGIN{FS=OFS="="} $1==k {print k "=" v; next} {print}' "$ENV_FILE" >"$tmp"
+  else
+    cat "$ENV_FILE" >"$tmp"; printf '%s=%s\n' "$k" "$v" >>"$tmp"
+  fi
+  chmod 600 "$tmp"; mv "$tmp" "$ENV_FILE"
+}
+installed() { [ -s "$ENV_FILE" ]; }
+# Installed from an air-gapped bundle: nothing is pulled.
+airgap() { [ "${BASTION_INSTALL_SOURCE:-$(envget BASTION_INSTALL_SOURCE)}" = airgap ]; }
+need_installed() { installed || die "$(t "BastionOS is not installed in $BASTION_HOME (run: bastionos install)" "BastionOS n'est pas installé dans $BASTION_HOME (lancez : bastionos install)")"; }
+# newer A B: A is a later version than B (1.10.0 > 1.9.2, 1.1.0 > 1.1.0-rc.1).
+newer() {
+  [ "$1" != "$2" ] || return 1
+  local a=${1%%-*} b=${2%%-*}
+  if [ "$a" = "$b" ]; then
+    # Same release: the one without a pre-release suffix is later.
+    case $1 in *-*) ;; *) return 0 ;; esac
+    case $2 in *-*) ;; *) return 1 ;; esac
+  fi
+  [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]
+}
+# latest_version: the latest stable version, BASTION_LATEST of the public
+# installer (moved at each release once its images and archive are out,
+# docs/deployment/RELEASING.md). BASTION_LATEST_URL replaces the address.
+LATEST_URL=${BASTION_LATEST_URL:-https://raw.githubusercontent.com/su2626/bastionos-install/main/install.sh}
+latest_version() {
+  local out
+  if command -v curl >/dev/null; then out=$(curl -fsSL --max-time 15 "$LATEST_URL" 2>/dev/null) || return 1
+  else out=$(wget -q -O - -T 15 "$LATEST_URL" 2>/dev/null) || return 1; fi
+  out=$(printf '%s\n' "$out" | sed -n 's/^BASTION_LATEST=\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' | head -1)
+  [ -n "$out" ] && printf '%s' "$out"
+}
+randpw() { od -An -N15 -tx1 /dev/urandom | tr -d ' \n'; }
+http_ok() {
+  if command -v curl >/dev/null; then curl -fsS -o /dev/null --max-time 5 "$1" 2>/dev/null
+  else wget -q -O /dev/null -T 5 "$1" 2>/dev/null; fi
+}
+# loopback [API|WEB]: the address that port listens on, as reached from
+# this host (its own BASTION_<x>_BIND_ADDR behind the HTTPS front).
+loopback() {
+  local a=
+  [ -z "${1:-}" ] || a=$(envget "BASTION_${1}_BIND_ADDR")
+  [ -n "$a" ] || a=$(envget BASTION_BIND_ADDR)
+  case $a in ""|0.0.0.0) echo 127.0.0.1 ;; *) echo "$a" ;; esac
+}
+
+check_prerequisites() {
+  command -v docker >/dev/null || die "$(t "Docker is required: https://docs.docker.com/engine/install/" "Docker est nécessaire : https://docs.docker.com/engine/install/")"
+  docker info >/dev/null 2>&1 || die "$(t "cannot talk to Docker (is it running, and may this user use it?)" "impossible de joindre Docker (démarré ? cet utilisateur y a-t-il droit ?)")"
+  local v
+  v=$(docker compose version --short 2>/dev/null) || die "$(t "Docker Compose v2 is required (docker compose)" "Docker Compose v2 est nécessaire (docker compose)")"
+  v=${v#v}
+  # !reset and !override in the Compose files: Compose 2.24 or later.
+  if [ "$(printf '%s\n2.24.0\n' "$v" | sort -V | head -1)" != 2.24.0 ]; then
+    die "$(t "Docker Compose $v is too old: 2.24 or later is required" "Docker Compose $v est trop ancien : il faut la 2.24 ou plus")"
+  fi
+  command -v openssl >/dev/null || die "$(t "openssl is required (certificates)" "openssl est nécessaire (certificats)")"
+}
+
+# ------------------------------------------------------------------ signatures
+# BastionOS's images are signed in CI with cosign, without a key: the
+# signature carries a certificate that names the workflow of the repository
+# that built the image (GitHub Actions OIDC), and it is written to the
+# public Sigstore logs. verify_image IMAGE checks it and prints the image's
+# digest reference, which is what is run next: a tag moved after the check
+# runs nothing. Versions published before signing (UNSIGNED_VERSIONS) pass
+# with a warning. BASTION_SKIP_IMAGE_SIGNATURE=1 skips the check (a mirror
+# that dropped the signatures): it is said each time.
+COSIGN_IMAGE=${BASTION_COSIGN_IMAGE:-ghcr.io/sigstore/cosign/cosign:v2.6.1@sha256:68839b7f13dac5a6744a5d8818e984dd39183374e37855c19e14d623d9bc9037}
+SIGNER_ISSUER=https://token.actions.githubusercontent.com
+UNSIGNED_VERSIONS="1.0.0"
+# signer_identity IMAGE TAG: the workflow run that must have signed IMAGE
+# pulled as TAG. The certificate names the ref the run built, and it must
+# be the ref of that tag (W4-WEBINSTALL-01): 1.4.0 only from the run of
+# v1.4.0, 1.4 from a run of a v1.4.x release, main from main. Otherwise a
+# tag moved by whoever holds the registry account to an older signed image
+# (a version with known flaws) or to a main build would pass. sha-<commit>
+# is built by main and release runs alike.
+signer_identity() {
+  local repo=bastionos ref v
+  case $1 in "${DEFAULT_PREMIUM_REGISTRY:-ghcr.io/su2626/bastionos-premium}"/*|*/bastionos-premium/*) repo=bastionos-premium ;; esac
+  v=${2//./[.]}
+  case ${2:-} in
+    main) ref='heads/main' ;;
+    [0-9]*.[0-9]*.[0-9]*) ref="tags/v$v" ;;
+    [0-9]*.[0-9]*) ref="tags/v$v[.][0-9]+" ;;
+    *) ref='(heads/main|tags/v[0-9][0-9.A-Za-z-]*)' ;;
+  esac
+  printf '^https://github[.]com/su2626/%s/[.]github/workflows/ci[.]yml@refs/%s$' "$repo" "$ref"
+}
+verify_image() {
+  local img=$1 ver=${2:-} name ref out tag=
+  name=${img%@*}
+  case ${name##*/} in *:*) tag=${name##*:}; name=${name%:*} ;; esac
+  ref=$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$img" 2>/dev/null | grep -F "$name@sha256:" | head -1) ||
+    die "$(t "$img has no registry digest: pull it first" "$img n'a pas d'empreinte de registre : tirez-la d'abord")"
+  if [ "${BASTION_SKIP_IMAGE_SIGNATURE:-}" = 1 ]; then
+    warn "$(t "signature of $ref not checked (BASTION_SKIP_IMAGE_SIGNATURE)" "signature de $ref non vérifiée (BASTION_SKIP_IMAGE_SIGNATURE)")"
+    printf '%s' "$ref"; return 0
+  fi
+  if [ -n "$ver" ] && [[ " $UNSIGNED_VERSIONS " == *" $ver "* ]]; then
+    warn "$(t "$ver was published before images were signed: $ref is not checked" "$ver a été publiée avant la signature des images : $ref n'est pas vérifiée")"
+    printf '%s' "$ref"; return 0
+  fi
+  # cosign's image runs as a non-root user by default, which cannot read
+  # the 0600 login: run it as the owner of DOCKER_CONFIG (root inside a
+  # rootless daemon, where the host user's files belong to root).
+  local as
+  as="$(id -u):$(id -g)"
+  if docker info -f '{{json .SecurityOptions}}' 2>/dev/null | grep -q rootless; then as=0:0; fi
+  if ! out=$(docker run --rm --user "$as" --tmpfs /tmp -e HOME=/tmp -e DOCKER_CONFIG=/docker -v "$DOCKER_CONFIG:/docker:ro" "$COSIGN_IMAGE" verify \
+      --certificate-oidc-issuer "$SIGNER_ISSUER" --certificate-identity-regexp "$(signer_identity "$name" "$tag")" \
+      -o text "$ref" 2>&1); then
+    say "$out"
+    die "$(t "the signature of $ref does not check: do not run this image" "la signature de $ref ne se vérifie pas : n'utilisez pas cette image")"
+  fi
+  printf '%s' "$ref"
+}
+
+# fetch_bundle REGISTRY VERSION DEST: the deployment bundle of a version,
+# copied out of its installer image (no source code in it, ADR-0095).
+fetch_bundle() {
+  local reg=$1 ver=$2 dest=$3 img cid
+  img="$reg/installer:$ver"
+  if [ -z "${BASTION_INSTALL_NO_PULL:-}" ] && ! airgap; then
+    docker pull -q "$img" >/dev/null || die "$(t "cannot pull $img (version, login?)" "impossible de tirer $img (version, connexion ?)")"
+    img=$(verify_image "$img" "$ver") || exit 1
+  fi
+  cid=$(docker create "$img" bundle) || die "$(t "image $img not found" "image $img introuvable")"
+  mkdir -p "$dest"
+  docker cp "$cid:/bundle/." "$dest" >/dev/null || { docker rm -f "$cid" >/dev/null; die "docker cp $img"; }
+  docker rm -f "$cid" >/dev/null
+}
+
+# place_bundle SRC: puts a bundle in the installation, keeping what belongs
+# to it (configuration, secrets, backups, login). The CLI is replaced by a
+# rename, never rewritten while it runs.
+place_bundle() {
+  local src=$1
+  [ -f "$src/bastionos" ] && [ -f "$src/deploy/compose/compose.yaml" ] || die "$(t "not a BastionOS bundle: $src" "ce n'est pas un bundle BastionOS : $src")"
+  # Files that left the bundle go too, except the installation's own.
+  if [ -d "$BASTION_HOME/deploy" ]; then
+    find "$BASTION_HOME/deploy" -type f ! -path "$SECRETS/*" ! -path "$ENV_FILE" \
+      ! -path "$COMPOSE_DIR/.env.*" -print | while read -r f; do
+        [ -e "$src/${f#"$BASTION_HOME"/}" ] || rm -f "$f"
+      done
+  fi
+  mkdir -p "$BASTION_HOME/deploy" "$BASTION_HOME/scripts"
+  cp -R "$src/deploy/." "$BASTION_HOME/deploy/"
+  cp -R "$src/scripts/." "$BASTION_HOME/scripts/"
+  [ ! -d "$src/docs" ] || { rm -rf "$BASTION_HOME/docs"; cp -R "$src/docs" "$BASTION_HOME/docs"; }
+  # From an air-gapped bundle, third-party images are loaded from an
+  # archive and have no registry digest on every image store: they are
+  # named by tag, as in the air-gapped bundle's own files (ADR-0066).
+  if airgap; then
+    find "$BASTION_HOME/deploy" -name 'compose*.yaml' ! -path "$SECRETS/*" | while read -r f; do
+      sed 's/^\([[:space:]]*image:[[:space:]]*[^$[:space:]][^[:space:]@]*\)@sha256:[0-9a-f]\{64\}[[:space:]]*$/\1/' "$f" >"$f.tmp"
+      mv "$f.tmp" "$f"
+    done
+  fi
+  cp "$src/bastionos" "$BASTION_HOME/.bastionos.new"
+  chmod 755 "$BASTION_HOME/.bastionos.new"
+  mv -f "$BASTION_HOME/.bastionos.new" "$BASTION_HOME/bastionos"
+}
+
+wait_healthy() {
+  local api web
+  api="http://$(loopback API):$(envget BASTION_API_PORT)/api/v1/system/health"
+  web="http://$(loopback WEB):$(envget BASTION_WEB_PORT)/api/v1/system/health"
+  for _ in $(seq 60); do
+    if http_ok "$api" && http_ok "$web"; then return 0; fi
+    sleep 2
+  done
+  return 1
+}
+
+# ------------------------------------------------------------------ install
+# compose_files OPENBAO PREMIUM DEMOS TLS_MODE [EDITION [MODULES]]
+# MODULES=yes: the premium modules of the Enterprise archive (ADR-0117),
+# which replace those of the registry.
+compose_files() {
+  local f=compose.yaml:compose.registry.yaml
+  [ "$1" = external ] && f="$f:compose.external-openbao.yaml"
+  if [ "${5:-community}" = enterprise ] && [ "${6:-no}" = yes ]; then
+    f="$f:compose.premium.yaml"
+  elif [ "$2" = yes ]; then
+    f="$f:compose.premium.yaml:compose.premium-registry.yaml"
+  fi
+  [ "$3" = yes ] && f="$f:compose.demo-ldap.yaml"
+  case ${4:-proxy} in proxy) ;; *) f="$f:compose.tls.yaml" ;; esac
+  [ "${5:-community}" != enterprise ] || f="$f:compose.enterprise.yaml"
+  [ "${5:-community}" != enterprise ] || [ "${6:-no}" != yes ] || f="$f:compose.enterprise-modules.yaml"
+  printf '%s' "$f"
+}
+# The compose files of this installation, from its .env.
+installed_compose_files() {
+  local m=no
+  [ -z "$(envget BASTION_ENTERPRISE_MODULES_IMAGES)" ] || m=yes
+  compose_files "$(envget BASTION_INSTALL_OPENBAO)" "$(envget BASTION_INSTALL_PREMIUM)" "$(envget BASTION_INSTALL_DEMOS)" "$(envget BASTION_TLS_MODE)" "$(edition)" "$m"
+}
+# The control plane's edition: community unless upgrade --edition enterprise ran.
+edition() { local e; e=$(envget BASTION_EDITION); printf '%s' "${e:-community}"; }
+
+# ------------------------------------------------------------------ HTTPS
+# The console's address and its certificate (ADR-0096). The address is the
+# one users type: it is BASTION_PUBLIC_URL, the relying party of passkeys,
+# the base of SSO redirects, and the name on the certificate.
+is_ipv4() { [[ $1 =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; }
+is_dns_name() { [[ $1 =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$ ]]; }
+TLS_DNS_LINES=
+
+address_questions() {
+  local guess
+  guess=$(hostname -f 2>/dev/null || hostname)
+  say "$D$(t "The address users type to open the console, as it will be on the certificate: a DNS name such as bastion.example.com (an IP address for a trial only)." "L'adresse que les utilisateurs tapent pour ouvrir la console, telle qu'elle figurera sur le certificat : un nom DNS comme bastion.exemple.fr (une adresse IP pour un essai seulement).")$N"
+  ask BASTION_INSTALL_HOST "$(t "Address of the bastion" "Adresse du bastion")" "$guess"
+  BASTION_INSTALL_HOST=${BASTION_INSTALL_HOST#*://}
+  BASTION_INSTALL_HOST=${BASTION_INSTALL_HOST%%/*}
+  BASTION_INSTALL_HOST=$(printf '%s' "$BASTION_INSTALL_HOST" | tr 'A-Z' 'a-z')
+  is_dns_name "$BASTION_INSTALL_HOST" || is_ipv4 "$BASTION_INSTALL_HOST" ||
+    die "$(t "not a host name: $BASTION_INSTALL_HOST (no port, no path)" "ce n'est pas un nom de machine : $BASTION_INSTALL_HOST (sans port ni chemin)")"
+
+  say ""
+  say "$(t "The console needs HTTPS (session cookie, security keys, single sign-on)." "La console a besoin de HTTPS (cookie de session, clés de sécurité, authentification unique).")"
+  choose BASTION_TLS_MODE "$(t "Certificate of https://$BASTION_INSTALL_HOST" "Certificat de https://$BASTION_INSTALL_HOST")" 4 \
+    "letsencrypt:$(t "Let's Encrypt, automatic: this host is reachable from the Internet on ports 80 and 443" "Let's Encrypt, automatique : cette machine est joignable depuis Internet sur les ports 80 et 443")" \
+    "letsencrypt-dns:$(t "Let's Encrypt through your DNS: host not exposed, the installer needs an API key of your DNS provider" "Let's Encrypt par votre DNS : machine non exposée, il faut une clé d'API de votre hébergeur DNS")" \
+    "files:$(t "Your own certificate: PEM files from your internal PKI or a certificate authority" "Votre certificat : fichiers PEM de votre PKI interne ou d'une autorité de certification")" \
+    "selfsigned:$(t "Self-signed, for a trial only: browsers warn, security keys may be refused" "Autosigné, pour un essai seulement : les navigateurs avertissent, les clés de sécurité peuvent être refusées")" \
+    "proxy:$(t "An existing reverse proxy carries the certificate (nginx, Nginx Proxy Manager, Traefik...)" "Un reverse proxy existant porte le certificat (nginx, Nginx Proxy Manager, Traefik...)")"
+  case $BASTION_TLS_MODE in letsencrypt|letsencrypt-dns|files|selfsigned|proxy) ;; *) die "BASTION_TLS_MODE: $BASTION_TLS_MODE ?" ;; esac
+
+  case $BASTION_TLS_MODE in
+    letsencrypt|letsencrypt-dns)
+      is_dns_name "$BASTION_INSTALL_HOST" && [[ $BASTION_INSTALL_HOST == *.* ]] ||
+        die "$(t "Let's Encrypt needs a public DNS name, not $BASTION_INSTALL_HOST" "Let's Encrypt demande un nom DNS public, pas $BASTION_INSTALL_HOST")"
+      ask BASTION_TLS_ACME_EMAIL "$(t "E-mail of the Let's Encrypt account (expiry notices)" "E-mail du compte Let's Encrypt (avis d'expiration)")" ""
+      [[ $BASTION_TLS_ACME_EMAIL == ?*@?*.?* ]] || die "$(t "not an e-mail address: $BASTION_TLS_ACME_EMAIL" "ce n'est pas une adresse e-mail : $BASTION_TLS_ACME_EMAIL")"
+      ;;
+  esac
+  case $BASTION_TLS_MODE in
+    letsencrypt)
+      say "$D$(t "$BASTION_INSTALL_HOST must point to this host in the public DNS, and ports 80 and 443 reach it from the Internet. The certificate is renewed automatically." "$BASTION_INSTALL_HOST doit pointer vers cette machine dans le DNS public, et les ports 80 et 443 l'atteindre depuis Internet. Le certificat est renouvelé automatiquement.")$N"
+      ;;
+    letsencrypt-dns)
+      say "$D$(t "Codes and variables of each provider: https://go-acme.github.io/lego/dns/ (ovh, cloudflare, gandiv5, route53, azuredns, ionos...)" "Codes et variables de chaque hébergeur : https://go-acme.github.io/lego/dns/ (ovh, cloudflare, gandiv5, route53, azuredns, ionos...)")$N"
+      ask BASTION_TLS_DNS_PROVIDER "$(t "DNS provider code" "Code de l'hébergeur DNS")" ""
+      [[ $BASTION_TLS_DNS_PROVIDER =~ ^[a-z0-9]+$ ]] || die "$(t "not a provider code: $BASTION_TLS_DNS_PROVIDER" "ce n'est pas un code d'hébergeur : $BASTION_TLS_DNS_PROVIDER")"
+      dns_credentials
+      ;;
+    files)
+      ask BASTION_INSTALL_TLS_CERT "$(t "Certificate file (PEM, the chain with the certificate first)" "Fichier du certificat (PEM, la chaîne avec le certificat en premier)")" ""
+      ask BASTION_INSTALL_TLS_KEY "$(t "Private key file (PEM, unencrypted)" "Fichier de la clé privée (PEM, non chiffrée)")" ""
+      check_certificate "$BASTION_INSTALL_TLS_CERT" "$BASTION_INSTALL_TLS_KEY" "$BASTION_INSTALL_HOST"
+      ;;
+    selfsigned)
+      warn "$(t "a self-signed certificate is for a trial: every browser warns, and some refuse security keys. Choose another mode for real users." "un certificat autosigné sert à un essai : tous les navigateurs avertissent, et certains refusent les clés de sécurité. Choisissez un autre mode pour de vrais utilisateurs.")"
+      ;;
+  esac
+
+  if [ "$BASTION_TLS_MODE" = proxy ]; then
+    ask BASTION_PUBLIC_URL "$(t "Console URL, as users open it" "URL de la console, telle que les utilisateurs l'ouvrent")" "https://$BASTION_INSTALL_HOST"
+    BASTION_PUBLIC_URL=${BASTION_PUBLIC_URL%/}
+    case $BASTION_PUBLIC_URL in https://*|http://localhost*|http://127.0.0.1*) ;; http://*) warn "$(t "without https://, sign-in works only from this host" "sans https://, la connexion ne marche que depuis cette machine")" ;; *) die "URL ?" ;; esac
+    ask BASTION_BIND_ADDR "$(t "Host address the ports listen on (0.0.0.0: every interface)" "Adresse d'écoute des ports (0.0.0.0 : toutes les interfaces)")" 0.0.0.0
+    ask BASTION_WEB_PORT "$(t "Console port (the reverse proxy's target)" "Port de la console (cible du reverse proxy)")" 8081
+  else
+    ask BASTION_HTTPS_PORT "$(t "HTTPS port" "Port HTTPS")" 443
+    if [ "$BASTION_TLS_MODE" = letsencrypt ]; then
+      ask BASTION_HTTP_PORT "$(t "HTTP port (Let's Encrypt's check, and redirect to HTTPS)" "Port HTTP (contrôle de Let's Encrypt, et redirection vers HTTPS)")" 80
+    else
+      ask BASTION_HTTP_PORT "$(t "HTTP port (redirect to HTTPS)" "Port HTTP (redirection vers HTTPS)")" 80
+    fi
+    [[ $BASTION_HTTPS_PORT =~ ^[0-9]+$ && $BASTION_HTTP_PORT =~ ^[0-9]+$ ]] || die "port ?"
+    [ "$BASTION_TLS_MODE" != letsencrypt ] || [ "$BASTION_HTTP_PORT" = 80 ] ||
+      warn "$(t "Let's Encrypt checks on port 80 of the Internet: forward it to port $BASTION_HTTP_PORT here" "Let's Encrypt contrôle par le port 80 depuis Internet : redirigez-le vers le port $BASTION_HTTP_PORT ici")"
+    BASTION_PUBLIC_URL="https://$BASTION_INSTALL_HOST"
+    [ "$BASTION_HTTPS_PORT" = 443 ] || BASTION_PUBLIC_URL="$BASTION_PUBLIC_URL:$BASTION_HTTPS_PORT"
+    ask BASTION_BIND_ADDR "$(t "Host address the ports listen on (0.0.0.0: every interface)" "Adresse d'écoute des ports (0.0.0.0 : toutes les interfaces)")" 0.0.0.0
+    # The console in clear stays on this host: HTTPS is the way in.
+    ask BASTION_WEB_PORT "$(t "Local port of the console behind HTTPS (127.0.0.1 only)" "Port local de la console derrière HTTPS (127.0.0.1 seulement)")" 8081
+  fi
+  say "$D$(t "Console" "Console") : $BASTION_PUBLIC_URL$N"
+}
+
+# The DNS provider's variables (NAME=value), kept in .secrets/tls/dns.env.
+dns_credentials() {
+  local _l
+  if [ -n "${BASTION_INSTALL_TLS_DNS_ENV:-}" ]; then
+    [ -s "$BASTION_INSTALL_TLS_DNS_ENV" ] || die "$(t "no such file" "fichier introuvable") : $BASTION_INSTALL_TLS_DNS_ENV"
+    TLS_DNS_LINES=$(grep -v '^[[:space:]]*\(#\|$\)' "$BASTION_INSTALL_TLS_DNS_ENV")
+  else
+    [ -n "$TTY" ] || die "$(t "no terminal to ask: set BASTION_INSTALL_TLS_DNS_ENV (a file of NAME=value lines)" "pas de terminal pour demander : définissez BASTION_INSTALL_TLS_DNS_ENV (un fichier de lignes NOM=valeur)")"
+    say "$(t "Variables of $BASTION_TLS_DNS_PROVIDER, one NAME=value per line (hidden), an empty line to finish:" "Variables de $BASTION_TLS_DNS_PROVIDER, une par ligne NOM=valeur (masquée), une ligne vide pour finir :")"
+    while :; do
+      stty -echo <&3 2>/dev/null || true
+      IFS= read -r _l <&3 || _l=
+      stty echo <&3 2>/dev/null || true
+      [ -n "$_l" ] || break
+      [[ $_l =~ ^[A-Z][A-Z0-9_]*=. ]] || { warn "$(t "expected NAME=value" "attendu NOM=valeur")"; continue; }
+      TLS_DNS_LINES+="$_l"$'\n'
+      say "  ${_l%%=*}"
+    done
+  fi
+  [ -n "$TLS_DNS_LINES" ] || die "$(t "no variable for $BASTION_TLS_DNS_PROVIDER" "aucune variable pour $BASTION_TLS_DNS_PROVIDER")"
+  while IFS= read -r _l; do
+    [ -z "$_l" ] || [[ $_l =~ ^[A-Z][A-Z0-9_]*=. ]] || die "$(t "not a NAME=value line in the DNS variables" "ligne qui n'est pas NOM=valeur dans les variables DNS")"
+  done <<<"$TLS_DNS_LINES"
+}
+
+# check_certificate CERT KEY HOST: a PEM chain and its key, valid for HOST.
+check_certificate() {
+  local crt=$1 key=$2 host=$3 a b
+  [ -s "$crt" ] || die "$(t "no such file" "fichier introuvable") : $crt"
+  [ -s "$key" ] || die "$(t "no such file" "fichier introuvable") : $key"
+  openssl x509 -in "$crt" -noout 2>/dev/null || die "$(t "not a PEM certificate" "pas un certificat PEM") : $crt"
+  a=$(openssl x509 -in "$crt" -noout -pubkey 2>/dev/null) || true
+  b=$(openssl pkey -in "$key" -pubout -passin pass: 2>/dev/null) ||
+    die "$(t "cannot read the key (PEM, without a passphrase)" "impossible de lire la clé (PEM, sans phrase de passe)") : $key"
+  [ -n "$a" ] && [ "$a" = "$b" ] || die "$(t "the key does not match the certificate" "la clé ne correspond pas au certificat")"
+  if is_ipv4 "$host"; then
+    openssl x509 -in "$crt" -noout -checkip "$host" 2>/dev/null | grep -q 'does match' ||
+      die "$(t "the certificate is not valid for $host" "le certificat n'est pas valable pour $host")"
+  else
+    openssl x509 -in "$crt" -noout -checkhost "$host" 2>/dev/null | grep -q 'does match' ||
+      die "$(t "the certificate is not valid for $host" "le certificat n'est pas valable pour $host")"
+  fi
+  openssl x509 -in "$crt" -noout -checkend 0 >/dev/null 2>&1 || die "$(t "the certificate has expired" "le certificat a expiré")"
+  openssl x509 -in "$crt" -noout -checkend $((30 * 86400)) >/dev/null 2>&1 ||
+    warn "$(t "the certificate expires within 30 days" "le certificat expire dans moins de 30 jours")"
+}
+
+# Puts the certificate files in .secrets/tls once the secrets exist; the
+# tls container runs as their owner (tls_user).
+tls_materials() {
+  local dir="$SECRETS/tls"
+  [ "$BASTION_TLS_MODE" != proxy ] || return 0
+  mkdir -p "$dir" "$SECRETS/tls-acme"; chmod 700 "$dir" "$SECRETS/tls-acme"
+  case $BASTION_TLS_MODE in
+    files)
+      install -m 644 "$BASTION_INSTALL_TLS_CERT" "$dir/console.crt"
+      install -m 600 "$BASTION_INSTALL_TLS_KEY" "$dir/console.key"
+      ;;
+    selfsigned) selfsigned_certificate "$BASTION_INSTALL_HOST" ;;
+    letsencrypt-dns)
+      (umask 077; printf '%s\n' "$TLS_DNS_LINES" | grep -v '^$' >"$dir/dns.env")
+      ;;
+  esac
+}
+selfsigned_certificate() {
+  local host=$1 dir="$SECRETS/tls" san
+  if is_ipv4 "$host"; then san="IP:$host"; else san="DNS:$host"; fi
+  (umask 077
+   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 -sha256 \
+     -subj "/CN=$host/O=BastionOS self-signed" -addext "subjectAltName=$san" \
+     -addext "basicConstraints=critical,CA:FALSE" -addext "extendedKeyUsage=serverAuth" \
+     -keyout "$dir/console.key" -out "$dir/console.crt" >/dev/null 2>&1) ||
+    die "$(t "could not generate the self-signed certificate" "impossible de générer le certificat autosigné")"
+  chmod 644 "$dir/console.crt"
+}
+# uid:gid of the tls container: the owner of the files it reads, since it
+# has no capability (no DAC_OVERRIDE). With rootless Docker the installing
+# user is root inside the containers.
+tls_user() {
+  if [ "$(id -u)" = 0 ] || docker info --format '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless; then
+    echo 0:0
+  else
+    echo "$(id -u):$(id -g)"
+  fi
+}
+tls_fingerprint() { openssl x509 -in "$SECRETS/tls/console.crt" -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2; }
+
+# The HTTPS front answers on this host (ADR-0096); with a certificate
+# browsers trust, the chain is checked too (Let's Encrypt may need a
+# minute to issue it).
+tls_check() {
+  local mode host port tries=1 i
+  mode=$(envget BASTION_TLS_MODE)
+  case ${mode:-proxy} in proxy) return 0 ;; esac
+  command -v curl >/dev/null || return 0
+  host=$(envget BASTION_TLS_HOST); port=$(envget BASTION_HTTPS_PORT)
+  local args=(-fsS -o /dev/null --max-time 10 --noproxy '*' --resolve "$host:$port:127.0.0.1" "https://$host:$port/healthz")
+  curl -k "${args[@]}" 2>/dev/null || { warn "$(t "HTTPS does not answer on port $port: bastionos logs tls" "HTTPS ne répond pas sur le port $port : bastionos logs tls")"; return 1; }
+  case $mode in
+    selfsigned) curl --cacert "$SECRETS/tls/console.crt" "${args[@]}" 2>/dev/null ;;
+    files) curl "${args[@]}" 2>/dev/null ||
+             warn "$(t "this host does not trust the certificate's authority (normal for an internal PKI: users' browsers must)" "cette machine ne fait pas confiance à l'autorité du certificat (normal pour une PKI interne : les navigateurs des utilisateurs, si)")" ;;
+    letsencrypt|letsencrypt-dns)
+      tries=${BASTION_INSTALL_ACME_WAIT:-18}
+      for ((i = 0; i < tries; i++)); do
+        curl "${args[@]}" 2>/dev/null && return 0
+        sleep 5
+      done
+      warn "$(t "the Let's Encrypt certificate is not there yet: check DNS, ports and bastionos logs tls" "le certificat Let's Encrypt n'est pas encore là : vérifiez le DNS, les ports et bastionos logs tls")"
+      ;;
+  esac
+  return 0
+}
+
+openbao_questions() {
+  say ""
+  say "$(t "BastionOS keeps every account secret in OpenBao (Transit keys, AppRole sign-in)." "BastionOS garde tous les secrets des comptes dans OpenBao (clés Transit, connexion AppRole).")"
+  choose BASTION_INSTALL_OPENBAO "$(t "Which OpenBao?" "Quel OpenBao ?")" 1 \
+    "bundled:$(t "Bundled: started here, unsealed by a key kept on this host (trials, small sites)" "Livré : démarré ici, descellé par une clé gardée sur cette machine (essais, petits sites)")" \
+    "external:$(t "Existing: an OpenBao your team operates (recommended in production)" "Existant : un OpenBao opéré par votre équipe (recommandé en production)")"
+  [ "$BASTION_INSTALL_OPENBAO" = external ] || return 0
+
+  say ""
+  say "$(t "Your OpenBao team creates, with the policies in" "Votre équipe OpenBao crée, avec les politiques de") $BASTION_HOME/deploy/openbao/policies/ :"
+  say "  - $(t "the mounts" "les montages") bastionos-kv (kv v2), bastionos-transit (transit), bastionos-pki (pki)"
+  say "  - $(t "one AppRole per component" "un AppRole par composant") : bastionos-controlplane, bastionos-ssh-gateway, bastionos-db-gateway"
+  say "  $(t "Details" "Détails") : $BASTION_HOME/docs/OPENBAO.md"
+  ask BASTION_OPENBAO_ADDR "$(t "OpenBao address (https://...)" "Adresse d'OpenBao (https://...)")" ""
+  case $BASTION_OPENBAO_ADDR in https://*) ;; *) die "$(t "OpenBao must be reached over https://" "OpenBao doit être joint en https://")" ;; esac
+  BASTION_OPENBAO_ADDR=${BASTION_OPENBAO_ADDR%/}
+  ask BASTION_OPENBAO_NAMESPACE "$(t "Namespace (empty: none)" "Namespace (vide : aucun)")" "-"
+  [ "$BASTION_OPENBAO_NAMESPACE" != - ] || BASTION_OPENBAO_NAMESPACE=
+  ask BASTION_OPENBAO_AUTH_MOUNT "$(t "AppRole mount" "Montage AppRole")" approle
+  ask BASTION_OPENBAO_KV_MOUNT "$(t "KV v2 mount" "Montage KV v2")" bastionos-kv
+  ask BASTION_OPENBAO_TRANSIT_MOUNT "$(t "Transit mount" "Montage Transit")" bastionos-transit
+  ask BASTION_OPENBAO_PKI_MOUNT "$(t "PKI mount (database client certificates; - for none)" "Montage PKI (certificats clients des bases ; - pour aucun)")" bastionos-pki
+  [ "$BASTION_OPENBAO_PKI_MOUNT" != - ] || BASTION_OPENBAO_PKI_MOUNT=
+
+  # The authority that signs OpenBao's certificate.
+  mkdir -p "$SECRETS"
+  ask BASTION_INSTALL_OPENBAO_CA "$(t "File of the CA that signs OpenBao's certificate (empty: read it from the server)" "Fichier de l'autorité qui signe le certificat d'OpenBao (vide : le lire sur le serveur)")" "-"
+  if [ "$BASTION_INSTALL_OPENBAO_CA" != - ]; then
+    [ -s "$BASTION_INSTALL_OPENBAO_CA" ] || die "$(t "no such file" "fichier introuvable") : $BASTION_INSTALL_OPENBAO_CA"
+    openssl x509 -in "$BASTION_INSTALL_OPENBAO_CA" -noout 2>/dev/null || die "$(t "not a PEM certificate" "pas un certificat PEM") : $BASTION_INSTALL_OPENBAO_CA"
+    install -m 644 "$BASTION_INSTALL_OPENBAO_CA" "$SECRETS/openbao_ca.pem"
+  else
+    local hp chain last
+    hp=${BASTION_OPENBAO_ADDR#https://}; hp=${hp%%/*}
+    case $hp in *:*) ;; *) hp="$hp:443" ;; esac
+    chain=$(openssl s_client -connect "$hp" -servername "${hp%:*}" -showcerts </dev/null 2>/dev/null |
+      sed -n '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/p') || true
+    [ -n "$chain" ] || die "$(t "could not read the certificate of $hp" "impossible de lire le certificat de $hp")"
+    # The last certificate the server sends is the closest to the root.
+    last=$(printf '%s\n' "$chain" | awk '/BEGIN/{c=""} {c=c $0 "\n"} /END/{l=c} END{printf "%s", l}')
+    say "$(t "The server sent this authority:" "Le serveur a envoyé cette autorité :")"
+    printf '%s' "$last" | openssl x509 -noout -subject -issuer -enddate -fingerprint -sha256 | sed 's/^/  /' >&2
+    local trust=${BASTION_INSTALL_TRUST_OPENBAO_CA:-}
+    ask_yn trust "$(t "Is it the authority your team uses (compare the fingerprint)?" "Est-ce bien l'autorité de votre équipe (comparez l'empreinte) ?")" n
+    [ "$trust" = yes ] || die "$(t "give the CA file instead (BASTION_INSTALL_OPENBAO_CA)" "donnez plutôt le fichier de l'autorité (BASTION_INSTALL_OPENBAO_CA)")"
+    printf '%s' "$last" >"$SECRETS/openbao_ca.pem"
+    chmod 644 "$SECRETS/openbao_ca.pem"
+  fi
+
+  local c var
+  for c in controlplane ssh-gateway db-gateway; do
+    var=BASTION_INSTALL_${c//-/_}
+    var=${var^^}
+    if [ -s "$SECRETS/openbao_${c}_role_id" ] && [ -s "$SECRETS/openbao_${c}_secret_id" ] && [ -z "${!var:-}" ]; then continue; fi
+    local rid="${var}_ROLE_ID" sid="${var}_SECRET_ID"
+    ask "$rid" "role_id bastionos-$c" ""
+    [ -n "${!rid}" ] || die "role_id bastionos-$c ?"
+    ask_secret "$sid" "secret_id bastionos-$c $(t "(hidden)" "(masqué)")"
+    [ -n "${!sid}" ] || die "secret_id bastionos-$c ?"
+    (umask 022; printf '%s' "${!rid}" >"$SECRETS/openbao_${c}_role_id"; printf '%s' "${!sid}" >"$SECRETS/openbao_${c}_secret_id")
+    # Read by the non-root containers through Compose secrets.
+    chmod 644 "$SECRETS/openbao_${c}_role_id" "$SECRETS/openbao_${c}_secret_id"
+  done
+}
+
+write_env() {
+  local tmp
+  tmp=$(mktemp "$COMPOSE_DIR/.env.XXXXXX")
+  {
+    echo "# BastionOS installation, written by \`bastionos install\` on $(date -u +%Y-%m-%dT%H:%M:%SZ)."
+    echo "# Edit, then run \`bastionos apply\`. Every variable is described in"
+    echo "# the headers of compose.yaml and its overlays."
+    echo "COMPOSE_PROJECT_NAME=bastionos"
+    echo "COMPOSE_PATH_SEPARATOR=:"
+    echo "COMPOSE_FILE=$(compose_files "$BASTION_INSTALL_OPENBAO" "$BASTION_INSTALL_PREMIUM" "$BASTION_INSTALL_DEMOS" "$BASTION_TLS_MODE")"
+    echo
+    echo "# Images and version (bastionos upgrade changes them)."
+    echo "BASTION_REGISTRY=$REGISTRY"
+    echo "BASTION_VERSION=$VERSION"
+    echo "BASTION_PREMIUM_REGISTRY=$PREMIUM_REGISTRY"
+    echo "BASTION_PREMIUM_VERSION=$VERSION"
+    echo
+    echo "# How users reach BastionOS."
+    echo "BASTION_PUBLIC_URL=$BASTION_PUBLIC_URL"
+    echo "BASTION_SSH_PUBLIC_HOST=$BASTION_INSTALL_HOST"
+    echo "BASTION_DB_PUBLIC_HOST=$BASTION_INSTALL_HOST"
+    echo "BASTION_BIND_ADDR=$BASTION_BIND_ADDR"
+    echo "BASTION_WEB_PORT=$BASTION_WEB_PORT"
+    echo "BASTION_API_PORT=$BASTION_API_PORT"
+    echo "BASTION_SSH_PORT=$BASTION_SSH_PORT"
+    echo "BASTION_RDP_PORT=$BASTION_RDP_PORT"
+    echo
+    echo "# HTTPS of the console (ADR-0096): letsencrypt, letsencrypt-dns, files,"
+    echo "# selfsigned (compose.tls.yaml), or proxy (an existing reverse proxy)."
+    echo "BASTION_TLS_MODE=$BASTION_TLS_MODE"
+    if [ "$BASTION_TLS_MODE" != proxy ]; then
+      echo "BASTION_TLS_HOST=$BASTION_INSTALL_HOST"
+      echo "BASTION_HTTPS_PORT=$BASTION_HTTPS_PORT"
+      echo "BASTION_HTTP_PORT=$BASTION_HTTP_PORT"
+      echo "BASTION_TLS_BIND_ADDR=$BASTION_BIND_ADDR"
+      echo "BASTION_TLS_USER=$(tls_user)"
+      echo "BASTION_WEB_BIND_ADDR=127.0.0.1"
+      echo "BASTION_API_BIND_ADDR=127.0.0.1"
+      echo "BASTION_TLS_ACME_EMAIL=${BASTION_TLS_ACME_EMAIL:-}"
+      echo "BASTION_TLS_DNS_PROVIDER=${BASTION_TLS_DNS_PROVIDER:-}"
+      echo "BASTION_TLS_ACME_CA_SERVER=${BASTION_TLS_ACME_CA_SERVER:-}"
+    fi
+    echo
+    echo "# Installer choices."
+    echo "BASTION_INSTALL_SOURCE=${BASTION_INSTALL_SOURCE:-registry}"
+    echo "# Twice a day, read BASTION_LATEST of the public installer to tell administrators a"
+    echo "# newer release is out (ADR-0107); false: no outbound call at all."
+    if airgap; then echo "BASTION_UPDATE_CHECK=false"; else echo "BASTION_UPDATE_CHECK=true"; fi
+    echo "BASTION_INSTALL_OPENBAO=$BASTION_INSTALL_OPENBAO"
+    echo "BASTION_INSTALL_PREMIUM=$BASTION_INSTALL_PREMIUM"
+    echo "BASTION_INSTALL_DEMOS=$BASTION_INSTALL_DEMOS"
+    if [ "$BASTION_INSTALL_OPENBAO" = external ]; then
+      echo
+      echo "# Existing OpenBao (compose.external-openbao.yaml)."
+      echo "BASTION_OPENBAO_ADDR=$BASTION_OPENBAO_ADDR"
+      echo "BASTION_OPENBAO_NAMESPACE=$BASTION_OPENBAO_NAMESPACE"
+      echo "BASTION_OPENBAO_AUTH_MOUNT=$BASTION_OPENBAO_AUTH_MOUNT"
+      echo "BASTION_OPENBAO_KV_MOUNT=$BASTION_OPENBAO_KV_MOUNT"
+      echo "BASTION_OPENBAO_TRANSIT_MOUNT=$BASTION_OPENBAO_TRANSIT_MOUNT"
+      echo "BASTION_OPENBAO_PKI_MOUNT=$BASTION_OPENBAO_PKI_MOUNT"
+    fi
+  } >"$tmp"
+  chmod 600 "$tmp"
+  mv "$tmp" "$ENV_FILE"
+}
+
+cmd_install() {
+  local VERSION=${BASTION_INSTALL_VERSION:-} REGISTRY=${BASTION_INSTALL_REGISTRY:-$DEFAULT_REGISTRY}
+  local PREMIUM_REGISTRY=${BASTION_INSTALL_PREMIUM_REGISTRY:-$DEFAULT_PREMIUM_REGISTRY}
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --version) VERSION=$2; shift 2 ;;
+      --registry) REGISTRY=$2; shift 2 ;;
+      --premium-registry) PREMIUM_REGISTRY=$2; shift 2 ;;
+      --yes|-y) YES=1 TTY=; shift ;;
+      *) die "install: $1 ?" ;;
+    esac
+  done
+  check_prerequisites
+  installed && die "$(t "already installed in $BASTION_HOME: use bastionos upgrade, or edit deploy/compose/.env and run bastionos apply" "déjà installé dans $BASTION_HOME : utilisez bastionos upgrade, ou modifiez deploy/compose/.env puis bastionos apply")"
+  [ -f "$COMPOSE_DIR/compose.yaml" ] || die "$(t "no bundle in $BASTION_HOME (use install.sh)" "pas de bundle dans $BASTION_HOME (utilisez install.sh)")"
+  [ -n "$VERSION" ] || VERSION=$(cat "$BASTION_HOME/VERSION" 2>/dev/null || true)
+  [ -n "$VERSION" ] || die "--version ?"
+
+  say "${B}BastionOS $VERSION$N  →  $BASTION_HOME"
+  step "$(t "Address and HTTPS" "Adresse et HTTPS")"
+  address_questions
+  ask BASTION_API_PORT "$(t "API port" "Port de l'API")" 8080
+  ask BASTION_SSH_PORT "$(t "SSH port of the gateway" "Port SSH de la passerelle")" 2222
+  ask BASTION_RDP_PORT "$(t "RDP port of the gateway (mstsc, Remmina)" "Port RDP de la passerelle (mstsc, Remmina)")" 3389
+
+  step "OpenBao"
+  openbao_questions
+
+  step "$(t "Options" "Options")"
+  # The premium modules come with the Enterprise archive, for the modules
+  # the license names (ADR-0117): no question. BASTION_INSTALL_PREMIUM=yes
+  # takes them from the premium registry instead, for development (its
+  # packages are private).
+  case ${BASTION_INSTALL_PREMIUM:-no} in yes|y|Y|o|O|true|1) BASTION_INSTALL_PREMIUM=yes ;; *) BASTION_INSTALL_PREMIUM=no ;; esac
+  ask_yn BASTION_INSTALL_DEMOS "$(t "Demonstration directory (OpenLDAP with sample people, never in production)?" "Annuaire de démonstration (OpenLDAP avec des personnes fictives, jamais en production) ?")" n
+
+  step "$(t "Configuration and secrets" "Configuration et secrets")"
+  write_env
+  "$BASTION_HOME/scripts/dev-secrets.sh" >/dev/null
+  chmod 700 "$SECRETS"
+  tls_materials
+  say "$ENV_FILE"
+  say "$SECRETS/ $(t "(back it up: bastionos backup)" "(à sauvegarder : bastionos backup)")"
+
+  # The demonstration directory's files must exist before the stack
+  # starts: its overlay mounts them.
+  [ "$BASTION_INSTALL_DEMOS" != yes ] || demos
+  start_stack
+
+  step "$(t "First administrator" "Premier administrateur")"
+  local user=${BASTION_INSTALL_ADMIN_USER:-admin} pw=${BASTION_INSTALL_ADMIN_PASSWORD:-} shown=
+  ask_secret_optional pw "$(t "Password of $user (empty: generate one)" "Mot de passe de $user (vide : en générer un)")"
+  [ -n "$pw" ] || { pw=$(randpw); shown=1; }
+  local out
+  out=$(printf '%s\n' "$pw" | compose exec -T controlplane service admin set-password --username "$user" 2>&1) ||
+    { say "$out"; die "$(t "could not set the password of $user" "impossible de définir le mot de passe de $user")"; }
+
+  summary "$user" "${shown:+$pw}"
+  link_command
+}
+
+# Optional hidden answer: empty is allowed.
+ask_secret_optional() {
+  local var=$1
+  [ -z "${!var:-}" ] || return 0
+  [ -n "$TTY" ] || return 0
+  ask_secret "$@"
+}
+
+# Third-party images are pinned by digest: pulled once. BastionOS's own
+# follow their tag (main, 1.4), so they are pulled each time, and their
+# signature is checked.
+pull_images() {
+  local reg preg img
+  compose pull --quiet --policy missing || return 1
+  reg=$(envget BASTION_REGISTRY); preg=$(envget BASTION_PREMIUM_REGISTRY)
+  for img in $(compose config --images); do
+    case $img in
+      "$reg"/*|"$preg"/*)
+        docker pull -q "$img" >/dev/null || return 1
+        # Signed by the workflow of its repository (verify_image); the
+        # stack then runs the tag pulled here, never pulled again.
+        verify_image "$img" "${img##*:}" >/dev/null || return 1 ;;
+    esac
+  done
+}
+
+start_stack() {
+  step "$(t "Images" "Images")"
+  if [ -z "${BASTION_INSTALL_NO_PULL:-}" ] && ! airgap; then
+    pull_images || die "$(t "pull failed (login, version, network?)" "le téléchargement a échoué (connexion, version, réseau ?)")"
+  fi
+  if [ "$(envget BASTION_INSTALL_OPENBAO)" = external ]; then
+    step "$(t "Checking the existing OpenBao" "Vérification de l'OpenBao existant")"
+    compose run --rm --no-deps controlplane openbao check ||
+      die "$(t "OpenBao check failed: address, CA, mounts or AppRoles (fix them in deploy/compose/.env and .secrets/, then bastionos apply)" "la vérification d'OpenBao a échoué : adresse, autorité, montages ou AppRoles (corrigez deploy/compose/.env et .secrets/, puis bastionos apply)")"
+  fi
+  step "$(t "Starting" "Démarrage")"
+  compose_loud up -d --no-build --remove-orphans --wait --wait-timeout "${BASTION_INSTALL_WAIT:-600}" ||
+    die "$(t "the stack did not become healthy: bastionos status, bastionos logs" "la stack n'est pas devenue saine : bastionos status, bastionos logs")"
+  wait_healthy || die "$(t "the API does not answer: bastionos logs controlplane web" "l'API ne répond pas : bastionos logs controlplane web")"
+  tls_check || true
+  say "${G}$(t "healthy" "en bonne santé")$N"
+}
+
+demos() {
+  step "$(t "Demonstration directory" "Annuaire de démonstration")"
+  BASTION_COMPOSE="docker compose" bash -c 'cd "$1" && "$2"' _ "$COMPOSE_DIR" "$BASTION_HOME/scripts/demo-ldap.sh" | sed 's/^/  /' >&2
+}
+
+summary() {
+  local user=$1 pw=$2 host
+  host=$(envget BASTION_SSH_PUBLIC_HOST)
+  step "$(t "BastionOS is running" "BastionOS fonctionne")"
+  cat >&2 <<EOF
+  $(t "Console" "Console")          $(envget BASTION_PUBLIC_URL)
+  $(tls_summary "$host")
+  SSH              ssh -p $(envget BASTION_SSH_PORT) '<$(t user utilisateur)>#<$(t account compte)>@<asset>'@$host
+  RDP              $host:$(rdp=$(envget BASTION_RDP_PORT); echo "${rdp:-3389}") ($(t "a .rdp file from My access" "fichier .rdp depuis Mes accès"))
+  $(t "Administrator" "Administrateur")    $user
+EOF
+  if [ -n "$pw" ]; then
+    say "  $(t "Password" "Mot de passe")     $B$pw$N"
+    say "  $Y$(t "Shown once: change it at first sign-in, then enrol a second factor." "Affiché une seule fois : changez-le à la première connexion, puis enrôlez un second facteur.")$N"
+  fi
+  cat >&2 <<EOF
+
+  bastionos status          $(t "state and health" "état et santé")
+  bastionos backup          $(t "backup (keep its passphrase in a vault)" "sauvegarde (rangez sa phrase de passe dans un coffre)")
+  bastionos upgrade         $(t "upgrade to the latest version" "mise à jour vers la dernière version")
+
+  Enterprise                $(t "import the license (Settings > License), then: bastionos upgrade --edition enterprise" "importez la licence (Paramètres > Licence), puis : bastionos upgrade --edition enterprise")
+                            $(t "(the Enterprise functions and the premium modules of the license)" "(les fonctions Enterprise et les modules premium de la licence)")
+EOF
+  if [ "$(envget BASTION_INSTALL_OPENBAO)" = bundled ]; then
+    say ""
+    warn "$(t "the bundled OpenBao unseals itself with a key kept in $SECRETS: back it up, and use your own OpenBao in production." "l'OpenBao livré se descelle avec une clé gardée dans $SECRETS : sauvegardez-la, et utilisez votre propre OpenBao en production.")"
+  fi
+}
+
+tls_summary() {
+  local host=$1
+  case $(envget BASTION_TLS_MODE) in
+    letsencrypt|letsencrypt-dns) printf '%-17s%s' HTTPS "$(t "Let's Encrypt, renewed automatically" "Let's Encrypt, renouvelé automatiquement")" ;;
+    files) printf '%-17s%s' HTTPS "$(t "your certificate (replace it with: bastionos certificate <crt> <key>)" "votre certificat (à remplacer par : bastionos certificate <crt> <key>)")" ;;
+    selfsigned) printf '%-17s%s' HTTPS "$(t "self-signed, SHA-256" "autosigné, SHA-256") $(tls_fingerprint)" ;;
+    *) printf '%-17s%s' "$(t "Reverse proxy to" "Reverse proxy vers")" "http://$host:$(envget BASTION_WEB_PORT)  ($(t "WebSockets on" "WebSockets sur") /terminal/ws, /sql/ws)" ;;
+  esac
+}
+
+# bastionos certificate CRT KEY: replaces the console's certificate (mode
+# files; a self-signed installation switches to it).
+cmd_certificate() {
+  need_installed
+  [ $# -eq 2 ] || die "certificate <$(t "certificate.pem" "certificat.pem")> <$(t "key.pem" "cle.pem")>"
+  local mode host
+  mode=$(envget BASTION_TLS_MODE)
+  case $mode in files|selfsigned) ;; *) die "$(t "the certificate is managed by ${mode:-the reverse proxy} here" "le certificat est géré par ${mode:-le reverse proxy} ici")" ;; esac
+  host=$(envget BASTION_TLS_HOST)
+  check_certificate "$1" "$2" "$host"
+  install -m 644 "$1" "$SECRETS/tls/console.crt.new"
+  install -m 600 "$2" "$SECRETS/tls/console.key.new"
+  mv -f "$SECRETS/tls/console.crt.new" "$SECRETS/tls/console.crt"
+  mv -f "$SECRETS/tls/console.key.new" "$SECRETS/tls/console.key"
+  [ "$mode" = files ] || envset BASTION_TLS_MODE files
+  compose up -d --no-build --force-recreate --wait tls
+  tls_check || true
+  say "${G}$(t "certificate in place" "certificat en place")$N"
+}
+
+# link_command: makes `bastionos` reachable by name. The command lives in the
+# installation directory; a link is made in /usr/local/bin when it can be
+# written (root), else in ~/.local/bin (a user of the docker group, rootless
+# Docker). A file that is not a link is never replaced. When no link can be
+# made, or its directory is not in PATH, the full path is said.
+link_command() {
+  local self="$BASTION_HOME/bastionos" d at=
+  # Root: both /usr/local/bin and /usr/bin, so that any root shell finds it
+  # (su, sudo -i, SSH: some lack /usr/local/bin). Otherwise ~/.local/bin.
+  for d in /usr/local/bin /usr/bin; do
+    [ -d "$d" ] && [ -w "$d" ] || continue
+    [ ! -e "$d/bastionos" ] || [ -L "$d/bastionos" ] || continue
+    ln -sfn "$self" "$d/bastionos" 2>/dev/null || continue
+    at=$d
+  done
+  if [ -z "$at" ] && [ -n "${HOME:-}" ] && mkdir -p "$HOME/.local/bin" 2>/dev/null &&
+    { [ ! -e "$HOME/.local/bin/bastionos" ] || [ -L "$HOME/.local/bin/bastionos" ]; } &&
+    ln -sfn "$self" "$HOME/.local/bin/bastionos" 2>/dev/null; then
+    at=$HOME/.local/bin
+  fi
+  if [ -z "$at" ]; then
+    warn "$(t "the command is $self (no link could be made: sudo ln -s $self /usr/bin/bastionos)" "la commande est $self (aucun lien n'a pu être créé : sudo ln -s $self /usr/bin/bastionos)")"
+  else
+    case ":$PATH:" in
+      *":$at:"*) say "$(t "command: bastionos (→ $self)" "commande : bastionos (→ $self)")" ;;
+      *) warn "$(t "$at is not in PATH: open a new session, or run $self" "$at n'est pas dans le PATH : ouvrez une nouvelle session, ou lancez $self")" ;;
+    esac
+  fi
+}
+
+# ------------------------------------------------------------------ operate
+cmd_apply() {
+  need_installed
+  check_prerequisites
+  # An upgrade started by an earlier CLI loaded the archive but named only
+  # its control plane: the other Enterprise images are named here.
+  [ "$(edition)" != enterprise ] || enterprise_env_loaded
+  # The premium modules of the Enterprise archive (ADR-0117).
+  enterprise_modules_env
+  envset COMPOSE_FILE "$(installed_compose_files)"
+  # Installed before the update check (ADR-0107): an air-gapped host
+  # never makes the outbound call.
+  if airgap && [ -z "$(envget BASTION_UPDATE_CHECK)" ]; then envset BASTION_UPDATE_CHECK false; fi
+  "$BASTION_HOME/scripts/dev-secrets.sh" >/dev/null
+  start_stack
+  enterprise_modules_sync
+  link_command
+}
+
+cmd_upgrade() {
+  need_installed
+  check_prerequisites
+  local target= backup=yes to_edition= bundle= devimage=
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --no-backup) backup=no; shift ;;
+      --yes|-y) YES=1 TTY=; shift ;;
+      --edition) [ $# -ge 2 ] || die "upgrade --edition enterprise|community"; to_edition=$2; shift 2 ;;
+      --edition=*) to_edition=${1#--edition=}; shift ;;
+      --bundle) [ $# -ge 2 ] || die "upgrade --bundle DIR"; bundle=$(readlink -f "$2"); shift 2 ;;
+      --bundle=*) bundle=$(readlink -f "${1#--bundle=}"); shift ;;
+      --dev-image) [ $# -ge 2 ] || die "upgrade --dev-image IMAGE"; devimage=$2; shift 2 ;;
+      --dev-image=*) devimage=${1#--dev-image=}; shift ;;
+      -*) die "upgrade: $1 ?" ;;
+      *) target=$1; shift ;;
+    esac
+  done
+  case $to_edition in ""|enterprise|community) ;; *) die "upgrade --edition enterprise|community" ;; esac
+  [ -z "$devimage" ] || { [ "$to_edition" = enterprise ] && [ -z "$bundle" ]; } ||
+    die "$(t "--dev-image goes with --edition enterprise, without --bundle" "--dev-image va avec --edition enterprise, sans --bundle")"
+  [ -z "$bundle" ] || [ -d "$bundle" ] || die "$(t "--bundle: no directory $bundle" "--bundle : pas de dossier $bundle")"
+  local current reg
+  current=$(envget BASTION_VERSION)
+  reg=$(envget BASTION_REGISTRY)
+  if [ -n "$to_edition" ]; then
+    [ -z "$target" ] || [ "$target" = "$current" ] ||
+      die "$(t "--edition keeps the version: upgrade to $target first, then change the edition" "--edition garde la version : mettez d'abord à jour en $target, puis changez d'édition")"
+    change_edition "$to_edition" "$backup" "$bundle" "$devimage"
+    return
+  fi
+  # No version: the latest stable one, unless this host follows main or a
+  # build (sha-...), which is pulled again.
+  if [ -z "$target" ]; then
+    case $current in
+      [0-9]*)
+        airgap && die "$(t "air-gapped installation: name the version of the bundle, bastionos upgrade <version> --bundle ..." "installation hors ligne : donnez la version du bundle, bastionos upgrade <version> --bundle ...")"
+        local latest
+        latest=$(latest_version) ||
+          die "$(t "cannot read the latest version from $LATEST_URL: name it, bastionos upgrade <version>" "impossible de lire la dernière version sur $LATEST_URL : donnez-la, bastionos upgrade <version>")"
+        if ! newer "$latest" "$current"; then
+          say "${G}$(t "already up to date: $current (latest: $latest)" "déjà à jour : $current (dernière version : $latest)")$N"
+          link_command
+          return 0
+        fi
+        target=$latest ;;
+      *) target=$current ;;
+    esac
+  fi
+  say "${B}BastionOS $current → $target$N"
+  # Enterprise: the archive of the new version first. A refusal (license
+  # expired, revoked, of another installation) changes nothing: the
+  # installation keeps running its version.
+  if [ "$(edition)" = enterprise ]; then
+    step "$(t "Enterprise archive $target" "Archive Enterprise $target")"
+    enterprise_fetch "$target" "$bundle"
+  fi
+  upgrade_backup "$backup"
+  step "$(t "Bundle $target" "Bundle $target")"
+  local tmp
+  tmp=$(mktemp -d "$BASTION_HOME/.bundle.XXXXXX")
+  fetch_bundle "$reg" "$target" "$tmp" || { rm -rf "$tmp"; exit 1; }
+  # The previous bundle is kept to go back by hand.
+  rm -rf "$BASTION_HOME/.previous"
+  mkdir -p "$BASTION_HOME/.previous"
+  cp -R "$BASTION_HOME/deploy" "$BASTION_HOME/scripts" "$BASTION_HOME/bastionos" "$BASTION_HOME/.previous/"
+  rm -rf "$BASTION_HOME/.previous/deploy/compose/.secrets"
+  printf '%s\n' "$current" >"$BASTION_HOME/.previous/VERSION"
+  place_bundle "$tmp"
+  rm -rf "$tmp"
+  printf '%s\n' "$target" >"$BASTION_HOME/VERSION"
+  envset BASTION_VERSION "$target"
+  [ "$(envget BASTION_PREMIUM_VERSION)" != "$current" ] || envset BASTION_PREMIUM_VERSION "$target"
+  if [ "$(edition)" = enterprise ]; then
+    enterprise_load
+    enterprise_env
+  fi
+  # Overlays the installer chose stay chosen.
+  envset COMPOSE_FILE "$(installed_compose_files)"
+  # New secrets of the new version; the others are kept.
+  "$BASTION_HOME/scripts/dev-secrets.sh" >/dev/null
+  if [ "$(envget BASTION_TLS_MODE)" != proxy ] && [ -n "$(envget BASTION_TLS_MODE)" ]; then
+    mkdir -p "$SECRETS/tls-acme"; chmod 700 "$SECRETS/tls-acme"
+    [ -n "$(envget BASTION_TLS_USER)" ] || envset BASTION_TLS_USER "$(tls_user)"
+  fi
+  # The new CLI finishes the job (it may know more than this one).
+  exec "$BASTION_HOME/bastionos" apply
+}
+
+upgrade_backup() {
+  [ "$1" = yes ] || return 0
+  [ -n "$TTY" ] || [ -n "${BASTION_BACKUP_PASSPHRASE_FILE:-}" ] ||
+    die "$(t "the backup before the upgrade needs its passphrase: run in a terminal, set BASTION_BACKUP_PASSPHRASE_FILE, or pass --no-backup" "la sauvegarde avant la mise à jour demande sa phrase de passe : lancez dans un terminal, définissez BASTION_BACKUP_PASSPHRASE_FILE, ou passez --no-backup")"
+  step "$(t "Backup before the upgrade" "Sauvegarde avant la mise à jour")"
+  cmd_backup
+}
+
+# ------------------------------------------------------------------ editions
+# The Enterprise control plane comes as a signed archive (ADR-0098): the
+# Control Center checks the imported license (valid, Enterprise, bound to
+# this installation) and answers links that live 15 minutes; without
+# Internet access, the customer portal gives the same three files. The
+# running control plane checks the manifest's signature against the
+# release key compiled into it, then the archive's SHA-256, before
+# anything is loaded.
+# The archive holds the Enterprise control plane (ENTERPRISE_IMAGE) and,
+# from 1.2, the other Enterprise images (ENTERPRISE_OTHERS, "name=id"
+# words): the SSH gateway with the remote gateways' listeners, the relay
+# entry, the site connector and the access relay (ADR-0111).
+ENTERPRISE_DIR= ENTERPRISE_ARCHIVE= ENTERPRISE_IMAGE= ENTERPRISE_ID= ENTERPRISE_OTHERS=
+
+# enterprise_fetch VERSION [BUNDLE]: downloads (or takes from BUNDLE) and
+# verifies the archive of VERSION.
+enterprise_fetch() {
+  local ver=$1 bundle=${2:-} out line name id cc user v run
+  # The files are written as this user: root in the container is this user
+  # under rootless Docker.
+  user="$(id -u):$(id -g)"
+  docker info -f '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless && user=0:0
+  run=(run --rm --no-deps -T --user "$user")
+  for v in HTTPS_PROXY https_proxy NO_PROXY no_proxy; do
+    [ -z "${!v:-}" ] || run+=(-e "$v=${!v}")
+  done
+  if [ -n "$bundle" ]; then
+    ENTERPRISE_DIR=$bundle
+    out=$(compose "${run[@]}" -v "$bundle:/release:ro" controlplane license release verify --version "$ver" /release) ||
+      die "$(t "the files in $bundle are not a signed Enterprise release of $ver: nothing was changed" "les fichiers de $bundle ne sont pas une version Enterprise $ver signée : rien n'a été changé")"
+  else
+    ENTERPRISE_DIR=$(mktemp -d "$BASTION_HOME/.enterprise.XXXXXX")
+    cc=$(envget BASTION_CONTROL_CENTER_URL || true)
+    out=$(compose "${run[@]}" -v "$ENTERPRISE_DIR:/release" controlplane license release fetch \
+      --control-center "${cc:-$DEFAULT_CONTROL_CENTER}" --version "$ver" --out /release) || {
+      rm -rf "$ENTERPRISE_DIR"
+      die "$(t "no Enterprise archive: nothing was changed, the installation keeps running" "pas d'archive Enterprise : rien n'a été changé, l'installation continue de tourner")"
+    }
+  fi
+  ENTERPRISE_ARCHIVE= ENTERPRISE_IMAGE= ENTERPRISE_ID= ENTERPRISE_OTHERS=
+  while read -r line; do
+    if [ -z "$ENTERPRISE_ARCHIVE" ]; then ENTERPRISE_ARCHIVE="$ENTERPRISE_DIR/${line#* }"; continue; fi
+    name=${line% *} id=${line#* }
+    case $name in
+      bastionos/controlplane-enterprise:*) ENTERPRISE_IMAGE=$name ENTERPRISE_ID=$id ;;
+      bastionos/*-enterprise:*) ENTERPRISE_OTHERS="$ENTERPRISE_OTHERS $name=$id" ;;
+    esac
+  done <<<"$out"
+  [ -n "$ENTERPRISE_IMAGE" ] && [ -f "$ENTERPRISE_ARCHIVE" ] || die "$(t "the archive holds no Enterprise control plane" "l'archive ne contient pas de plan de contrôle Enterprise")"
+  say "$(t "verified:" "vérifiée :") ${ENTERPRISE_ARCHIVE##*/}"
+}
+
+# enterprise_load: docker load of the verified archive, then its image is
+# checked to be the manifest's.
+enterprise_load() {
+  docker load -q -i "$ENTERPRISE_ARCHIVE" >/dev/null || die "docker load ${ENTERPRISE_ARCHIVE##*/}"
+  local pair
+  for pair in "$ENTERPRISE_IMAGE=$ENTERPRISE_ID" $ENTERPRISE_OTHERS; do
+    [ "$(docker image inspect -f '{{.Id}}' "${pair%%=*}" 2>/dev/null)" = "${pair#*=}" ] ||
+      die "$(t "the loaded image is not the manifest's: ${pair%%=*}" "l'image chargée n'est pas celle du manifeste : ${pair%%=*}")"
+  done
+  # A downloaded archive is not kept (a bundle given by hand is).
+  case $ENTERPRISE_DIR in "$BASTION_HOME"/.enterprise.*) rm -rf "$ENTERPRISE_DIR" ;; esac
+}
+
+# enterprise_env: the Enterprise images in the environment of compose,
+# BASTION_ENTERPRISE_<SERVICE>_IMAGE. One the archive does not hold (a test
+# image, an archive before 1.2) is left empty: that service runs its
+# Community image.
+enterprise_env() {
+  local svc var pair
+  envset BASTION_ENTERPRISE_CONTROLPLANE_IMAGE "$ENTERPRISE_IMAGE"
+  for svc in ssh-gateway db-gateway relay-entry site-connector access-relay $PREMIUM_MODULES; do
+    var="BASTION_ENTERPRISE_$(printf '%s' "$svc" | tr 'a-z-' 'A-Z_')_IMAGE"
+    envset "$var" ""
+    for pair in $ENTERPRISE_OTHERS; do
+      case ${pair%%=*} in "bastionos/$svc-enterprise:"*) envset "$var" "${pair%%=*}" ;; esac
+    done
+  done
+}
+
+# enterprise_env_loaded: the Enterprise images of this version that are on
+# the host but not named in the environment, named. Before 1.3 the CLI that
+# ran `bastionos upgrade` loaded the whole verified archive but named only
+# the control plane; the new CLI's apply then names the others (ADR-0111),
+# so the SSH and database gateways keep their Enterprise listeners.
+enterprise_env_loaded() {
+  local ver svc var img
+  ver=$(envget BASTION_VERSION)
+  for svc in ssh-gateway db-gateway relay-entry site-connector access-relay $PREMIUM_MODULES; do
+    var="BASTION_ENTERPRISE_$(printf '%s' "$svc" | tr 'a-z-' 'A-Z_')_IMAGE"
+    [ -z "$(envget "$var")" ] || continue
+    img="bastionos/$svc-enterprise:$ver"
+    if docker image inspect "$img" >/dev/null 2>&1; then
+      envset "$var" "$img"
+    fi
+  done
+}
+
+# The premium modules (ADR-0075), as the license names them, in the order
+# of their Compose services.
+PREMIUM_MODULES="access-workflow secrets-autopilot infrastructure-discovery compliance-center operations-ha security-intelligence"
+
+# license_modules: the premium modules the imported license names, on one
+# line, as the running control plane says (`license show`, from 1.5).
+# Fails when it cannot say (an older control plane, not running).
+license_modules() {
+  local out list m
+  out=$(compose exec -T controlplane service license show 2>/dev/null) || return 1
+  case $out in *'"modules":['*) ;; *) return 1 ;; esac
+  # The "modules" key of the object, before the license document, whose
+  # quotes are escaped in its string.
+  list=$(printf '%s' "$out" | sed -n 's/^{[^{]*"modules":\[\([^]]*\)\].*/\1/p' | tr -d '"' | tr ',' ' ')
+  for m in $list; do
+    case " $PREMIUM_MODULES " in *" $m "*) printf '%s ' "$m" ;; esac
+  done
+}
+
+# enterprise_modules_env: the modules part of the environment (ADR-0117).
+# An Enterprise installation whose archive brought the six module images
+# runs the modules of BASTION_ENTERPRISE_MODULES, and only those:
+# BASTION_MODULE_<MODULE>_SCALE is 1 or 0 (a module the license dropped is
+# stopped, its database kept), and the control plane is told the running
+# ones. Community, or an archive without modules (before 1.5, a
+# --dev-image): none from the archive.
+enterprise_modules_env() {
+  local m var img all=yes want urls=
+  if [ "$(edition)" = enterprise ]; then
+    for m in $PREMIUM_MODULES; do
+      var="BASTION_ENTERPRISE_$(printf '%s' "$m" | tr 'a-z-' 'A-Z_')_IMAGE"
+      img=$(envget "$var")
+      if [ -z "$img" ] || ! docker image inspect "$img" >/dev/null 2>&1; then all=no; fi
+    done
+  else
+    all=no
+  fi
+  if [ "$all" != yes ]; then
+    envset BASTION_ENTERPRISE_MODULES_IMAGES ""
+    return 0
+  fi
+  envset BASTION_ENTERPRISE_MODULES_IMAGES yes
+  want=$(envget BASTION_ENTERPRISE_MODULES)
+  for m in $PREMIUM_MODULES; do
+    var="BASTION_MODULE_$(printf '%s' "$m" | tr 'a-z-' 'A-Z_')_SCALE"
+    case " $want " in
+      *" $m "*) envset "$var" 1; urls="$urls${urls:+,}$m=https://$m:8443" ;;
+      *) envset "$var" 0 ;;
+    esac
+  done
+  envset BASTION_ENTERPRISE_MODULE_URLS "$urls"
+}
+
+# enterprise_modules_sync: once the stack runs (its migrations applied),
+# asks the control plane which modules the license names; when they are
+# not the ones running, the environment is written again and the stack
+# started again. The license is imported in the console, so a change of
+# license takes effect at the next `bastionos apply` or upgrade.
+enterprise_modules_sync() {
+  [ "$(edition)" = enterprise ] && [ -n "$(envget BASTION_ENTERPRISE_MODULES_IMAGES)" ] || return 0
+  local want have
+  if ! want=$(license_modules); then
+    warn "$(t "the control plane did not say which modules the license names: the modules running are kept ($(envget BASTION_ENTERPRISE_MODULES))" "le plan de contrôle n'a pas dit quels modules la licence nomme : les modules en cours sont gardés ($(envget BASTION_ENTERPRISE_MODULES))")"
+    return 0
+  fi
+  want=${want% }
+  have=$(envget BASTION_ENTERPRISE_MODULES)
+  say "$(t "premium modules of the license:" "modules premium de la licence :") ${want:-$(t none aucun)}"
+  [ "$want" != "$have" ] || return 0
+  envset BASTION_ENTERPRISE_MODULES "$want"
+  enterprise_modules_env
+  step "$(t "Premium modules" "Modules premium")"
+  compose_loud up -d --no-build --remove-orphans --wait --wait-timeout "${BASTION_INSTALL_WAIT:-600}" ||
+    die "$(t "the premium modules did not become healthy: bastionos status, bastionos logs $want" "les modules premium ne sont pas devenus sains : bastionos status, bastionos logs $want")"
+}
+
+# enterprise_dev IMAGE: a test Enterprise control plane built on this host
+# with the devlicense tag (ADR-0081). It trusts the development root only,
+# so it opens Enterprise for a development license and never for a real
+# one: there is no archive to verify, the image's label is checked instead.
+enterprise_dev() {
+  local tags
+  tags=$(docker image inspect -f '{{index .Config.Labels "com.bastion-os.go-tags"}}' "$1" 2>/dev/null) ||
+    die "$(t "no image $1 on this host: build it first" "pas d'image $1 sur cet hôte : construisez-la d'abord")"
+  case " $tags " in *" devlicense "*) ;; *)
+    die "$(t "$1 is not a development build (label com.bastion-os.go-tags: \"$tags\"): --dev-image takes only an image built with GO_TAGS=devlicense" "$1 n'est pas une construction de développement (label com.bastion-os.go-tags : « $tags ») : --dev-image ne prend qu'une image construite avec GO_TAGS=devlicense")" ;;
+  esac
+  warn "$(t "test only: $1 accepts the development license, signed with a publicly known key; its migrations may be newer than $(envget BASTION_VERSION), keep the backup to go back" "essai seulement : $1 accepte la licence de développement, signée avec une clé connue de tous ; ses migrations peuvent être plus récentes que $(envget BASTION_VERSION), gardez la sauvegarde pour revenir en arrière")"
+  ENTERPRISE_IMAGE=$1 ENTERPRISE_OTHERS=
+}
+
+# change_edition EDITION BACKUP BUNDLE [DEVIMAGE]: same version, other
+# control plane. On a failed start the previous configuration is put back
+# and started.
+change_edition() {
+  local to=$1 backup=$2 bundle=$3 devimage=${4:-} from ver
+  from=$(edition) ver=$(envget BASTION_VERSION)
+  say "${B}BastionOS $ver: $from → $to$N"
+  if [ -n "$devimage" ]; then
+    enterprise_dev "$devimage"
+  elif [ "$to" = enterprise ]; then
+    step "$(t "Enterprise archive $ver" "Archive Enterprise $ver")"
+    enterprise_fetch "$ver" "$bundle"
+  else
+    warn "$(t "Community: SSO sign-in, remote gateways, SIEM export, Oracle, SQL Server and the premium modules stop; local and LDAP sign-in keep working; no data is deleted" "Community : la connexion SSO, les passerelles déportées, l'export SIEM, Oracle, SQL Server et les modules premium s'arrêtent ; la connexion locale et LDAP continuent ; aucune donnée n'est supprimée")"
+  fi
+  upgrade_backup "$backup"
+  [ "$to" != enterprise ] || [ -n "$devimage" ] || { step "$(t "Loading the Enterprise images" "Chargement des images Enterprise")"; enterprise_load; }
+  local saved="$COMPOSE_DIR/.env.before-edition"
+  cp -p "$ENV_FILE" "$saved"
+  envset BASTION_EDITION "$to"
+  [ "$to" != enterprise ] || enterprise_env
+  enterprise_modules_env
+  envset COMPOSE_FILE "$(installed_compose_files)"
+  step "$(t "Starting" "Démarrage")"
+  if compose_loud up -d --no-build --remove-orphans --wait --wait-timeout "${BASTION_INSTALL_WAIT:-600}" && wait_healthy; then
+    rm -f "$saved"
+    say "${G}$(t "healthy: edition $to" "en bonne santé : édition $to")$N"
+    enterprise_modules_sync
+    return 0
+  fi
+  warn "$(t "the $to control plane did not become healthy: back to $from" "le plan de contrôle $to n'est pas devenu sain : retour à $from")"
+  mv -f "$saved" "$ENV_FILE"
+  compose_loud up -d --no-build --remove-orphans --wait --wait-timeout "${BASTION_INSTALL_WAIT:-600}" && wait_healthy ||
+    die "$(t "the previous edition did not start again either: bastionos logs controlplane, and the backup above" "l'édition précédente n'a pas redémarré non plus : bastionos logs controlplane, et la sauvegarde ci-dessus")"
+  die "$(t "edition unchanged ($from): bastionos logs controlplane" "édition inchangée ($from) : bastionos logs controlplane")"
+}
+
+cmd_status() {
+  need_installed
+  say "${B}BastionOS $(envget BASTION_VERSION) ($(edition))$N  ($BASTION_HOME)"
+  compose_loud ps --format 'table {{.Service}}\t{{.Status}}\t{{.Ports}}'
+  if wait_healthy_once; then say "${G}$(t "API: healthy" "API : en bonne santé")$N"; else say "${R}$(t "API: no answer" "API : pas de réponse")$N"; fi
+  # Internal certificates last a year (scripts/dev-secrets.sh).
+  local f end
+  for f in "$SECRETS"/internal-tls/*.pem "$SECRETS"/db-listener-tls/cert.pem "$SECRETS"/tls/console.crt; do
+    [ -f "$f" ] || continue
+    if ! openssl x509 -in "$f" -noout -checkend $((30 * 86400)) >/dev/null 2>&1; then
+      end=$(openssl x509 -in "$f" -noout -enddate | cut -d= -f2)
+      warn "$(t "certificate ${f#"$SECRETS"/} expires on $end" "le certificat ${f#"$SECRETS"/} expire le $end")"
+    fi
+  done
+}
+wait_healthy_once() {
+  http_ok "http://$(loopback API):$(envget BASTION_API_PORT)/api/v1/system/health"
+}
+
+cmd_backup() {
+  need_installed
+  local args=()
+  [ $# -eq 0 ] || args=("$(readlink -m "$1")")
+  (cd "$COMPOSE_DIR" && BASTION_COMPOSE="docker compose" "$BASTION_HOME/scripts/compose-backup.sh" "${args[@]}")
+}
+
+cmd_restore() {
+  need_installed
+  [ $# -eq 1 ] || die "restore <$(t directory dossier)>"
+  local from
+  # Resolved from where the command was run, before changing directory.
+  from=$(readlink -f "$1")
+  (cd "$COMPOSE_DIR" && BASTION_COMPOSE="docker compose" "$BASTION_HOME/scripts/compose-restore.sh" "$from")
+}
+
+cmd_admin_password() {
+  need_installed
+  local user=${1:-admin} pw=
+  ask_secret pw "$(t "New password of $user (hidden)" "Nouveau mot de passe de $user (masqué)")"
+  [ -n "$pw" ] || die "$(t "empty password" "mot de passe vide")"
+  printf '%s\n' "$pw" | compose exec -T controlplane service admin set-password --username "$user"
+}
+
+main() {
+  local cmd=${1:-help}
+  [ $# -eq 0 ] || shift
+  case $cmd in
+    install) cmd_install "$@" ;;
+    upgrade|update) cmd_upgrade "$@" ;;
+    apply|start) cmd_apply ;;
+    status) cmd_status ;;
+    certificate) cmd_certificate "$@" ;;
+    backup) cmd_backup "$@" ;;
+    restore) cmd_restore "$@" ;;
+    admin-password) cmd_admin_password "$@" ;;
+    logs) need_installed; compose_loud logs -f --tail 200 "$@" ;;
+    compose) need_installed; compose_loud "$@" ;;
+    stop) need_installed; compose_loud stop ;;
+    version) envget BASTION_VERSION || cat "$BASTION_HOME/VERSION" ;;
+    fetch-bundle) fetch_bundle "$@" ;;
+    place-bundle) place_bundle "$@" ;;
+    help|-h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2 ;;
+    *) die "$cmd ? (bastionos help)" ;;
+  esac
+}
+# Read in full before running: an upgrade replaces this file.
+main "$@"; exit $?

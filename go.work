@@ -1,0 +1,9 @@
+go 1.27.4
+
+use (
+	./libs/go/license
+	./libs/go/platform
+	./services/controlplane
+	./services/db-gateway
+	./services/ssh-gateway
+)

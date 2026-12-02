@@ -1,0 +1,11 @@
+{
+  "comment": "High or critical npm advisories accepted for a limited time, read by scripts/npm-audit.mjs in CI. Each entry names the advisory, the package, why it does not affect BastionOS, and an expiry date; an expired entry fails CI again. Accepted by the product owner on 2026-11-17.",
+  "exceptions": [
+    {
+      "advisory": "GHSA-fc5q-39xc-vjpf",
+      "package": "picomatch",
+      "reason": "ReDoS on attacker-chosen glob patterns. picomatch is only reached by build and test tooling (vite, vitest, typescript-eslint) with patterns from this repository; it is not in the UI bundle or image. No fixed version exists yet (4.0.7 is the latest).",
+      "expires": "2026-12-15"
+    }
+  ]
+}

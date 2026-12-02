@@ -1,0 +1,172 @@
+# BastionOS - the premium modules in the local stack (ADR-0075, premium
+# ADR-0002 to ADR-0007): Access Workflow, Secrets Autopilot, Infrastructure
+# Discovery, Compliance Center, Operations & HA and Security Intelligence.
+#
+# An Enterprise installation runs them from the signed archive, with
+# compose.enterprise-modules.yaml on top (ADR-0117). For development, it
+# needs a checkout of bastionos-premium next to this repository (or set
+# BASTION_PREMIUM_DIR) and a license that entitles the modules (a
+# development license, ADR-0081, for an image built with devlicense). Each
+# module gets its own database on the stack's PostgreSQL, which it migrates
+# itself, and the certificate scripts/dev-secrets.sh makes for
+# spiffe://bastionos/module/<id>. A module that is not entitled stays
+# read-only; a module that is stopped hides its pages.
+#
+#   ./scripts/dev-secrets.sh
+#   docker compose -f compose.yaml -f compose.premium.yaml up -d --build
+
+x-module: &module
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  depends_on:
+    premium-db: {condition: service_completed_successfully}
+
+x-module-env: &module-env
+  # Dev only: plain TCP inside the Compose network, as for the core.
+  BASTION_DATABASE_ALLOW_PLAINTEXT: "true"
+  BASTION_DATABASE_PASSWORD_FILE: /run/secrets/postgres_password
+  BASTION_INTERNAL_TLS_CERT_FILE: /run/secrets/internal_tls_cert
+  BASTION_INTERNAL_TLS_KEY_FILE: /run/secrets/internal_tls_key
+  BASTION_INTERNAL_TLS_CA_FILE: /run/secrets/internal_ca
+  BASTION_CONTROLPLANE_INTERNAL_URL: https://controlplane:8443
+
+services:
+  # Creates the modules' databases once; each module migrates its own.
+  premium-db:
+    image: postgres:17-alpine@sha256:a77aa70e641402a21411b92b721c58d10f23b50ae5fdd2333efd22d166e1e5f7
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+    secrets: [postgres_password]
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        set -e;
+        export PGPASSWORD="$$(cat /run/secrets/postgres_password)";
+        for db in access_workflow secrets_autopilot infrastructure_discovery compliance_center operations_ha security_intelligence; do
+        if ! psql -h postgres -U bastionos -d bastionos -tAc "SELECT 1 FROM pg_database WHERE datname = '$$db'" | grep -q 1;
+        then psql -h postgres -U bastionos -d bastionos -c "CREATE DATABASE $$db"; fi;
+        done
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  access-workflow:
+    <<: *module
+    image: ${BASTION_PREMIUM_REGISTRY:-${BASTION_REGISTRY:-bastionos}}/access-workflow:${BASTION_PREMIUM_VERSION:-${BASTION_VERSION:-dev}}
+    build:
+      context: ${BASTION_PREMIUM_DIR:-../../../bastionos-premium}
+      dockerfile: build/docker/go-service.Dockerfile
+      args: {SERVICE: access-workflow, VERSION: "${BASTION_VERSION:-0.0.0-dev}"}
+    environment:
+      <<: *module-env
+      BASTION_DATABASE_URL: postgres://bastionos@postgres:5432/access_workflow?sslmode=disable
+    secrets:
+      - postgres_password
+      - internal_ca
+      - {source: access_workflow_tls_cert, target: internal_tls_cert}
+      - {source: access_workflow_tls_key, target: internal_tls_key}
+
+  secrets-autopilot:
+    <<: *module
+    image: ${BASTION_PREMIUM_REGISTRY:-${BASTION_REGISTRY:-bastionos}}/secrets-autopilot:${BASTION_PREMIUM_VERSION:-${BASTION_VERSION:-dev}}
+    build:
+      context: ${BASTION_PREMIUM_DIR:-../../../bastionos-premium}
+      dockerfile: build/docker/go-service.Dockerfile
+      args: {SERVICE: secrets-autopilot, VERSION: "${BASTION_VERSION:-0.0.0-dev}"}
+    environment:
+      <<: *module-env
+      BASTION_DATABASE_URL: postgres://bastionos@postgres:5432/secrets_autopilot?sslmode=disable
+    secrets:
+      - postgres_password
+      - internal_ca
+      - {source: secrets_autopilot_tls_cert, target: internal_tls_cert}
+      - {source: secrets_autopilot_tls_key, target: internal_tls_key}
+
+  infrastructure-discovery:
+    <<: *module
+    image: ${BASTION_PREMIUM_REGISTRY:-${BASTION_REGISTRY:-bastionos}}/infrastructure-discovery:${BASTION_PREMIUM_VERSION:-${BASTION_VERSION:-dev}}
+    build:
+      context: ${BASTION_PREMIUM_DIR:-../../../bastionos-premium}
+      dockerfile: build/docker/go-service.Dockerfile
+      args: {SERVICE: infrastructure-discovery, VERSION: "${BASTION_VERSION:-0.0.0-dev}"}
+    environment:
+      <<: *module-env
+      BASTION_DATABASE_URL: postgres://bastionos@postgres:5432/infrastructure_discovery?sslmode=disable
+      # Seals the sources' credentials: back it up with the database, which
+      # is useless without it.
+      BASTION_DISCOVERY_SEAL_KEY_FILE: /run/secrets/discovery_seal_key
+    secrets:
+      - postgres_password
+      - internal_ca
+      - discovery_seal_key
+      - {source: infrastructure_discovery_tls_cert, target: internal_tls_cert}
+      - {source: infrastructure_discovery_tls_key, target: internal_tls_key}
+
+  compliance-center:
+    <<: *module
+    image: ${BASTION_PREMIUM_REGISTRY:-${BASTION_REGISTRY:-bastionos}}/compliance-center:${BASTION_PREMIUM_VERSION:-${BASTION_VERSION:-dev}}
+    build:
+      context: ${BASTION_PREMIUM_DIR:-../../../bastionos-premium}
+      dockerfile: build/docker/go-service.Dockerfile
+      args: {SERVICE: compliance-center, VERSION: "${BASTION_VERSION:-0.0.0-dev}"}
+    environment:
+      <<: *module-env
+      BASTION_DATABASE_URL: postgres://bastionos@postgres:5432/compliance_center?sslmode=disable
+    secrets:
+      - postgres_password
+      - internal_ca
+      - {source: compliance_center_tls_cert, target: internal_tls_cert}
+      - {source: compliance_center_tls_key, target: internal_tls_key}
+
+  operations-ha:
+    <<: *module
+    image: ${BASTION_PREMIUM_REGISTRY:-${BASTION_REGISTRY:-bastionos}}/operations-ha:${BASTION_PREMIUM_VERSION:-${BASTION_VERSION:-dev}}
+    build:
+      context: ${BASTION_PREMIUM_DIR:-../../../bastionos-premium}
+      dockerfile: build/docker/go-service.Dockerfile
+      args: {SERVICE: operations-ha, VERSION: "${BASTION_VERSION:-0.0.0-dev}"}
+    environment:
+      <<: *module-env
+      BASTION_DATABASE_URL: postgres://bastionos@postgres:5432/operations_ha?sslmode=disable
+    secrets:
+      - postgres_password
+      - internal_ca
+      - {source: operations_ha_tls_cert, target: internal_tls_cert}
+      - {source: operations_ha_tls_key, target: internal_tls_key}
+
+  security-intelligence:
+    <<: *module
+    image: ${BASTION_PREMIUM_REGISTRY:-${BASTION_REGISTRY:-bastionos}}/security-intelligence:${BASTION_PREMIUM_VERSION:-${BASTION_VERSION:-dev}}
+    build:
+      context: ${BASTION_PREMIUM_DIR:-../../../bastionos-premium}
+      dockerfile: build/docker/go-service.Dockerfile
+      args: {SERVICE: security-intelligence, VERSION: "${BASTION_VERSION:-0.0.0-dev}"}
+    environment:
+      <<: *module-env
+      BASTION_DATABASE_URL: postgres://bastionos@postgres:5432/security_intelligence?sslmode=disable
+    secrets:
+      - postgres_password
+      - internal_ca
+      - {source: security_intelligence_tls_cert, target: internal_tls_cert}
+      - {source: security_intelligence_tls_key, target: internal_tls_key}
+
+  controlplane:
+    environment:
+      BASTION_MODULE_URLS: >-
+        access-workflow=https://access-workflow:8443,secrets-autopilot=https://secrets-autopilot:8443,infrastructure-discovery=https://infrastructure-discovery:8443,compliance-center=https://compliance-center:8443,operations-ha=https://operations-ha:8443,security-intelligence=https://security-intelligence:8443
+
+secrets:
+  access_workflow_tls_cert: {file: ./.secrets/internal-tls/access-workflow.pem}
+  access_workflow_tls_key: {file: ./.secrets/internal-tls/access-workflow.key}
+  secrets_autopilot_tls_cert: {file: ./.secrets/internal-tls/secrets-autopilot.pem}
+  secrets_autopilot_tls_key: {file: ./.secrets/internal-tls/secrets-autopilot.key}
+  infrastructure_discovery_tls_cert: {file: ./.secrets/internal-tls/infrastructure-discovery.pem}
+  infrastructure_discovery_tls_key: {file: ./.secrets/internal-tls/infrastructure-discovery.key}
+  compliance_center_tls_cert: {file: ./.secrets/internal-tls/compliance-center.pem}
+  compliance_center_tls_key: {file: ./.secrets/internal-tls/compliance-center.key}
+  operations_ha_tls_cert: {file: ./.secrets/internal-tls/operations-ha.pem}
+  operations_ha_tls_key: {file: ./.secrets/internal-tls/operations-ha.key}
+  security_intelligence_tls_cert: {file: ./.secrets/internal-tls/security-intelligence.pem}
+  security_intelligence_tls_key: {file: ./.secrets/internal-tls/security-intelligence.key}
+  discovery_seal_key: {file: ./.secrets/discovery_seal_key}

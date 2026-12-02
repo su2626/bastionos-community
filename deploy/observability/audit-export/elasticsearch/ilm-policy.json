@@ -1,0 +1,19 @@
+{
+  "policy": {
+    "_meta": {
+      "description": "BastionOS audit events, one index a month (by event time): deleted 432 days after the index was created, so that its last events are kept 400 days (the default audit retention, ADR-0063)."
+    },
+    "phases": {
+      "hot": {
+        "min_age": "0ms",
+        "actions": {}
+      },
+      "delete": {
+        "min_age": "432d",
+        "actions": {
+          "delete": {}
+        }
+      }
+    }
+  }
+}

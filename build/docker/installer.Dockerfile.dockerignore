@@ -1,0 +1,29 @@
+# Context of installer.Dockerfile (BuildKit reads this file instead of the
+# root .dockerignore): only the bundle's files, never the source code or
+# the secrets of a development stack.
+*
+!deploy/install/bastionos
+!deploy/compose/compose.yaml
+!deploy/compose/compose.registry.yaml
+!deploy/compose/compose.external-openbao.yaml
+!deploy/compose/compose.premium.yaml
+!deploy/compose/compose.premium-registry.yaml
+!deploy/compose/compose.ha.yaml
+!deploy/compose/compose.relay.yaml
+!deploy/compose/compose.demo-ldap.yaml
+!deploy/compose/compose.tls.yaml
+!deploy/compose/compose.enterprise.yaml
+!deploy/compose/compose.enterprise-modules.yaml
+!deploy/compose/tls
+!deploy/compose/openbao
+!deploy/openbao/policies
+!scripts/dev-secrets.sh
+!scripts/compose-backup.sh
+!scripts/compose-restore.sh
+!scripts/backup-passphrase.sh
+!scripts/demo-ldap.sh
+!docs/integrations/OPENBAO.md
+!docs/deployment/BACKUP-RESTORE.md
+!docs/deployment/DEPLOYMENT-AND-HA.md
+!docs/guides/GETTING-STARTED.md
+!docs/guides/CONNECTING.md
