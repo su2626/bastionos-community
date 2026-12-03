@@ -1,14 +1,29 @@
 # BastionOS
 
-BastionOS is a self-hosted bastion and privileged access management (PAM)
-platform. Your users reach servers, databases, Kubernetes clusters and
-desktops through BastionOS's gateways. Their native tools keep working
-(OpenSSH, `psql`, `mysql`, `kubectl`, `mstsc`), and every session is
-authorized, recorded and audited.
+**A self-hosted bastion for SSH, databases, Kubernetes and remote desktops.
+Every session is authorized, recorded and audited, and your users keep
+their own tools.**
 
-This repository is **BastionOS Community**. It is free and open source,
-under the [GNU Affero General Public License v3](LICENSE), and it can be
-used in production: see [License](#license).
+[Live demo](https://bastion-os.com/demo/?lang=en) (runs in your browser, no sign-up)
+· [Website](https://bastion-os.com)
+· [Documentation](https://docs.bastion-os.com)
+· [Install](#install)
+
+BastionOS sits between your people and your infrastructure. Users connect
+with OpenSSH, `psql`, `mysql`, `kubectl` or an RDP client, or from the web
+console. BastionOS checks who may reach what, injects the credentials from
+a vault so nobody sees them, blocks or flags dangerous commands, records
+the session and writes everything to a signed audit trail. It is an
+open source alternative to products such as JumpServer, Teleport or
+commercial PAM suites, and it installs with one command on a Linux host
+with Docker.
+
+![The web terminal: a command blocked by policy, the session recorded](docs/images/terminal.png)
+
+![The audit trail: hash-chained, with integrity check](docs/images/audit.png)
+
+This repository is **BastionOS Community**: free and open source, under the
+[GNU Affero General Public License v3](LICENSE), and usable in production.
 
 ## What Community includes
 
