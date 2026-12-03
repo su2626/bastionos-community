@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: BUSL-1.1
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Lefeuvre IT Systems
 # bastionos - installs and operates BastionOS on one Docker host (ADR-0095).
 #
@@ -55,7 +55,18 @@ BASTION_HOME=${BASTION_HOME:-$(cd "$(dirname "$(readlink -f "$0")")" && pwd)}
 COMPOSE_DIR="$BASTION_HOME/deploy/compose"
 SECRETS="$COMPOSE_DIR/.secrets"
 ENV_FILE="$COMPOSE_DIR/.env"
+# The registry login stays in BASTION_HOME, away from the user's own Docker
+# configuration. The CLI plugins of that configuration (Docker Compose
+# installed per user, as with rootless Docker) stay usable: they are linked
+# into the new one.
+user_docker_config="${DOCKER_CONFIG:-${HOME:-/root}/.docker}"
 export DOCKER_CONFIG="${BASTION_DOCKER_CONFIG:-$BASTION_HOME/.docker}"
+if [ "$user_docker_config" != "$DOCKER_CONFIG" ] && [ -d "$user_docker_config/cli-plugins" ]; then
+  for plugin in "$user_docker_config"/cli-plugins/docker-*; do
+    [ -x "$plugin" ] && [ ! -e "$DOCKER_CONFIG/cli-plugins/${plugin##*/}" ] || continue
+    (umask 077 && mkdir -p "$DOCKER_CONFIG/cli-plugins" && ln -s "$plugin" "$DOCKER_CONFIG/cli-plugins/${plugin##*/}") 2>/dev/null || true
+  done
+fi
 DEFAULT_REGISTRY=ghcr.io/su2626/bastionos
 DEFAULT_PREMIUM_REGISTRY=ghcr.io/su2626/bastionos-premium
 # Where `bastionos upgrade --edition enterprise` asks for the archive's links

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BUSL-1.1
+// SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Lefeuvre IT Systems
 
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
@@ -192,8 +192,8 @@ describe('web terminal page', () => {
     ws.output('dir ');
     await waitFor(() => {
       expect(ghost()).toBe('');
+      expect(term.textContent).toContain('root@web-01:~# mkdir');
     });
-    expect(term.textContent).toContain('root@web-01:~# mkdir');
 
     // Without a suggestion, Tab goes to the shell's own completion.
     fireEvent.input(keys, { target: { value: '/o' } });

@@ -26,8 +26,8 @@ info:
     feature, they answer `403 EDITION_REQUIRED` with `feature` and `edition`.
     What exists keeps working and stays readable.
   license:
-    name: Business Source License 1.1
-    identifier: BUSL-1.1
+    name: GNU Affero General Public License v3.0 only
+    identifier: AGPL-3.0-only
 servers:
   - url: /api/v1
 security:

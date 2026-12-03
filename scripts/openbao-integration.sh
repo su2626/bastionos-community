@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: BUSL-1.1
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Lefeuvre IT Systems
 # Integration test of the OpenBao machine identity and preflight (EP-SEC-01,
 # EP-SEC-04) against a production-like OpenBao, the way a customer-managed

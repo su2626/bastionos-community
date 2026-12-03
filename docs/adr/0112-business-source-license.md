@@ -1,6 +1,6 @@
 # ADR-0112: The core under the Business Source License 1.1
 
-- Status: Accepted (decided by the product owner, 2026-11-29)
+- Status: Superseded by ADR-0118 (2026-12-03)
 - Date: 2026-11-29
 - Builds on: [ADR-0098](0098-community-core-and-enterprise-build.md)
   (Community core and Enterprise build),

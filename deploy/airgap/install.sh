@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# SPDX-License-Identifier: BUSL-1.1
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Lefeuvre IT Systems
 # Installs a BastionOS air-gapped bundle on a host without Internet access.
 # See README.md next to this script.

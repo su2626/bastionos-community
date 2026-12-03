@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: BUSL-1.1
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Lefeuvre IT Systems
 # Failure drills (ADR-0039, ADR-0048, ADR-0049, ADR-0051, ADR-0055, ADR-0057) on a
 # Compose stack with two control planes, two SSH gateways and two database gateways, against a

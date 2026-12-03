@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# SPDX-License-Identifier: BUSL-1.1
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Lefeuvre IT Systems
 # Builds the air-gapped installation bundle of a BastionOS version: every
 # image the stack runs (BastionOS's own and the third-party ones Compose

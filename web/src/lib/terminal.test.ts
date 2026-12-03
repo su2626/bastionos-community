@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BUSL-1.1
+// SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Lefeuvre IT Systems
 
 import { fit, keyBytes, parseControl, parseTarget, pasteBytes, refusalKey, terminalURL, type KeyPress } from './terminal';

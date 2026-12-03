@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BUSL-1.1
+// SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Lefeuvre IT Systems
 
 // Interface strings. French is the reference; English must have every key
@@ -187,6 +187,8 @@ export const fr = {
   'license.seatsNote': 'Un siège : un utilisateur actif nommé par une règle d’autorisation active, directement ou par un groupe actif.',
   'license.installation': 'installation',
   'license.registry': 'registre de confiance',
+  'license.source': 'code source',
+  'license.sourceLicense': 'cœur sous licence AGPL-3.0',
   'license.import': 'importer une licence',
   'license.file': 'fichier de licence',
   'license.registryFile': 'registre de confiance',
@@ -3383,6 +3385,8 @@ export const en: Record<Key, string> = {
   'license.seatsNote': 'A seat: an active user named by an active allow rule, directly or through an active group.',
   'license.installation': 'installation',
   'license.registry': 'trust registry',
+  'license.source': 'source code',
+  'license.sourceLicense': 'core under the AGPL-3.0',
   'license.import': 'import a license',
   'license.file': 'license file',
   'license.registryFile': 'trust registry',

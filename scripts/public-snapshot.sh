@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: BUSL-1.1
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Lefeuvre IT Systems
 # public-snapshot.sh CORE_DIR REF OUT_DIR [PUBLIC_CLONE]: prepares, WITHOUT
 # publishing anything, the repository bastionos-community from the core at
@@ -61,11 +61,10 @@ check "no Enterprise implementation module"     "ls -d services/site-connector s
 check "no OIDC/SAML/go-ora dependency"          "grep -rlE 'coreos/go-oidc|russellhaering/gosaml2|goxmldsig|sijms/go-ora|golang.org/x/oauth2 ' --include=go.mod ."
 check "no development license root"            "grep -rlE '^//go:build devlicense|publicly known, development images only|bastionos development key' --include='*.go' . || test -e libs/go/license/testdata/dev-registry.json"
 check "no development Compose override"        "test -e deploy/compose/compose.e2e-devlicense.yaml"
-check "LICENSE is the BSL 1.1"                   "! grep -q '^Business Source License 1.1' LICENSE"
+check "LICENSE is the AGPL v3"                   "! grep -q '^ *GNU AFFERO GENERAL PUBLIC LICENSE$' LICENSE"
 check "every source file has its SPDX header"   "! (git init -q . && git add -A && ./scripts/license-headers.sh --check; rc=\$?; rm -rf .git; exit \$rc)"
 check "no path of scripts/snapshot-drop.txt"    "(shopt -s nullglob dotglob; for p in \"\${drop[@]}\"; do ls -d -- \$p; done) | grep ."
 check "no term of scripts/snapshot-terms.txt"    "grep -rIinE \"\$terms\" ."
-check "no 'open source' claim"                   "grep -rIinE 'open[- ]source (project|edition|software|version)' README.md docs web/src | grep -viE 'not (an )?open source|never \"?open source'"
 
 [ "$fail" = 0 ] || { echo "the snapshot is not clean: nothing to publish" >&2; exit 1; }
 v=${ref#v}

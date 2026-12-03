@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: BUSL-1.1
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Lefeuvre IT Systems
 # Starts an access relay on this computer to try it (ADR-0043), with the
 # relay entry of the running stack (deploy/compose/compose.relay.yaml and

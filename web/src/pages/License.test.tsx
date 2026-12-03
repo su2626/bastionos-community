@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BUSL-1.1
+// SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Lefeuvre IT Systems
 
 import { screen, waitFor } from '@testing-library/react';
@@ -87,6 +87,11 @@ describe('license', () => {
     expect(screen.getByText('3 utilisés sur 0')).toBeInTheDocument();
     expect(screen.getByText('60, sans limite')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /licence/ })).toHaveAttribute('href', '/admin/license');
+    expect(screen.getByText(/cœur sous licence AGPL-3.0/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'github.com/su2626/bastionos-community' })).toHaveAttribute(
+      'href',
+      'https://github.com/su2626/bastionos-community',
+    );
 
     const file = screen.getByLabelText('fichier de licence');
     await user.type(file, 'bad');

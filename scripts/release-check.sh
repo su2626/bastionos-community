@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: BUSL-1.1
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Lefeuvre IT Systems
 # release-check.sh X.Y.Z: checks that version X.Y.Z can be tagged: the Helm
 # chart names it (version and appVersion) and CHANGELOG.md has its section
 # "## [X.Y.Z] - YYYY-MM-DD", and the installer's BASTION_LATEST names it
-# unless it is a pre-release, and LICENSE names it with its Change Date,
-# four years after the CHANGELOG's date (ADR-0112;
-# docs/deployment/RELEASING.md).
+# unless it is a pre-release (docs/deployment/RELEASING.md). The AGPL names
+# no version: LICENSE is not read here (ADR-0118).
 # release-check.sh --notes X.Y.Z: prints that section's body, for the
 # GitHub release.
 set -euo pipefail
@@ -45,16 +44,5 @@ case $v in
   *) lv=$(sed -n 's/^BASTION_LATEST=//p' deploy/install/install.sh)
      [ "$lv" = "$v" ] || { echo "deploy/install/install.sh: BASTION_LATEST=$lv, tag $v" >&2; fail=1; } ;;
 esac
-# The Business Source License names each version and its Change Date: four
-# years after its release date (ADR-0112). scripts/release-license.sh sets
-# both.
-date=$(sed -n "s/^## \[$(printf '%s' "$v" | sed 's/\./\\./g')\] - \([0-9-]*\)$/\1/p" CHANGELOG.md)
-lw=$(sed -n 's/^Licensed Work: *//p' LICENSE)
-cd_=$(sed -n 's/^Change Date: *//p' LICENSE)
-[ "$lw" = "BastionOS Community $v" ] || { echo "LICENSE: Licensed Work \"$lw\", tag $v (scripts/release-license.sh)" >&2; fail=1; }
-if [ -n "$date" ]; then
-  want="$(( ${date%%-*} + 4 ))-${date#*-}"
-  [ "$cd_" = "$want" ] || { echo "LICENSE: Change Date $cd_, want $want, four years after $date (scripts/release-license.sh)" >&2; fail=1; }
-fi
-[ "$fail" = 0 ] && echo "version $v: chart, changelog and license agree"
+[ "$fail" = 0 ] && echo "version $v: chart, changelog and installer agree"
 exit "$fail"

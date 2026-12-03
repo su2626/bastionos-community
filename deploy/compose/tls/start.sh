@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: BUSL-1.1
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Lefeuvre IT Systems
 # HTTPS front of the console (ADR-0096), run by the `tls` service of
 # compose.tls.yaml in the Traefik image. Traefik terminates TLS for the

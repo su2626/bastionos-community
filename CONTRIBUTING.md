@@ -1,9 +1,8 @@
 # Contributing to BastionOS
 
-Thank you for your interest. BastionOS Community is source available under
-the [Business Source License 1.1](LICENSE) (ADR-0112): you may read,
-change and run it, including in production, within the Additional Use
-Grant.
+Thank you for your interest. BastionOS Community is open source, under
+the [GNU Affero General Public License v3](LICENSE) (ADR-0118): you may
+run, study, change and redistribute it, including in production.
 
 ## Before you start
 
@@ -21,7 +20,10 @@ Grant.
 
 Before your first pull request is merged, you accept the
 [CLA](CLA.md) by commenting on it as the CLA says. Copyright of your work
-stays yours.
+stays yours. The CLA also lets Lefeuvre IT Systems distribute your
+contribution under other terms than the AGPL: the Enterprise editions are
+built on this core under a commercial license, and they could not include
+a contribution without it.
 
 ## Making a change
 
@@ -30,11 +32,13 @@ stays yours.
 - Go: `gofmt`, `go vet` and `golangci-lint` (`.golangci.yml`) clean, and
   `go test ./...` of each module you change (`make test`). Web:
   `npm run lint`, `npm run typecheck` and `npm test` in `web/`.
-- New source files start with the SPDX header (ADR-0112):
+- New source files start with the SPDX header (ADR-0118):
 
-      // SPDX-License-Identifier: BUSL-1.1
+      // SPDX-License-Identifier: AGPL-3.0-only
       // Copyright (c) 2026 Lefeuvre IT Systems
 
+- Do not add a dependency under the GPL or the AGPL, nor copy code under
+  them: see [the third-party license policy](docs/legal/THIRD-PARTY-LICENSES.md).
 - Never commit a secret, a private key or a real credential, even a test
   one that works somewhere: CI runs gitleaks.
 - One topic per pull request, with a description of what changes and how

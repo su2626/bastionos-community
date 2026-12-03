@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: BUSL-1.1
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Lefeuvre IT Systems
 # Restore of a Compose stack from a backup of scripts/compose-backup.sh
 # (ADR-0055; docs/deployment/BACKUP-RESTORE.md), into an environment whose

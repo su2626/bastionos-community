@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: BUSL-1.1
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Lefeuvre IT Systems
 # End-to-end test of the SSH gateway (EP-SSH-01) against a real OpenSSH
 # server, on a Compose stack that is already up:

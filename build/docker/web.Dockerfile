@@ -13,7 +13,7 @@ LABEL org.opencontainers.image.title="bastionos-web" \
       org.opencontainers.image.vendor="BastionOS" \
       org.opencontainers.image.url="https://bastion-os.com" \
       org.opencontainers.image.version="${VERSION}" \
-      org.opencontainers.image.licenses="BUSL-1.1"
+      org.opencontainers.image.licenses="AGPL-3.0-only"
 # Security fixes released before the upstream image is rebuilt. The base
 # image pins nginx to the exact version it was built with (/etc/apk/world),
 # so a plain upgrade would keep it: nginx is taken again, unpinned, from

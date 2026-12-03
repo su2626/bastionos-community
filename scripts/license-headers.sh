@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: BUSL-1.1
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Lefeuvre IT Systems
 # license-headers.sh [--check]: the SPDX header of the core's source files
-# (ADR-0112). Without --check, adds it where it is missing; with --check,
+# (ADR-0118). Without --check, adds it where it is missing; with --check,
 # lists the files without it and fails. Covers Go, TypeScript and
 # JavaScript of the console, CSS, and shell scripts tracked by git;
 # generated files (*.gen.*, or a "Code generated" line) and test data are
@@ -12,7 +12,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 check=
 [ "${1:-}" != --check ] || check=1
-spdx="SPDX-License-Identifier: BUSL-1.1"
+spdx="SPDX-License-Identifier: AGPL-3.0-only"
 holder="Copyright (c) 2026 Lefeuvre IT Systems"
 missing=0
 while IFS= read -r f; do

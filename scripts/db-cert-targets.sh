@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: BUSL-1.1
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Lefeuvre IT Systems
 # Throwaway PostgreSQL 17 and MySQL 8.4 that sign in a user by client
 # certificate only, of one organization only, and a Valkey 8.1 that wants

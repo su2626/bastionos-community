@@ -47,7 +47,7 @@ LABEL com.bastion-os.go-tags="${GO_TAGS}" \
       org.opencontainers.image.vendor="BastionOS" \
       org.opencontainers.image.url="https://bastion-os.com" \
       org.opencontainers.image.version="${VERSION}" \
-      org.opencontainers.image.licenses="BUSL-1.1"
+      org.opencontainers.image.licenses="AGPL-3.0-only"
 COPY --from=build /out/service /usr/local/bin/service
 COPY --from=build --chown=65532:65532 --chmod=0700 /out/state /var/lib/bastionos
 # distroless "nonroot" user (UID/GID 65532)

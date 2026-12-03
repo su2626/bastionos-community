@@ -1,6 +1,6 @@
 # BastionOS Contributor License Agreement
 
-Version 1.0, 2026-11-29
+Version 1.1, 2026-12-03
 
 Thank you for contributing to BastionOS. This agreement ("Agreement") is
 between you ("You") and Lefeuvre IT Systems ("Licensor"), the licensor of
@@ -16,8 +16,10 @@ and other material.
    royalty-free, irrevocable license to reproduce, prepare derivative works
    of, publicly display, publicly perform, sublicense and distribute Your
    Contributions and their derivative works, under any license terms,
-   including the Business Source License, its Change License and the terms
-   of Licensor's commercial editions.
+   including the GNU Affero General Public License and the terms of
+   Licensor's commercial editions. Licensor will keep distributing each
+   Contribution it includes in BastionOS Community under an open source
+   license.
 
 3. **Patent grant.** You grant Licensor and those recipients a perpetual,
    worldwide, non-exclusive, no-charge, royalty-free, irrevocable patent
@@ -41,7 +43,8 @@ and other material.
 
 To accept, comment on Your first pull request:
 
-> I have read the BastionOS CLA version 1.0 and I accept it for my
+> I have read the BastionOS CLA version 1.1 and I accept it for my
 > contributions.
 
-with the GitHub account that makes them.
+with the GitHub account that makes them. An acceptance of version 1.0
+covers the contributions made under it.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: BUSL-1.1
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Lefeuvre IT Systems
 # BastionOS installer (ADR-0095). Public: it holds no secret and no code of
 # BastionOS, only the steps to fetch an installation bundle.
@@ -32,7 +32,7 @@ set -euo pipefail
 # The latest version: installed when none is named. Moved at each release
 # (docs/deployment/RELEASING.md). "main" installs the latest build of the
 # main branch, for tests only.
-BASTION_LATEST=1.5.1
+BASTION_LATEST=1.5.2
 
 main() {
   local version= dir=${BASTION_INSTALL_DIR:-} registry=ghcr.io/su2626/bastionos bundle= pubkey= unsigned= yes= nobackup=

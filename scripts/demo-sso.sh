@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# SPDX-License-Identifier: BUSL-1.1
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Lefeuvre IT Systems
 # Starts the demonstration identity provider (deploy/compose/compose.demo-sso.yaml):
 # Dex in front of the demonstration directory, which it starts first if

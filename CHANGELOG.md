@@ -10,6 +10,31 @@ How to cut a version: [docs/deployment/RELEASING.md](docs/deployment/RELEASING.m
 
 ## [Unreleased]
 
+## [1.5.2] - 2026-12-03
+
+License and image metadata only: no migration, nothing changes in how BastionOS runs.
+
+### Licensing
+
+- BastionOS Community is open source under the GNU Affero General Public
+  License v3 (`AGPL-3.0-only`, ADR-0118), in place of the Business Source
+  License 1.1 of 1.3.0 to 1.5.1: no Additional Use Grant, no Change Date.
+  The Enterprise editions stay under a commercial license. The CLA moves
+  to version 1.1 (it names the AGPL), and the console's License page links
+  to the source.
+
+### Fixed
+
+- `bastionos` finds Docker Compose when it is installed for the user only
+  (`~/.docker/cli-plugins`, as with rootless Docker): it stopped with
+  "Docker Compose v2 is required" since it keeps its registry login in its
+  own Docker configuration.
+
+### Release
+
+- The published images no longer carry BuildKit provenance and SBOM
+  attestations; they stay signed with cosign.
+
 ## [1.5.1] - 2026-12-02
 
 Documentation only: no migration, nothing changes in the product.

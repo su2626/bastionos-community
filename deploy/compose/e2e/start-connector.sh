@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: BUSL-1.1
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Lefeuvre IT Systems
 # Starts the e2e site connector with the token read on standard input
 # (scripts/ssh-e2e.sh exports E2E_CONNECTOR_DIR and the targets' account).

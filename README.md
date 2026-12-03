@@ -6,9 +6,9 @@ desktops through BastionOS's gateways. Their native tools keep working
 (OpenSSH, `psql`, `mysql`, `kubectl`, `mstsc`), and every session is
 authorized, recorded and audited.
 
-This repository is **BastionOS Community**. It is free, its source is
-available under the [Business Source License 1.1](LICENSE), and it can be
-used in production. It is not open source: see [License](#license).
+This repository is **BastionOS Community**. It is free and open source,
+under the [GNU Affero General Public License v3](LICENSE), and it can be
+used in production: see [License](#license).
 
 ## What Community includes
 
@@ -82,14 +82,17 @@ and never in a public issue.
 
 ## License
 
-BastionOS Community is licensed under the [Business Source License 1.1](LICENSE)
-(ADR-0112). You may read, change and run it, including in production for your
-own organization and for the clients whose systems you administer. You may
-not offer it, or a product derived from it, to third parties as a competing
-bastion or privileged access management product or service.
+BastionOS Community is licensed under the
+[GNU Affero General Public License, version 3](LICENSE) (`AGPL-3.0-only`,
+ADR-0118). You may run, study, change and redistribute it, including in
+production. If you distribute a modified version, or let users reach a
+modified version over a network, you must offer them its source under the
+same license.
 
-Each version becomes available under the Apache License 2.0 four years after
-its release (its Change Date in `LICENSE`).
+The Enterprise editions (BastionOS Enterprise Basic, Standard and Ultimate)
+are built on this core with functions that are not in this repository; they
+are available under a commercial license from Lefeuvre IT Systems. Versions
+1.3.0 to 1.5.1 were published under the Business Source License 1.1.
 
 The name BastionOS and its logo are not licensed: see
 [TRADEMARKS.md](TRADEMARKS.md). Third-party components keep their own

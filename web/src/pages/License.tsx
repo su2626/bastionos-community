@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BUSL-1.1
+// SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Lefeuvre IT Systems
 
 import { useState, type ChangeEvent } from 'react';
@@ -8,6 +8,9 @@ import { ApiError } from '../lib/http';
 import { useDateFormat, useT } from '../lib/i18n';
 import { limitKey, MAX_LICENSE_BYTES, reasonKey, useImportLicense, useLicense, useRemoveLicense, type LicenseState } from '../lib/license';
 import { useSession } from '../lib/session';
+
+/** Where the core's source is published (AGPL-3.0 §13, ADR-0118). */
+const SOURCE_URL = 'https://github.com/su2626/bastionos-community';
 
 /** A text field that a file can fill: license and registry files are text. */
 function FileText({ id, label, value, onChange }: { id: string; label: string; value: string; onChange: (v: string) => void }) {
@@ -125,6 +128,15 @@ function Status({ st }: { st: LicenseState }) {
       <div className="set">
         <span className="d">{t('license.registry')}</span>
         <span>{st.registry_version ? `v${String(st.registry_version)}` : '—'}</span>
+      </div>
+      <div className="set">
+        <span className="d">{t('license.source')}</span>
+        <span>
+          {t('license.sourceLicense')} ·{' '}
+          <a href={SOURCE_URL} target="_blank" rel="noreferrer">
+            {SOURCE_URL.replace('https://', '')}
+          </a>
+        </span>
       </div>
     </section>
   );

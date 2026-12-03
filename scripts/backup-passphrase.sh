@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BUSL-1.1
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Lefeuvre IT Systems
 # Passphrase of the backups' secrets (ADR-0055), sourced by
 # compose-backup.sh and compose-restore.sh.

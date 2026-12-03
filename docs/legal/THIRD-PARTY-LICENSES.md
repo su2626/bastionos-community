@@ -13,7 +13,7 @@ part of CI).
 | Allowed | MIT, BSD-2/3-Clause, Apache-2.0, ISC, Zlib, PostgreSQL, Unicode, CC0 | Libraries and bundled components; keep NOTICE/attribution files |
 | Allowed with care | MPL-2.0 | Use unmodified; modifications to MPL files must be published as MPL |
 | Review required | LGPL-2.1/3.0 | Only as separate processes or dynamically linked; not in static Go binaries |
-| Separate service only | AGPL-3.0, GPL-2.0/3.0 | Never linked into our binaries; only as an unmodified, separately deployed, customer-chosen service, after legal review |
+| Separate service only | AGPL-3.0, GPL-2.0/3.0 | Never linked into our binaries, although the core is itself AGPL-3.0 (ADR-0118): the Enterprise build links the core under a commercial license, which third-party GPL/AGPL code would forbid; only as an unmodified, separately deployed, customer-chosen service, after legal review |
 | Forbidden | SSPL, BUSL/BSL, RSAL, Commons Clause, "non-commercial" licences | Not used without a commercial agreement |
 
 JumpServer and its components (KoKo, Lion, Chen, Magnus…) are GPL-3.0:

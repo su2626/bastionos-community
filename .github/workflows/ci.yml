@@ -394,11 +394,11 @@ jobs:
           go install github.com/yannh/kubeconform/cmd/kubeconform@${KUBECONFORM_VERSION}
       - name: installer versions (bastionos upgrade with no version)
         run: ./scripts/installer-version-test.sh
-      - name: license headers and parameters (ADR-0112)
+      - name: license and headers (ADR-0118)
         run: |
           ./scripts/license-headers.sh --check
-          grep -q '^Licensed Work: *BastionOS Community [0-9]' LICENSE
-          grep -Eq '^Change Date: *[0-9]{4}-[0-9]{2}-[0-9]{2}$' LICENSE
+          grep -q '^ *GNU AFFERO GENERAL PUBLIC LICENSE$' LICENSE
+          grep -q '^ *Version 3, 19 November 2007$' LICENSE
       - name: compose config
         run: |
           ./scripts/dev-secrets.sh
@@ -863,6 +863,10 @@ jobs:
         timeout-minutes: 12
         run: |
           labels="--label org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY} --label org.opencontainers.image.revision=${GITHUB_SHA}"
+          # No BuildKit provenance or SBOM attestation in the published
+          # images: they would describe the build machine. The images are
+          # signed with cosign, and the SBOMs are a CI artifact.
+          labels="$labels --provenance=false --sbom=false"
           for s in $SERVICES; do
             docker buildx build --load -f build/docker/go-service.Dockerfile $labels \
               --build-arg SERVICE=$s --build-arg VERSION="$VERSION" --build-arg COMMIT="$GITHUB_SHA" --build-arg BUILD_DATE="$BUILD_DATE" \
@@ -1001,11 +1005,11 @@ jobs:
           echo "### GitHub release v$version" >> "$GITHUB_STEP_SUMMARY"
 
   community:
-    # The source of a released version, under the BSL 1.1, in the repository
+    # The source of a released version, under the AGPL v3, in the repository
     # su2626/bastionos-community: one commit per version on top of the
-    # previous ones, never the history of this repository (ADR-0112).
+    # previous ones, never the history of this repository (ADR-0118).
     # scripts/public-snapshot.sh refuses a tree with Enterprise code, a
-    # runner of ours, a secret or an "open source" claim, and gitleaks scans
+    # runner of ours, a secret or another license, and gitleaks scans
     # the result before anything is pushed. Pre-releases are not published.
     # The push uses a fine-grained token limited to bastionos-community,
     # Contents and Workflows read and write, since a snapshot carries
