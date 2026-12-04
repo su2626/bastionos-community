@@ -302,6 +302,11 @@ services:
       BASTION_CONTROLPLANE_URL: http://controlplane:8080
       BASTION_CONTROLPLANE_INTERNAL_URL: https://controlplane:8443
       BASTION_DEPENDENCIES: nats=nats:4222
+      # Never targets (ADR-0119): the gateway derives the stack's services
+      # it is configured with (control plane, OpenBao, object storage,
+      # NATS); these are the ones it is not. Add IP addresses, CIDRs or
+      # host names of your own, comma-separated.
+      BASTION_TARGET_DENY: ${BASTION_TARGET_DENY:-postgres,valkey}
       BASTION_OPENBAO_AUTH_ROLE: bastionos-ssh-gateway
       BASTION_SSH_HOST_KEY_FILE: /run/secrets/ssh_host_key
       # Every session is recorded: the gateway refuses to start without
@@ -400,6 +405,11 @@ services:
       BASTION_CONTROLPLANE_URL: http://controlplane:8080
       BASTION_CONTROLPLANE_INTERNAL_URL: https://controlplane:8443
       BASTION_DEPENDENCIES: nats=nats:4222
+      # Never targets (ADR-0119): the gateway derives the stack's services
+      # it is configured with (control plane, OpenBao, object storage,
+      # NATS); these are the ones it is not. Add IP addresses, CIDRs or
+      # host names of your own, comma-separated.
+      BASTION_TARGET_DENY: ${BASTION_TARGET_DENY:-postgres,valkey}
       BASTION_OPENBAO_AUTH_ROLE: bastionos-db-gateway
       # The streams of kubectl exec and attach are recorded like SSH
       # sessions (ADR-0084): the gateway refuses to start without object

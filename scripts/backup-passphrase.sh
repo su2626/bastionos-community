@@ -66,8 +66,26 @@ backup_encrypt() {
 }
 
 # backup_decrypt in: decrypts in to stdout; fails on a wrong passphrase or
-# an altered file.
+# an altered file. gpg's exit status is not enough: it also "decrypts" a
+# file that was never encrypted (a bare literal packet, gpg --store),
+# which anybody can write. Its status lines, on a descriptor of their own,
+# must say that one message was decrypted with the passphrase and that
+# its integrity check passed; anything else is refused. What was written
+# to stdout before a refusal must not be used: fail ends the script.
 backup_decrypt() {
+  local status rc=0
+  status=$(mktemp "$backup_gnupg/status.XXXXXX")
   gpg --homedir "$backup_gnupg" --batch --quiet --no-symkey-cache --pinentry-mode loopback --passphrase-fd 3 \
-    --decrypt "$1" 3<<<"$backup_pass" 2>/dev/null || fail "$1 cannot be decrypted: wrong passphrase, or the file was altered"
+    --status-fd 4 --decrypt "$1" 3<<<"$backup_pass" 4>"$status" 2>/dev/null || rc=$?
+  if [ "$rc" -ne 0 ] ||
+    ! grep -q '^\[GNUPG:\] NEED_PASSPHRASE_SYM ' "$status" ||
+    ! grep -q '^\[GNUPG:\] DECRYPTION_OKAY$' "$status" ||
+    ! grep -q '^\[GNUPG:\] GOODMDC$' "$status" ||
+    grep -qE '^\[GNUPG:\] (BADMDC|DECRYPTION_FAILED|NODATA|ERROR|FAILURE|ENC_TO|NEED_PASSPHRASE)( |$)' "$status" ||
+    [ "$(grep -c '^\[GNUPG:\] BEGIN_DECRYPTION$' "$status")" != 1 ] ||
+    [ "$(grep -c '^\[GNUPG:\] PLAINTEXT ' "$status")" != 1 ]; then
+    rm -f "$status"
+    fail "$1 cannot be decrypted: wrong passphrase, or the file was altered or is not encrypted with the passphrase"
+  fi
+  rm -f "$status"
 }

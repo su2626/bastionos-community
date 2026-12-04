@@ -6,6 +6,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -109,6 +110,76 @@ func TestPolicy(t *testing.T) {
 		if got := CheckPolicy("alice.admin@corp", pw); !errors.Is(got, want) {
 			t.Errorf("CheckPolicy(%q) = %v, want %v", pw, got, want)
 		}
+	}
+}
+
+// A client holds an IPv6 /64 at least: its attempts are counted together,
+// whichever addresses of the prefix it makes them from. IPv4 addresses and
+// other prefixes stay apart.
+func TestLimiterKey(t *testing.T) {
+	for address, want := range map[string]string{
+		"192.0.2.7":            "192.0.2.7",
+		"::ffff:192.0.2.7":     "192.0.2.7",
+		"2001:db8:1:2::1":      "2001:db8:1:2::/64",
+		"2001:db8:1:2:a:b:c:d": "2001:db8:1:2::/64",
+		"2001:db8:1:3::1":      "2001:db8:1:3::/64",
+		"fe80::1%eth0":         "fe80::/64",
+		"":                     "",
+		"not an address":       "not an address",
+	} {
+		if got := limiterKey(address); got != want {
+			t.Errorf("limiterKey(%q) = %q, want %q", address, got, want)
+		}
+	}
+
+	s := &Service{limiter: newLimiter(DefaultConfig().AttemptsPerMinute, time.Minute), now: time.Now}
+	rotated, other, v4 := 0, 0, 0
+	for i := range 1000 {
+		if s.AllowAttempt(Client{Address: fmt.Sprintf("2001:db8:1:2::%x", i+1)}) {
+			rotated++
+		}
+		if s.AllowAttempt(Client{Address: fmt.Sprintf("2001:db8:1:%x::1", i+3)}) {
+			other++
+		}
+		if s.AllowAttempt(Client{Address: fmt.Sprintf("198.51.%d.%d", i/256, i%256)}) {
+			v4++
+		}
+	}
+	if limit := DefaultConfig().AttemptsPerMinute; rotated != limit {
+		t.Errorf("%d attempts allowed from one /64, want %d", rotated, limit)
+	}
+	if other != 1000 || v4 != 1000 {
+		t.Errorf("other prefixes: %d/1000, IPv4 addresses: %d/1000 allowed", other, v4)
+	}
+	// A success gives the attempt back to the prefix it was charged to.
+	a, _ := s.Attempt(Client{Address: "2001:db8:9:9::1"})
+	s.Succeeded(a, 0)
+	if w := s.limiter.counts["2001:db8:9:9::/64"]; w == nil || w.n != 0 {
+		t.Errorf("refund: %+v", w)
+	}
+}
+
+// A full table drops its least used windows, the oldest first: a spray of addresses does
+// not reset the count of a client that is being held back.
+func TestLimiterEviction(t *testing.T) {
+	l := newLimiter(2, time.Minute)
+	t0 := time.Unix(0, 0)
+	for i := range maxKeys - 1 {
+		l.allow(fmt.Sprintf("old-%d", i), t0.Add(time.Duration(i)*time.Microsecond))
+	}
+	now := t0.Add(30 * time.Second)
+	for range 3 {
+		l.allow("guesser", now)
+	}
+	l.allow("one more", now)
+	if n := len(l.counts); n > maxKeys || n < maxKeys/2 {
+		t.Errorf("%d keys after the eviction", n)
+	}
+	if _, ok := l.allow("guesser", now); ok {
+		t.Error("the eviction reset a limited client")
+	}
+	if l.counts["old-0"] != nil || l.counts[fmt.Sprintf("old-%d", maxKeys-2)] == nil {
+		t.Error("the eviction did not drop the oldest windows")
 	}
 }
 
@@ -625,5 +696,131 @@ func TestRemoteFactorAsksForACode(t *testing.T) {
 	on = false
 	if _, p, err = f.svc.Login(t.Context(), "alice", alicePassword, client); err != nil || p.MFA != MFAComplete {
 		t.Fatalf("RADIUS closed: %q, %v", p.MFA, err)
+	}
+}
+
+// A client that is being held back cannot have its own counter dropped by
+// spraying other addresses: windows at the limit outlive the eviction, and
+// the table stays bounded.
+func TestLimiterEvictionKeepsLimitedClients(t *testing.T) {
+	l := newLimiter(2, time.Minute)
+	now := time.Unix(0, 0)
+	for range 3 {
+		l.allow("attacker", now)
+	}
+	if _, ok := l.allow("attacker", now); ok {
+		t.Fatal("attacker not limited")
+	}
+	for i := range 150_000 {
+		l.allow(fmt.Sprintf("spray-%d", i), now.Add(time.Second+time.Duration(i)*time.Microsecond))
+		if len(l.counts) > maxKeys {
+			t.Fatalf("%d keys", len(l.counts))
+		}
+	}
+	if _, ok := l.allow("attacker", now.Add(30*time.Second)); ok {
+		t.Error("a spray of addresses reset a limited client")
+	}
+	// The attacker's window ends with its period, as any other.
+	if _, ok := l.allow("attacker", now.Add(time.Minute)); !ok {
+		t.Error("limited past the window")
+	}
+}
+
+// saturatedLimiter returns a limiter whose table is full of windows at the
+// limit, charged at now: nothing can be evicted.
+func saturatedLimiter(limit int, now time.Time) *limiter {
+	l := newLimiter(limit, time.Minute)
+	for i := range maxKeys {
+		k := fmt.Sprintf("limited-%d", i)
+		for range limit + 1 {
+			l.allow(k, now)
+		}
+	}
+	return l
+}
+
+// A table full of windows at the limit has no room, and no limited client
+// is forgotten; a new address is still let in, counted with its network
+// and never refunded, instead of every new client being locked out.
+func TestLimiterSaturatedStillAllowsNewClients(t *testing.T) {
+	now := time.Unix(0, 0)
+	l := saturatedLimiter(1, now)
+	later := now.Add(time.Second)
+	for _, key := range []string{"203.0.113.7", "2001:db8:1:2::/64", "not an address"} {
+		charged, ok := l.allow(key, later)
+		if !ok || !charged.IsZero() || len(l.counts) != maxKeys || l.counts[key] != nil {
+			t.Errorf("%s: ok=%v charged=%v keys=%d", key, ok, charged, len(l.counts))
+		}
+		l.refund(key, charged, 1, later)
+	}
+	if n := l.coarse["203.0.113.0/24"].n; n != 1 {
+		t.Errorf("the refund of an attempt counted by network gave it back: %d", n)
+	}
+	if _, ok := l.allow("limited-0", now.Add(2*time.Second)); ok {
+		t.Error("a limited client was forgotten")
+	}
+	if _, ok := l.allow("newcomer", now.Add(time.Minute)); !ok || len(l.counts) != 1 {
+		t.Errorf("after the windows expired: ok=%v keys=%d", ok, len(l.counts))
+	}
+}
+
+// While the table is saturated, addresses sprayed from one network share
+// its limit; another network is not held back, and the limit ends with
+// its window.
+func TestLimiterSaturatedLimitsANetwork(t *testing.T) {
+	now := time.Unix(0, 0)
+	l := saturatedLimiter(2, now)
+	later := now.Add(time.Second)
+	for i := range 2 * coarseFactor {
+		if _, ok := l.allow(fmt.Sprintf("198.51.100.%d", i), later); !ok {
+			t.Fatalf("attempt %d of the network refused", i+1)
+		}
+	}
+	if _, ok := l.allow("198.51.100.200", later); ok {
+		t.Error("a sprayed network is not limited")
+	}
+	if _, ok := l.allow("198.51.101.1", later); !ok {
+		t.Error("another network is held back")
+	}
+	for i := range 2 * coarseFactor {
+		if _, ok := l.allow(fmt.Sprintf("2001:db8:1:%x::/64", i), later); !ok {
+			t.Fatalf("attempt %d of the IPv6 network refused", i+1)
+		}
+	}
+	if _, ok := l.allow("2001:db8:1:ffff::/64", later); ok {
+		t.Error("a sprayed IPv6 /48 is not limited")
+	}
+	l.counts = map[string]*window{} // room again: the table decides
+	if _, ok := l.allow("198.51.100.200", later); !ok {
+		t.Error("a new address is refused although the table has room")
+	}
+}
+
+// When the networks' table is full too, new clients share one generous
+// limit: sign-ins proceed, guessing stays bounded, memory too.
+func TestLimiterSaturatedGlobalLimit(t *testing.T) {
+	now := time.Unix(0, 0)
+	l := saturatedLimiter(1, now)
+	later := now.Add(time.Second)
+	for i := range maxCoarseKeys {
+		l.allow(fmt.Sprintf("10.%d.%d.1", i/256, i%256), later)
+	}
+	for i := range globalFactor {
+		if _, ok := l.allow(fmt.Sprintf("192.0.%d.1", i%256), later); !ok {
+			t.Fatalf("attempt %d under the shared limit refused", i+1)
+		}
+	}
+	if _, ok := l.allow("192.0.2.1", later); ok {
+		t.Error("the shared limit does not hold")
+	}
+	if len(l.coarse) != maxCoarseKeys {
+		t.Errorf("%d networks", len(l.coarse))
+	}
+	if _, ok := l.allow("10.0.0.9", later); !ok {
+		t.Error("a network in the table is held by the shared limit")
+	}
+	// Every counter ends with its window.
+	if _, ok := l.allow("192.0.2.1", later.Add(time.Minute)); !ok {
+		t.Error("limited past the window")
 	}
 }

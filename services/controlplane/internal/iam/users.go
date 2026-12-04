@@ -282,6 +282,11 @@ func UpdateUserTx(ctx context.Context, tx pgx.Tx, id uuid.UUID, up UserUpdate) (
 				return err
 			}
 			extra["sessions_revoked"] = tag.RowsAffected()
+			// The scope is the system organization's here and is put back
+			// by RevokeConnectionTokens.
+			if extra["database_tokens_revoked"], extra["terminal_tickets_revoked"], err = RevokeConnectionTokens(ctx, tx, id, now()); err != nil {
+				return err
+			}
 			if err := RequireSystemAdmin(ctx, tx, admins); err != nil {
 				return err
 			}

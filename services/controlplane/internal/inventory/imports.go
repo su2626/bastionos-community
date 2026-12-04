@@ -37,9 +37,6 @@ func (s *Store) ImportAsset(ctx context.Context, org uuid.UUID, module, key stri
 		return Asset{}, false, iam.ErrInvalid
 	}
 	more := map[string]any{"module": module, "external_key": key}
-	// Asked before the transaction: an update of an imported asset is
-	// never refused, a new one is when the cap refuses additions.
-	admitErr := s.admit(ctx)
 	err = s.inOrg(ctx, org, func(tx pgx.Tx) error {
 		// Two imports of one item wait for each other: the second one
 		// finds the link the first one made.
@@ -51,8 +48,10 @@ func (s *Store) ImportAsset(ctx context.Context, org uuid.UUID, module, key stri
 		err := tx.QueryRow(ctx, "SELECT asset_id FROM module_assets WHERE org_id = $1 AND module = $2 AND external_key = $3",
 			org, module, key).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
-			if admitErr != nil {
-				return admitErr
+			// Asked for a new asset only, in this transaction: an update
+			// of an imported asset is never refused.
+			if err := s.AdmitTx(ctx, tx); err != nil {
+				return err
 			}
 			if a, err = createAssetTx(ctx, tx, org, c, more); err != nil {
 				return err

@@ -18,9 +18,12 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -217,31 +220,158 @@ func Decode(uri string) (mime string, data []byte, ok bool) {
 	return mime, data, true
 }
 
-var (
-	svgRoot   = regexp.MustCompile(`<svg[\s>]`)
-	svgUnsafe = regexp.MustCompile(`<script|<foreignobject|<iframe|<object|<embed|<use[\s>]|<!entity|<\?xml-stylesheet|[\s/]on[a-z-]+\s*=|javascript:|@import|url\(\s*['"]?\s*(https?:|//)`)
-	svgHref   = regexp.MustCompile(`href\s*=\s*["']\s*([^"'\s]*)`)
+// The SVG allow-list: the elements a logo needs to draw shapes, text and
+// gradients, and nothing that runs, animates, styles from a sheet, links
+// out or embeds foreign content. Anything else is refused, unknown
+// elements included.
+var svgElements = map[string]bool{
+	"svg": true, "g": true, "path": true, "rect": true, "circle": true, "ellipse": true, "line": true,
+	"polyline": true, "polygon": true, "text": true, "tspan": true, "defs": true, "linearGradient": true,
+	"radialGradient": true, "stop": true, "clipPath": true, "mask": true, "title": true, "desc": true,
+	// a and image keep a reference only inside the document (a, image)
+	// or to an embedded raster image (image).
+	"a": true, "image": true,
+}
+
+const (
+	svgNS   = "http://www.w3.org/2000/svg"
+	xlinkNS = "http://www.w3.org/1999/xlink"
+	xmlNS   = "http://www.w3.org/XML/1998/namespace"
 )
 
-// safeSVG accepts an SVG that runs nothing and loads nothing: no script,
-// no event handler, no foreign content, no reference outside the
-// document but to an embedded image. The console only shows logos as
+var (
+	svgLocalRef = regexp.MustCompile(`^#[A-Za-z_][A-Za-z0-9_.:-]*$`)
+	svgDataImg  = regexp.MustCompile(`^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=\s]+$`)
+	cssEscape   = regexp.MustCompile(`\\(?:([0-9a-fA-F]{1,6})[ \t\n\r\f]?|\r\n|([\s\S]))`)
+	cssURL      = regexp.MustCompile(`url\(([^)]*)\)?`)
+)
+
+// safeSVG accepts an SVG that runs nothing and loads nothing. It walks
+// the document with an XML parser, so entities are decoded as a browser
+// would decode them, and checks every element and attribute against an
+// allow-list: no script, animation, style sheet, event handler, foreign
+// content or DTD, and no reference outside the document but to an
+// embedded PNG, JPEG or WebP image. The console only shows logos as
 // <img>, where a browser runs no script anyway; this is defence in depth
 // for whoever saves the file and opens it.
 func safeSVG(b []byte) bool {
 	if !utf8.Valid(b) {
 		return false
 	}
-	s := strings.ToLower(string(b))
-	if !svgRoot.MatchString(s) || svgUnsafe.MatchString(s) {
+	// One byte-order mark before the document is how some editors save it.
+	b = bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))
+	d := xml.NewDecoder(bytes.NewReader(b))
+	d.Strict = true
+	depth, roots := 0, 0
+	for {
+		tok, err := d.Token()
+		if errors.Is(err, io.EOF) {
+			return depth == 0 && roots == 1
+		}
+		if err != nil {
+			return false
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if depth == 0 {
+				roots++
+				if roots > 1 || t.Name.Local != "svg" {
+					return false
+				}
+			}
+			depth++
+			if !svgElement(t) {
+				return false
+			}
+		case xml.EndElement:
+			depth--
+		case xml.ProcInst:
+			if t.Target != "xml" {
+				return false
+			}
+		case xml.Directive:
+			// DOCTYPE, ENTITY and the like.
+			return false
+		case xml.CharData:
+			if depth == 0 && len(bytes.TrimSpace(t)) != 0 {
+				return false
+			}
+		}
+	}
+}
+
+func svgElement(e xml.StartElement) bool {
+	if (e.Name.Space != "" && e.Name.Space != svgNS) || !svgElements[e.Name.Local] {
 		return false
 	}
-	for _, m := range svgHref.FindAllStringSubmatch(s, -1) {
-		if !strings.HasPrefix(m[1], "#") && !strings.HasPrefix(m[1], "data:image/") {
+	for _, a := range e.Attr {
+		local := a.Name.Local
+		switch {
+		case a.Name.Space == "xmlns" || (a.Name.Space == "" && local == "xmlns"):
+			continue // a namespace declaration
+		case strings.HasPrefix(strings.ToLower(local), "on"):
+			return false
+		case a.Name.Space == xmlNS || a.Name.Space == "xml":
+			if local != "space" && local != "lang" {
+				return false // xml:base among others
+			}
+			continue
+		case local == "href" && (a.Name.Space == "" || a.Name.Space == xlinkNS):
+			ref := strings.TrimSpace(a.Value)
+			if !svgLocalRef.MatchString(ref) && (e.Name.Local != "image" || !svgDataImg.MatchString(ref)) {
+				return false
+			}
+			continue
+		case a.Name.Space != "":
+			return false // xlink:show, foreign attributes
+		}
+		if !safeCSSValue(a.Value) {
 			return false
 		}
 	}
 	return true
+}
+
+// safeCSSValue checks an attribute's value as CSS once its escapes are
+// decoded: url() only to an element of the document, no import, no
+// script.
+func safeCSSValue(v string) bool {
+	v = strings.ToLower(cssUnescape(v))
+	for _, bad := range []string{"javascript:", "@import", "expression(", "image-set(", "src("} {
+		if strings.Contains(v, bad) {
+			return false
+		}
+	}
+	for _, m := range cssURL.FindAllStringSubmatch(v, -1) {
+		ref := strings.Trim(strings.TrimSpace(m[1]), `"'`)
+		if !svgLocalRef.MatchString(ref) {
+			return false
+		}
+	}
+	return true
+}
+
+// cssUnescape decodes CSS escapes: a backslash and 1 to 6 hex digits
+// (and one white space after them), or a backslash and any other
+// character, which stands for itself.
+func cssUnescape(s string) string {
+	if !strings.Contains(s, `\`) {
+		return s
+	}
+	return cssEscape.ReplaceAllStringFunc(s, func(m string) string {
+		sub := cssEscape.FindStringSubmatch(m)
+		switch {
+		case sub[1] != "":
+			n, _ := strconv.ParseUint(sub[1], 16, 32)
+			if n == 0 || n > unicode.MaxRune || (n >= 0xd800 && n <= 0xdfff) {
+				return "\uFFFD"
+			}
+			return string(rune(n))
+		case sub[2] != "":
+			return sub[2]
+		}
+		return "" // an escaped line break
+	})
 }
 
 // ChangeData is the Data of a Changed event: the fields that changed,

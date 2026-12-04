@@ -214,13 +214,25 @@ func literal(text string) string {
 // as the invalid input), so that a Bind or Execute of it fails too.
 func refused(m message, text string) []byte {
 	if m.typ == 'Q' {
-		q := "DO " + refusalTag + "BEGIN RAISE EXCEPTION USING ERRCODE = '42501', MESSAGE = " + literal(text) + "; END" + refusalTag
-		return cstring(nil, q)
+		return raise("42501", text)
 	}
 	name, _, _ := bytes.Cut(m.body, []byte{0})
 	b := cstring(nil, string(name))
 	b = cstring(b, "SELECT "+literal(text)+"::integer") // #nosec G202 -- text quoted by literal (E'' string, backslashes, quotes and $ escaped)
 	return binary.BigEndian.AppendUint16(b, 0)
+}
+
+// stateUnsupported is feature_not_supported.
+const stateUnsupported = "0A000"
+
+// msgFunctionCall is what a client is told of a FunctionCall message.
+const msgFunctionCall = "the BastionOS gateway does not relay function calls (fast-path); call the function in a statement"
+
+// raise is the body of a Query that runs nothing and that the server
+// answers with an error of SQLSTATE state carrying text.
+func raise(state, text string) []byte {
+	q := "DO " + refusalTag + "BEGIN RAISE EXCEPTION USING ERRCODE = '" + state + "', MESSAGE = " + literal(text) + "; END" + refusalTag // #nosec G202 -- state is a constant, text quoted by literal
+	return cstring(nil, q)
 }
 
 // bindParams reads a Bind's statement name and parameters. The values of a

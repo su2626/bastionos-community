@@ -24,6 +24,7 @@ import (
 
 	"github.com/su2626/bastionos/libs/go/platform/cmdpolicy"
 	"github.com/su2626/bastionos/libs/go/platform/drain"
+	"github.com/su2626/bastionos/libs/go/platform/targetguard"
 
 	"github.com/su2626/bastionos/services/db-gateway/internal/dbcore"
 )
@@ -61,6 +62,7 @@ const (
 	msgToken       = "The connection token is not valid for this user name: get one from the BastionOS console."
 	msgUnavailable = "BastionOS cannot reach the database now. Try again later."
 	msgReplication = "Replication connections are not allowed through BastionOS."
+	msgOptions     = "The options startup parameter is not accepted through the gateway; use SET after connecting."
 	msgTerminated  = "The connection was ended by a BastionOS administrator."
 )
 
@@ -116,8 +118,7 @@ func (s *Server) dial(ctx context.Context, network, addr string) (net.Conn, erro
 	if s.Dial != nil {
 		return s.Dial(ctx, network, addr)
 	}
-	var d net.Dialer
-	return d.DialContext(ctx, network, addr)
+	return targetguard.DialContext(ctx, network, addr)
 }
 
 // refuse sends a fatal error to the client.
@@ -180,6 +181,13 @@ func (s *Server) handle(ctx context.Context, raw net.Conn) {
 		refuse(conn, stateAuthSpec, msgReplication)
 		return
 	}
+	// options carries session settings (-c name=value) the server would
+	// apply before the first statement, with no command policy and no
+	// record: SET does the same and is checked and recorded.
+	if strings.TrimSpace(params["options"]) != "" {
+		refuse(conn, stateAuthSpec, msgOptions)
+		return
+	}
 	user := params["user"]
 	if !strings.Contains(user, "#") || !strings.Contains(user, "@") {
 		refuse(conn, stateAuthSpec, msgUsage)
@@ -237,7 +245,7 @@ func (s *Server) session(ctx context.Context, conn net.Conn, g Grant, params map
 		} else {
 			refuse(conn, stateUnavail, msgUnavailable)
 		}
-		s.end(g, true, "server_unreachable")
+		s.end(g, true, targetguard.Reason(err, "server_unreachable"))
 		return
 	}
 	defer func() { _ = server.Close() }()
@@ -347,16 +355,7 @@ func (s *Server) open(ctx context.Context, g Grant, params map[string]string) (n
 		return nil, cancelTarget{}, err
 	}
 	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
-	out := [][2]string{{"user", g.Username}}
-	if db := params["database"]; db != "" {
-		out = append(out, [2]string{"database", db})
-	}
-	for _, k := range []string{"application_name", "client_encoding", "DateStyle", "TimeZone", "extra_float_digits", "options"} {
-		if v, ok := params[k]; ok {
-			out = append(out, [2]string{k, v})
-		}
-	}
-	if _, err := conn.Write(startupMessage(out)); err != nil {
+	if _, err := conn.Write(startupMessage(upstreamStartup(g.Username, params))); err != nil {
 		_ = conn.Close()
 		return nil, cancelTarget{}, err
 	}
@@ -368,6 +367,29 @@ func (s *Server) open(ctx context.Context, g Grant, params map[string]string) (n
 	}
 	_ = conn.SetDeadline(time.Time{})
 	return conn, cancelTarget{addr: addr, tls: lk != dbcore.LinkPlain, dialer: s.dial}, nil
+}
+
+// relayedStartup is the client's startup parameters the server receives
+// as they are: what a driver needs to talk to the server, none of them a
+// setting a command policy rules on. Every other key is dropped: the
+// server takes an unknown startup parameter as a setting (role,
+// search_path, session_authorization...), applied with no check and no
+// record, and options carries any of them (refused in handle).
+var relayedStartup = []string{"application_name", "client_encoding", "DateStyle", "TimeZone", "extra_float_digits"}
+
+// upstreamStartup is the startup parameters sent to the server: the
+// account's user name, the client's database and the relayed list.
+func upstreamStartup(username string, params map[string]string) [][2]string {
+	out := [][2]string{{"user", username}}
+	if db := params["database"]; db != "" {
+		out = append(out, [2]string{"database", db})
+	}
+	for _, k := range relayedStartup {
+		if v, ok := params[k]; ok {
+			out = append(out, [2]string{k, v})
+		}
+	}
+	return out
 }
 
 // serverTLS asks the server for TLS and protects the link as Upstream
@@ -458,8 +480,13 @@ func (s *Server) cancel(ctx context.Context, body []byte) {
 // parameters; an execution that cannot be recorded ends the connection
 // before the server sees it. It returns why it stopped, and sets quit
 // when the client ends the session itself.
+//
+// Only the message types the gateway models are relayed: a FunctionCall is
+// refused in band and recorded, the data of a COPY is recorded as a count,
+// and any other type ends the session.
 func (s *Server) fromClient(conn net.Conn, server net.Conn, policies *dbcore.Policies, record func(CommandItem) bool, quit *atomic.Bool, prepared *statements) string {
 	r := bufio.NewReader(conn)
+	var copyBytes, copyMessages int64 // CopyData since the last record
 	for {
 		var hdr [5]byte
 		if _, err := io.ReadFull(r, hdr[:]); err != nil {
@@ -537,6 +564,57 @@ func (s *Server) fromClient(conn net.Conn, server net.Conn, policies *dbcore.Pol
 		case 'X':
 			// Said before the server hears it and hangs up in answer.
 			quit.Store(true)
+		case 'E', 'D', 'H':
+			// Execute, Describe and Flush run or name what a Parse and a
+			// Bind already recorded.
+		case 'd':
+			// The rows of a COPY FROM STDIN are counted, not recorded:
+			// they may hold secrets.
+			copyBytes += int64(n - 4)
+			copyMessages++
+		case 'c', 'f':
+			// CopyDone or CopyFail: one record for the COPY's data, before
+			// the server hears that it is complete (ADR-0049).
+			if copyMessages > 0 {
+				end := "completed"
+				if hdr[0] == 'f' {
+					end = "abandoned by the client"
+				}
+				text := fmt.Sprintf("-- COPY data from the client: %d bytes in %d messages, %s", copyBytes, copyMessages, end)
+				copyBytes, copyMessages = 0, 0
+				if !record(dbcore.Statement(text, dbcore.PostgreSQL)) && hdr[0] == 'c' {
+					return "statement_not_recorded"
+				}
+			}
+		case 'F':
+			// FunctionCall runs a function by its OID, outside any
+			// statement a command policy could judge: never relayed. A
+			// statement the server refuses takes its place, so that the
+			// error and the ReadyForQuery that answer it come in order.
+			if n-4 < 4 {
+				return "protocol_violation"
+			}
+			var oid [4]byte
+			if _, err := io.ReadFull(r, oid[:]); err != nil {
+				return "client_closed"
+			}
+			if _, err := r.Discard(n - 8); err != nil {
+				return "client_closed"
+			}
+			if !prepared.sync() {
+				return "protocol_violation"
+			}
+			_ = record(dbcore.Statement(fmt.Sprintf("-- FunctionCall oid=%d, refused: %s", binary.BigEndian.Uint32(oid[:]), msgFunctionCall), dbcore.PostgreSQL))
+			body := raise(stateUnsupported, msgFunctionCall)
+			out := binary.BigEndian.AppendUint32([]byte{'Q'}, uint32(len(body)+4)) // #nosec G115 -- a few hundred bytes
+			if _, err := server.Write(append(out, body...)); err != nil {
+				return "server_closed"
+			}
+			continue
+		default:
+			// Only the messages the gateway models reach the server: any
+			// other type would be relayed unchecked and unrecorded.
+			return "protocol_violation"
 		}
 		if _, err := server.Write(hdr[:]); err != nil {
 			return "server_closed"

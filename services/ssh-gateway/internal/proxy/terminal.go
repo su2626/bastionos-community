@@ -76,6 +76,7 @@ type lineScreen struct {
 	// prompt after the keys typed ahead), policies check both.
 	keys      keyLine
 	aheadKeys keyLine
+	keysEnded bool // Enter ended keys: the next key starts a line
 
 	// Parser state.
 	state  int
@@ -183,8 +184,14 @@ func (t *lineScreen) Input(p []byte) {
 			t.keys.reset()
 		}
 		if !enter {
+			if t.keysEnded {
+				// A program read the line before: these keys are another
+				// line, checked apart.
+				t.keys.reset()
+			}
 			t.keys.add(b)
 		}
+		t.keysEnded = enter
 		if enter {
 			if t.editorSeen && !t.editing && !t.pending {
 				// Another program reads the line, or the target keeps it
@@ -219,6 +226,7 @@ func (t *lineScreen) resume() {
 	t.pending, t.answered = t.aheadEnter, false
 	t.ahead, t.aheadEnter = false, false
 	t.keys, t.aheadKeys = t.aheadKeys, keyLine{}
+	t.keysEnded = false
 }
 
 // Keys is the line being entered as the user typed it.
@@ -537,6 +545,26 @@ func (t *lineScreen) Typeahead() (string, bool) {
 		return "", false
 	}
 	return t.programLine()
+}
+
+// Unechoed is the line Enter would end now, as typed, when the terminal
+// displays nothing of it (echo is off: after `stty -echo`, or a password
+// prompt), and whether a line editor reads it: then it is a command line
+// for sure. Otherwise a program or a shell without a line editor reads
+// it, and nothing tells a command from a password. Command policies
+// check it; being very often a password, it is never recorded.
+func (t *lineScreen) Unechoed() (keys string, prompt, ok bool) {
+	if t.alt || t.inPaste || !t.typing || t.ahead || t.keysEnded {
+		return "", false, false
+	}
+	if _, shown, _ := t.candidate(); shown {
+		return "", false, false
+	}
+	if _, shown := t.Typeahead(); shown {
+		return "", false, false
+	}
+	keys = t.keys.String()
+	return keys, t.editorSeen && t.editing, keys != ""
 }
 
 // Editing reports whether a line editor reads the line now.

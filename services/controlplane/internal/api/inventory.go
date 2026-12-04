@@ -343,6 +343,11 @@ func (s *Server) ListAssets(ctx context.Context, req apigen.ListAssetsRequestObj
 	return apigen.ListAssets200JSONResponse(out), nil
 }
 
+// invalidAssetDetail is the detail of an asset refused as invalid. It
+// names the addresses that are never targets (ADR-0119).
+const invalidAssetDetail = "Invalid name, address, platform, protocols or tags. An address must be an IP address or a host name; " +
+	"loopback (127.0.0.0/8, ::1, localhost), unspecified (0.0.0.0, ::), link-local (169.254.0.0/16, fe80::/10) and multicast addresses are refused."
+
 // CreateAsset implements POST /orgs/{orgId}/assets.
 func (s *Server) CreateAsset(ctx context.Context, req apigen.CreateAssetRequestObject) (apigen.CreateAssetResponseObject, error) {
 	c, visible, allowed, err := s.inventoryCaller(ctx, req.OrgId, authz.AssetsWrite, true)
@@ -360,7 +365,7 @@ func (s *Server) CreateAsset(ctx context.Context, req apigen.CreateAssetRequestO
 		return apigen.CreateAsset403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: apigen.ForbiddenApplicationProblemPlusJSONResponse(*p)}, nil
 	}
 	resp, err := s.created(ctx, req.OrgId, c.user.ID, "createAsset", req.Params.IdempotencyKey, req.Body,
-		"ASSET_NAME_TAKEN", "Asset name already in use", "Invalid name, address, platform, protocols or tags.",
+		"ASSET_NAME_TAKEN", "Asset name already in use", invalidAssetDetail,
 		func(ctx context.Context, tx pgx.Tx) (any, string, error) {
 			create := inventory.AssetCreate{Name: req.Body.Name, Address: req.Body.Address, Platform: req.Body.Platform,
 				NodeID: idOrNil(req.Body.NodeId), ZoneID: idOrNil(req.Body.ZoneId), Description: deref(req.Body.Description), Tags: deref(req.Body.Tags)}
@@ -368,11 +373,10 @@ func (s *Server) CreateAsset(ctx context.Context, req apigen.CreateAssetRequestO
 				create.Protocols = *ps
 			}
 			// Asked only when an asset is really added: a replay of a
-			// committed creation returns its response (ADR-0098).
-			if s.Inventory != nil && s.Inventory.Admit != nil {
-				if err := s.Inventory.Admit(ctx); err != nil {
-					return nil, "", err
-				}
+			// committed creation returns its response (ADR-0098). In this
+			// transaction, so the count and the INSERT are one step.
+			if err := s.Inventory.AdmitTx(ctx, tx); err != nil {
+				return nil, "", err
 			}
 			a, err := inventory.CreateAssetTx(ctx, tx, req.OrgId, create)
 			return toAPIAsset(a), BasePath + "/orgs/" + req.OrgId.String() + "/assets/" + a.ID.String(), err
@@ -444,7 +448,7 @@ func (s *Server) UpdateAsset(ctx context.Context, req apigen.UpdateAssetRequestO
 	case errors.Is(err, inventory.ErrJumpInvalid):
 		return apigen.UpdateAsset400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse: jumpInvalid()}, nil
 	case errors.Is(err, iam.ErrInvalid):
-		return apigen.UpdateAsset400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse: badRequest("Invalid name, address, platform, protocols or tags.")}, nil
+		return apigen.UpdateAsset400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse: badRequest(invalidAssetDetail)}, nil
 	case err != nil:
 		return nil, err
 	}

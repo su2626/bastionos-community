@@ -99,7 +99,8 @@ func (s *Store) CreateGrant(ctx context.Context, org uuid.UUID, module string, i
 	return p, err
 }
 
-// DeleteGrant deletes a grant of module: the access ends now.
+// DeleteGrant deletes a grant of module: the access ends now, and so do
+// the connections it authorized, at their next heartbeat (HoldsTx).
 func (s *Store) DeleteGrant(ctx context.Context, org uuid.UUID, module string, id uuid.UUID) error {
 	return s.inOrg(ctx, org, func(tx pgx.Tx) error {
 		p, err := getPolicy(ctx, tx, org, id)

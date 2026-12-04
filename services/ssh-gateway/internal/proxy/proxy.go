@@ -34,6 +34,7 @@ import (
 	"github.com/su2626/bastionos/libs/go/platform/cmdpolicy"
 	"github.com/su2626/bastionos/libs/go/platform/drain"
 	"github.com/su2626/bastionos/libs/go/platform/openbao"
+	"github.com/su2626/bastionos/libs/go/platform/targetguard"
 )
 
 // Unwrapper opens a credential wrapped for this gateway (openbao.Client).
@@ -108,6 +109,7 @@ const (
 	msgUnavailable      = "BastionOS is temporarily unavailable. Retry later."
 	msgEnroll           = "Set up your authenticator app in the BastionOS web console first."
 	msgTarget           = "BastionOS could not open a session on the target."
+	msgTargetAddress    = "The address of this asset is not one BastionOS connects to (loopback, link-local or a BastionOS service): the connection was refused. Ask an administrator."
 	msgHostKey          = "The target's host key changed: the connection was refused. Ask an administrator to check the host."
 	msgRDPCertificate   = "The remote desktop's certificate changed: the connection was refused. Ask an administrator to check the host."
 	msgRDPNoTLS         = "The remote desktop does not offer TLS, so its certificate cannot be checked: the connection was refused. Ask an administrator."
@@ -605,6 +607,8 @@ func connectFailure(err error) (reason, code, msg string) {
 		return "rdp_certificate_mismatch", "CERTIFICATE_MISMATCH", msgRDPCertificate
 	case errors.Is(err, errRDPNoTLS):
 		return "rdp_tls_unavailable", "TARGET_UNAVAILABLE", msgRDPNoTLS
+	case errors.Is(err, targetguard.ErrDenied):
+		return targetguard.ReasonDenied, "TARGET_UNAVAILABLE", msgTargetAddress
 	case errors.Is(err, ErrNoLink):
 		return "connector_not_connected", "CONNECTOR_UNAVAILABLE", msgNoLink
 	case errors.Is(err, ErrConnectorRefused):
@@ -853,8 +857,9 @@ func (s *Server) dialTargetWith(ctx context.Context, g Grant, jauth []ssh.AuthMe
 	addr := net.JoinHostPort(g.Address, strconv.Itoa(g.Port))
 	dial := s.Dial
 	if dial == nil {
-		d := &net.Dialer{Timeout: s.dialTimeout()}
-		dial = d.DialContext
+		// Refuses what is never a target (ADR-0119): the gateway's own
+		// loopback, link-local addresses, the stack's own services.
+		dial = targetguard.DialContext
 	}
 	if cn := g.Connector; cn != nil {
 		// Through a link the zone's connector opened (ADR-0042): the

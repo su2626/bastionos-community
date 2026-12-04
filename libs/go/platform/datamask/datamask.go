@@ -19,11 +19,22 @@
 // its values elsewhere than in a result (INSERT … SELECT, CREATE … AS,
 // SELECT … INTO, PREPARE, DECLARE CURSOR, EXEC…) is refused.
 //
+// A statement that reads a whole row as one value (SELECT t FROM t,
+// row_to_json(t), ROW(t.*), t.*::text, JSON_OBJECT(*), FOR JSON, FOR
+// XML…) is refused as well: the row carries its sensitive columns under
+// no name the gateway could match. So is one that renames columns by
+// position (FROM t AS s(a, b), WITH s(a, b) AS (SELECT * …)) (wholeRow).
+//
+// A statement that keeps values in a user or session variable (@x :=
+// …, SELECT @x = …, INTO @x, SET @x = (SELECT …), set_config of a
+// value) is refused too: a later SELECT @x would return them under no
+// column's name (keeps).
+//
 // This is text inspection on top of the database's own privileges, not a
-// replacement for them: a function, a view, a procedure, a session
-// variable or a whole-row value can return what the gateway cannot name.
-// An account without the right to create objects or run code keeps the
-// guarantee.
+// replacement for them: a function, a view, a procedure or a session
+// variable can return what the gateway cannot name.
+// Give masked users an account without the right to create objects or
+// run code; the gateway reads a text, it does not know the schema.
 package datamask
 
 import (
@@ -225,8 +236,10 @@ func (s *Set) Plan(query string, k cmdpolicy.Kind, columns []string) []*Rule {
 // Refused returns the rule whose columns a statement of query names when
 // that statement could keep or pass on their values elsewhere than in a
 // result, or the first rule when a statement runs SQL text the gateway
-// cannot read (EXEC of a string, sp_executesql, PREPARE, query_to_xml…);
-// nil when query may run.
+// cannot read (EXEC of a string, sp_executesql, PREPARE, query_to_xml…)
+// reads a whole row as one value or renames columns by position
+// (wholeRow), or keeps values in a variable (keeps); nil when query may
+// run.
 func (s *Set) Refused(query string, k cmdpolicy.Kind) *Rule {
 	if s.Empty() {
 		return nil
@@ -245,7 +258,7 @@ func (s *Set) Refused(query string, k cmdpolicy.Kind) *Rule {
 			if len(words) == 0 {
 				continue
 			}
-			if dynamicSQL(words) {
+			if dynamicSQL(words) || wholeRow(st, k) || keeps(st, words, k) {
 				return &s.rules[0]
 			}
 			var hit *Rule

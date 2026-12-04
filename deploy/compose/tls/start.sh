@@ -86,6 +86,15 @@ tls:
   options:
     default:
       minVersion: VersionTLS12
+      # TLS 1.2 with forward secrecy and AEAD only (no CBC suite); the
+      # suites of TLS 1.3 are all AEAD and are not listed here.
+      cipherSuites:
+        - TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+        - TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+        - TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+        - TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+        - TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
+        - TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
 YAML
   if [ "$mode" = files ] || [ "$mode" = selfsigned ]; then
     cat <<YAML

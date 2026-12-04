@@ -199,3 +199,37 @@ func (s *Store) FirstOrganization(ctx context.Context) (id uuid.UUID, ok bool, e
 	})
 	return id, ok, err
 }
+
+// InstallationOrganization is the organization `main` of a fresh
+// installation, under the conditions of migration 0087: it is active, it
+// is the only active organization besides the system one, and it has no
+// member and no role binding yet (nobody has started using it). ok is
+// false otherwise: a `main` that was disabled, an installation holding
+// several organizations, or an organization already in use is never the
+// one the first administrator is given.
+func (s *Store) InstallationOrganization(ctx context.Context) (id uuid.UUID, ok bool, err error) {
+	var candidate uuid.UUID
+	err = s.db.InSystem(ctx, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `SELECT o.id FROM organizations o
+			WHERE o.slug = 'main' AND NOT o.is_system AND o.status = 'active'
+			  AND NOT EXISTS (SELECT 1 FROM organizations x WHERE NOT x.is_system AND x.status = 'active' AND x.id <> o.id)`).Scan(&candidate)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	if err != nil || candidate == uuid.Nil {
+		return uuid.Nil, false, err
+	}
+	// Members and role bindings are tenant rows: they are only visible in
+	// the organization's own scope.
+	var used bool
+	err = s.db.InOrg(ctx, candidate, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM org_members WHERE org_id = $1)
+			OR EXISTS (SELECT 1 FROM role_bindings WHERE org_id = $1)`, candidate).Scan(&used)
+	})
+	if err != nil || used {
+		return uuid.Nil, false, err
+	}
+	return candidate, true, nil
+}

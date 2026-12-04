@@ -10,6 +10,185 @@ How to cut a version: [docs/deployment/RELEASING.md](docs/deployment/RELEASING.m
 
 ## [Unreleased]
 
+## [1.5.3] - 2026-12-04
+
+Security fixes from the internal penetration test of 2026-12-04. Two
+migrations (0088: audit events cannot be updated, even by the database
+owner; 0089: the asset cap is checked in the transaction that adds the
+asset). Things that behave differently:
+
+- A backup taken before 1.5.3 is only restored with
+  `--allow-unauthenticated`; take a new backup after the upgrade.
+- An asset can no longer point at the bastion's own loopback, link-local
+  addresses or Compose services (`BASTION_TARGET_DENY`).
+- A PostgreSQL client that sends the `options` startup parameter
+  (`PGOPTIONS`) is refused: use `SET` after connecting.
+- While a masking policy applies, the SQL workbench shows a database
+  error's code, not its message.
+- A session ends when the access that allowed it is withdrawn (checked
+  every 30 seconds).
+
+### Security
+
+- An SVG logo or favicon is checked against an allow-list with an XML
+  parser, entities and CSS escapes decoded, instead of a text filter that
+  an entity-encoded `javascript:` in `<set>`/`<animate>` or a CSS escape
+  in `@import`/`url()` got past. Animations, `<style>`, `<use>`, DTDs,
+  event handlers, `xml:base` and unknown elements are refused; references
+  stay inside the document or to an embedded PNG, JPEG or WebP image.
+- The console's nginx sends every security header (CSP, X-Frame-Options,
+  Referrer-Policy, Permissions-Policy) on `/` and `/assets/` too: a
+  location's own `add_header` had dropped the server's.
+- `controlplane admin set-password` makes a new break-glass account an
+  administrator of the installation's organization only on a fresh
+  installation, as migration 0087 does: `main`, active, the only active
+  organization besides the system one, with no member and no role binding
+  yet. It gave the role on the oldest active organization, which could be
+  a customer's when `main` was disabled or the installation held several.
+- Data masking: a statement that reads a whole row as one value
+  (`SELECT row_to_json(c) FROM customers c`, `SELECT c FROM customers c`,
+  `ROW(c.*)`, `JSON_OBJECT(*)`, `FOR JSON`…) returned masked columns in
+  clear in the SQL workbench, and so did columns renamed by position
+  (`FROM customers AS s(a, b, c, d)`, `WITH s(a, b, c, d) AS (SELECT *
+  …)`), and values kept in a user or session variable (`SELECT @x :=
+  card_number …` then `SELECT @x`, `INTO @x`, `SELECT @x = …`,
+  `set_config`). All are now refused while a masking policy applies.
+- Data masking: the message of a database error could quote a masked
+  value in clear in the SQL workbench (`SELECT CAST(card_number AS int)
+  FROM customers` answers `invalid input syntax for type integer:
+  "4111…"`), in a query and in an export. While a masking policy applies
+  to the account, the workbench no longer relays what the server says of
+  a failed statement, only its error code (SQLSTATE or error number),
+  whether or not the statement names a masked column.
+- Access relay: a request that came through a relay now reaches the API's
+  closed list and nothing else on the public listener. Handlers registered
+  beside the API (health, version, an Enterprise build's SCIM endpoint)
+  were served to it (ADR-0043).
+- Sign-in attempts are limited per IPv6 /64 instead of per address, and a
+  full limiter drops its oldest entries instead of all of them.
+- A relay's report of a user's address with an IPv6 zone, or of a relay ID
+  that is not an identifier, is refused.
+- `deploy/relay/compose.yaml`: `BASTION_RELAY_LINK_BIND` chooses the
+  interface the link port is published on, and the file says how to let
+  only the relay entry in.
+- Resetting a user's password, resetting their second factor or disabling
+  the user now revokes their database connection tokens (`bdt_`, valid up
+  to 24 hours) and deletes their unredeemed terminal tickets, in the same
+  transaction as their console sessions. A token minted from a stolen
+  session kept opening database connections after the password reset. The
+  audit event counts what was revoked (`database_tokens_revoked`,
+  `terminal_tickets_revoked`). No migration.
+- The sign-in rate limit counts an IPv6 client by its /64 instead of the
+  full address: a client rotating addresses inside its own prefix was
+  never limited. IPv4 is unchanged and the audit keeps the full address.
+  When its table of 100,000 addresses is full, the limiter drops the
+  expired counters, then the ones with the fewest attempts, instead of all
+  of them. A counter at the limit is never dropped before it expires: a
+  limited client can no longer spray addresses (cheap in IPv6) to have its
+  own counter dropped and start again. If every counter left is at the
+  limit, a new address is no longer refused outright, which let a spray
+  of 100,000 addresses block every sign-in for a minute: until counters
+  expire it is counted with its network (IPv4 /24, IPv6 /48) at 20 times
+  the limit, in a table of 4,096 networks, and past that against a limit
+  of 1,000 times the per-address one shared by all new addresses.
+  Addresses already counted keep their counters.
+- Removing a member from an organization now revokes their database
+  connection tokens of that organization and deletes their unredeemed
+  terminal tickets there, in the same transaction. A token outlived the
+  removal and worked again if the user was made a member again before it
+  expired. The `member.remove` audit event counts what was revoked.
+- **Licence state on every edition-gated call** (CVSS 4.3, 6.5 with many
+  organizations). The edition gate runs before the permission check and
+  computed the whole licence state each time: one transaction per
+  organization, twice, then a lock and a write on the single licence row.
+  A member with no role could saturate the database with refused calls.
+  The gate now reuses its answer for 15 seconds (concurrent calls share one
+  computation; an import or a removal takes effect at once, a feature
+  closes at most 15 seconds late after expiry), the licence row is locked
+  and written only when an overage starts or ends or the clock advanced by
+  more than a minute, and assets are counted in one query. Asset admission
+  and the reported licence state stay exact.
+- Adding an asset checks the edition's asset cap in the transaction that
+  adds it: concurrent `POST /orgs/{id}/assets` no longer exhaust the
+  database connection pool (which blocked the control plane for every
+  organization, Community included), and concurrent additions can no
+  longer pass the cap's grace ceiling together. Migration 0089.
+- **Audit chain: schema and time columns** (CVSS 4.9). Verification now
+  refuses an event whose `schema` or `time` column differs from its signed
+  envelope, retention picks the events to purge by the envelope's time, and
+  migration 0088 refuses every `UPDATE` of `audit_events`: a database owner
+  could backdate recent events, which then left searches and were purged
+  as expired while the chain still verified.
+- An asset's address can no longer point a gateway at its own loopback, at
+  link-local addresses (cloud metadata services), or at the BastionOS
+  stack's own services (ADR-0119): such addresses are refused when an
+  asset is saved and again when a gateway connects, on the IP address
+  actually reached. Private ranges stay ordinary targets. New gateway
+  settings: `BASTION_TARGET_DENY`, `BASTION_TARGET_ALLOW_LOOPBACK`.
+- OWASP ASVS 5.0 gaps closed: MFA recovery codes carry 120 bits (codes
+  already issued stay valid); refused API requests (403) are logged
+  (`authorization denied`); signing out clears the browser's cache
+  (`Clear-Site-Data`) and the console forgets the assets and accounts
+  opened last; the Compose HTTPS front accepts only AEAD suites in
+  TLS 1.2; SECURITY.md states the delays for vulnerable dependencies; new
+  [cryptographic inventory](docs/security/CRYPTO-INVENTORY.md).
+- **PostgreSQL gateway**: frontend messages the gateway does not model are no longer relayed to the server unchecked and unrecorded. A FunctionCall (fast-path, a function run by its OID) is refused with SQLSTATE `0A000` and recorded, the data of a `COPY ... FROM STDIN` is recorded as a byte and message count (never its rows), and any other message type ends the session (`protocol_violation`).
+- **PostgreSQL gateway**: the `options` startup parameter is no longer relayed to the server, where `options=-c role=...` (or `search_path`, `session_authorization`, any setting) applied session settings with no command policy and no record. A connection that carries it is refused (SQLSTATE `28000`): use `SET` after connecting, which is checked and recorded. Only `application_name`, `client_encoding`, `DateStyle`, `TimeZone` and `extra_float_digits` reach the server; every other startup parameter is dropped.
+- **SSH command policies: a line typed without echo** is now checked.
+  After `stty -echo`, the terminal displayed nothing, so no policy was
+  applied and a denied command ran. The line is checked as typed against
+  the deny and review rules; a refused line is recorded as `(line typed
+  without echo)` with its policy, never with its text, which may be a
+  password. Limits: [COMMAND-POLICIES.md](docs/features/COMMAND-POLICIES.md).
+- **A session ends with the access that allowed it.** A connection opened
+  under a time-bound policy or a module grant (an approved access request)
+  kept its full lifetime (8 h by default) after the policy's end or the
+  grant's revocation. A connection now expires no later than the earliest
+  `valid_until` of the policies that allow it, and its gateway's heartbeat
+  ends it: at once (5 s) when one of those policies is deleted, disabled
+  or ended, and within 30 s when the decision would no longer allow it
+  (a policy turned into a deny or narrowed, a new deny, a user disabled
+  or taken out of a group).
+- A slow or unreachable OpenBao no longer freezes the control plane. Opening
+  a session (secret and rotation checkout) held a database connection for
+  the whole vault call, up to 30 s, so as many concurrent session opens as
+  the pool has connections (10 by default) stalled sign-in, audit and the
+  rest of the API. The checkout now calls the vault outside any
+  transaction and re-validates the secret reference afterwards; vault calls
+  made while serving a request have a 5 s deadline; the transactions that
+  still write a secret under a row lock are limited to half the pool.
+- `scripts/compose-restore.sh` (and `bastionos restore`) no longer trusts
+  a backup directory that somebody else could write. The backup now holds
+  `MANIFEST.gpg`, the SHA-256 of every file encrypted with the backup's
+  passphrase; the restore decrypts it first, checks every file against
+  it, and refuses a file that differs or is not listed. A clear
+  `secrets.tar` is refused, and so is a `.gpg` file that was not
+  encrypted with the passphrase. The secrets are installed only from an
+  archive that passed these checks, as plain files written anew (600 or
+  644; no link, no setuid bit), never over a file that differs, and are
+  removed again when the "data must be empty" checks fail. `postgres-roles.sql` is refused when it holds
+  anything else than the role statements `pg_dumpall` writes, and is run
+  with `psql -X -v ON_ERROR_STOP=1`.
+
+  **Backups taken before this version** have no `MANIFEST.gpg`: restore
+  them with `--allow-unauthenticated` (and `--allow-plain-secrets` for a
+  clear `secrets.tar`), only if they stayed where only you can write, and
+  take a new backup afterwards
+  ([BACKUP-RESTORE](docs/deployment/BACKUP-RESTORE.md)).
+- CI: no secret on a command line or in a container's configuration any
+  more. The token that pushes the public snapshot goes to git in its
+  environment (`GIT_CONFIG_*`) instead of `git -c`, where every process of
+  the runner read it in `/proc/<pid>/cmdline`; the OIDC token that signs
+  the images is fetched by the step and handed to cosign as a 0600 file
+  mounted read-only, instead of `docker run -e`, where `docker inspect`
+  showed it to any job on the same daemon. The signing identity does not
+  change.
+- `scripts/public-snapshot.sh` refuses a snapshot whose workflows still
+  name the runner label `bastionos-local`, not only `self-hosted`.
+- Installer and `bastionos`: no version is exempt from the image signature
+  check any more. 1.0.0 passed with a warning; no 1.0.0 image is published,
+  so the exemption only served whoever could write that tag.
+
 ## [1.5.2] - 2026-12-03
 
 License and image metadata only: no migration, nothing changes in how BastionOS runs.

@@ -338,7 +338,11 @@ func (s *Server) Logout(ctx context.Context, _ apigen.LogoutRequestObject) (apig
 		return nil, err
 	}
 	clear := sessionCookie("", time.Time{})
-	return apigen.Logout204Response{Headers: apigen.Logout204ResponseHeaders{SetCookie: &clear}}, nil
+	// The browser drops what it cached of the console (ASVS 14.3.1). Not
+	// "storage": the console keeps the language and other choices there,
+	// and removes its recent assets and accounts itself.
+	site := `"cache"`
+	return apigen.Logout204Response{Headers: apigen.Logout204ResponseHeaders{SetCookie: &clear, ClearSiteData: &site}}, nil
 }
 
 // GetSession implements GET /auth/session.

@@ -117,7 +117,13 @@ func TestChain(t *testing.T) {
 		}
 	}
 
-	// Tampering (as the database owner) is detected.
+	// Nor can the database owner, while the append-only trigger is there.
+	if _, err := owner.Exec(ctx, "UPDATE audit_events SET schema = schema WHERE org_id = $1", org.ID); err == nil || !strings.Contains(err.Error(), "append-only") {
+		t.Errorf("owner update: %v", err)
+	}
+
+	// Tampering (as a database owner who disables the trigger) is detected.
+	allowUpdates(t, owner)
 	tamper := func(q string, args ...any) {
 		t.Helper()
 		if _, err := owner.Exec(ctx, q, args...); err != nil {

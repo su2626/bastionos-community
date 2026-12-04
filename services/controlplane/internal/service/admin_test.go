@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"github.com/su2626/bastionos/services/controlplane/internal/api"
 	"github.com/su2626/bastionos/services/controlplane/internal/auth"
 	"github.com/su2626/bastionos/services/controlplane/internal/iam"
+	"github.com/su2626/bastionos/services/controlplane/internal/store"
 	"github.com/su2626/bastionos/services/controlplane/internal/store/storetest"
 )
 
@@ -135,4 +137,119 @@ func TestAdminSetPassword(t *testing.T) {
 	if _, err := setPassword(ctx, db, env, "system", "admin", "", "short"); !errors.Is(err, auth.ErrPasswordTooShort) {
 		t.Errorf("policy: %v", err)
 	}
+}
+
+// adminOrganizations is the slugs of the organizations username is a member
+// of, with whether they hold org_admin in each.
+func adminOrganizations(t *testing.T, db *store.DB, dir *iam.Store, username string) map[string]bool {
+	t.Helper()
+	ctx := t.Context()
+	user, err := dir.GetUserByUsername(ctx, username)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orgs, _, err := dir.ListOrganizations(ctx, iam.Page{Limit: 100}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]bool{}
+	for _, o := range orgs {
+		var member, admin bool
+		if err := db.InOrg(ctx, o.ID, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM org_members WHERE org_id = $1 AND user_id = $2),
+				EXISTS (SELECT 1 FROM role_bindings WHERE org_id = $1 AND user_id = $2 AND role = 'org_admin')`,
+				o.ID, user.ID).Scan(&member, &admin)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if member || admin {
+			out[o.Slug] = admin
+		}
+	}
+	return out
+}
+
+// The first administrator is only given the organization of a fresh
+// installation, as in migration 0087: never another organization standing
+// in for `main`, never an organization already in use.
+func TestAdminSetPasswordInstallationOrganization(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	env := app.CommandEnv{Logger: log}
+	systemOnly := map[string]bool{"system": true}
+
+	t.Run("fresh installation", func(t *testing.T) {
+		db := storetest.Migrated(t)
+		dir := iam.New(db)
+		if _, err := setPassword(t.Context(), db, env, "system", "admin", "", "first admin password"); err != nil {
+			t.Fatal(err)
+		}
+		if got := adminOrganizations(t, db, dir, "admin"); !maps.Equal(got, map[string]bool{"system": true, "main": true}) {
+			t.Errorf("organizations: %v", got)
+		}
+		// `main` now has a member: a second break-glass account stays in
+		// the system organization.
+		if _, err := setPassword(t.Context(), db, env, "system", "second", "", "second admin password"); err != nil {
+			t.Fatal(err)
+		}
+		if got := adminOrganizations(t, db, dir, "second"); !maps.Equal(got, systemOnly) {
+			t.Errorf("organizations of a later account: %v", got)
+		}
+	})
+
+	t.Run("main disabled", func(t *testing.T) {
+		db := storetest.Migrated(t)
+		ctx := t.Context()
+		dir := iam.New(db)
+		main, err := dir.GetOrganizationBySlug(ctx, "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := dir.CreateOrganization(ctx, "customer", "Customer"); err != nil {
+			t.Fatal(err)
+		}
+		disabled := iam.StatusDisabled
+		if _, err := dir.UpdateOrganization(ctx, main.ID, iam.OrganizationUpdate{Status: &disabled}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := setPassword(ctx, db, env, "system", "admin", "", "first admin password"); err != nil {
+			t.Fatal(err)
+		}
+		if got := adminOrganizations(t, db, dir, "admin"); !maps.Equal(got, systemOnly) {
+			t.Errorf("organizations: %v", got)
+		}
+	})
+
+	t.Run("two organizations", func(t *testing.T) {
+		db := storetest.Migrated(t)
+		ctx := t.Context()
+		dir := iam.New(db)
+		if _, err := dir.CreateOrganization(ctx, "customer", "Customer"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := setPassword(ctx, db, env, "system", "admin", "", "first admin password"); err != nil {
+			t.Fatal(err)
+		}
+		if got := adminOrganizations(t, db, dir, "admin"); !maps.Equal(got, systemOnly) {
+			t.Errorf("organizations: %v", got)
+		}
+	})
+
+	t.Run("main already populated", func(t *testing.T) {
+		db := storetest.Migrated(t)
+		ctx := t.Context()
+		dir := iam.New(db)
+		main, err := dir.GetOrganizationBySlug(ctx, "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := dir.CreateMember(ctx, main.ID, iam.UserCreate{Username: "alice", DisplayName: "Alice"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := setPassword(ctx, db, env, "system", "admin", "", "first admin password"); err != nil {
+			t.Fatal(err)
+		}
+		if got := adminOrganizations(t, db, dir, "admin"); !maps.Equal(got, systemOnly) {
+			t.Errorf("organizations: %v", got)
+		}
+	})
 }

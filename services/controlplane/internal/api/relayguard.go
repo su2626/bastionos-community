@@ -49,6 +49,41 @@ var relayOperations = map[string]bool{
 	"listmyconnections":    true,
 }
 
+// relayMarked reports whether the request carries the relay entry's
+// marker, whatever its value.
+func relayMarked(r *http.Request) ([]string, bool) {
+	values, marked := r.Header[http.CanonicalHeaderKey(relaylink.EntryHeader)]
+	return values, marked
+}
+
+func writeRelayRefused(w http.ResponseWriter) {
+	WriteProblem(w, newProblem(http.StatusForbidden, "RELAY_REFUSED", "Not available from outside",
+		"Only an external member works through an access relay, and only on their own targets."))
+}
+
+// GuardRelay wraps the whole public mux, closed by default: a request that
+// came through a relay is served only when the mux routes it to the API
+// mounted by Mount, whose validator then applies the closed list
+// (relayRequest). Every other handler of the mux is refused to it
+// (RELAY_REFUSED): the health and version endpoints, and whatever an
+// extension registered, even on a more specific pattern under the API's
+// path (SCIM), which the validator never sees. A request from inside goes
+// on unchanged.
+func GuardRelay(mux *http.ServeMux) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, marked := relayMarked(r); marked {
+			if _, pattern := mux.Handler(r); pattern != apiPattern {
+				writeRelayRefused(w)
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+// apiPattern is the pattern Mount registers the API under.
+const apiPattern = BasePath + "/"
+
 // relayScope is the relay a request came through and its organization.
 type relayScope struct {
 	ID, Org uuid.UUID
@@ -74,13 +109,12 @@ type RelayAuthenticator interface {
 // otherwise it has written the problem. A request from inside goes on
 // unchanged.
 func (s *Server) relayRequest(w http.ResponseWriter, r *http.Request, operation string, params map[string]string) (*http.Request, bool) {
-	values, marked := r.Header[http.CanonicalHeaderKey(relaylink.EntryHeader)]
+	values, marked := relayMarked(r)
 	if !marked {
 		return r, true
 	}
 	refused := func() (*http.Request, bool) {
-		WriteProblem(w, newProblem(http.StatusForbidden, "RELAY_REFUSED", "Not available from outside",
-			"Only an external member works through an access relay, and only on their own targets."))
+		writeRelayRefused(w)
 		return r, false
 	}
 	ra, ok := s.Auth.(RelayAuthenticator)

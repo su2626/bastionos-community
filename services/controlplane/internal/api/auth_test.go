@@ -238,6 +238,10 @@ func TestLoginSessionLogout(t *testing.T) {
 	if rec.Code != http.StatusNoContent || len(fa.loggedOut) != 1 || !strings.Contains(rec.Header().Get("Set-Cookie"), "Max-Age=0") {
 		t.Fatalf("logout: %d %v %q", rec.Code, fa.loggedOut, rec.Header().Get("Set-Cookie"))
 	}
+	// The browser's cache is cleared, not its storage (language, layout).
+	if got := rec.Header().Get("Clear-Site-Data"); got != `"cache"` {
+		t.Fatalf("Clear-Site-Data %q", got)
+	}
 }
 
 func TestLoginErrors(t *testing.T) {

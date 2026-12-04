@@ -140,7 +140,9 @@ func TestCheckpoints(t *testing.T) {
 		}
 	}
 	// The last event rewritten with a consistent hash: the chain alone
-	// verifies, its checkpoint does not.
+	// verifies, its checkpoint does not. (An owner who disables the
+	// append-only trigger first, as an attacker would.)
+	allowUpdates(t, owner)
 	var raw []byte
 	if err := owner.QueryRow(ctx, "SELECT envelope FROM audit_events WHERE org_id = $1 AND seq = 5", org.ID).Scan(&raw); err != nil {
 		t.Fatal(err)

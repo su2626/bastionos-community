@@ -38,7 +38,7 @@ jobs:
   go:
     name: go (${{ matrix.module }})
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -309,7 +309,10 @@ jobs:
           if [ "$ready" != true ]; then docker logs "$gd" 2>&1 | tail -20; exit 1; fi
           echo "BASTION_TEST_GUACD_ADDR=127.0.0.1:$port" >> "$GITHUB_ENV"
       - name: test (integration tests included)
-        run: go test -race -count=1 -coverprofile=coverage.out ./...
+        # A package gets 25 minutes, not go test's default 10: the control
+        # plane's service tests migrate a database each and, with the race
+        # detector, pass 10 minutes when both runners of the machine are busy.
+        run: go test -race -count=1 -timeout 25m -coverprofile=coverage.out ./...
       - name: development license build (ADR-0081)
         # The devlicense tag only exists in these two modules; the default
         # run above is the release build, which refuses the development root.
@@ -953,11 +956,33 @@ jobs:
         #   cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
         #     --certificate-identity-regexp '^https://github[.]com/su2626/bastionos/[.]github/workflows/ci[.]yml@refs/(heads/main|tags/v.*)$' <image>@sha256:...
         # A publish that cannot sign fails: no image goes out unsigned.
+        #
+        # The run's OIDC request token never reaches the Docker daemon (an
+        # `-e` variable is read by `docker inspect` from any job on the same
+        # daemon): the step asks for the identity token itself (audience
+        # sigstore, as cosign does; the request goes to curl on stdin, not
+        # on its command line), keeps it in a 0600 file mounted read-only,
+        # and removes the file when the step ends. One token per image: it
+        # lives a few minutes.
         run: |
+          idtoken="$RUNNER_TEMP/cosign-idtoken-$GITHUB_RUN_ID"
+          trap 'rm -f "$idtoken"' EXIT
+          [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] && [ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ] \
+            || { echo "::error::no OIDC request token in this job (permissions: id-token: write)"; exit 1; }
+          fetch_idtoken() {
+            rm -f "$idtoken"
+            ( umask 077
+              printf 'url = "%s&audience=sigstore"\nheader = "Authorization: bearer %s"\n' \
+                "$ACTIONS_ID_TOKEN_REQUEST_URL" "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+                | curl -fsS --retry 3 --config - \
+                | python3 -c 'import json, sys; sys.stdout.write(json.load(sys.stdin)["value"])' 2>/dev/null > "$idtoken" )
+            [ -s "$idtoken" ] || { echo "::error::no OIDC identity token for cosign"; return 1; }
+          }
           while read -r ref; do
+            fetch_idtoken
             docker run --rm --user "$(id -u):$(id -g)" --tmpfs /tmp -e HOME=/tmp -e DOCKER_CONFIG=/docker -v "$DOCKER_CONFIG:/docker:ro" \
-              -e ACTIONS_ID_TOKEN_REQUEST_URL -e ACTIONS_ID_TOKEN_REQUEST_TOKEN \
-              "$COSIGN_IMAGE" sign --yes "$ref"
+              -v "$idtoken:/idtoken:ro" \
+              "$COSIGN_IMAGE" sign --yes --identity-token /idtoken "$ref"
             docker run --rm --user "$(id -u):$(id -g)" --tmpfs /tmp -e HOME=/tmp -e DOCKER_CONFIG=/docker -v "$DOCKER_CONFIG:/docker:ro" \
               "$COSIGN_IMAGE" verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
               --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/ci.yml@$GITHUB_REF" "$ref" >/dev/null
@@ -1050,16 +1075,25 @@ jobs:
           work="$RUNNER_TEMP/community-$GITHUB_RUN_ID"
           rm -rf "$work"; mkdir -p "$work"
           trap 'rm -rf "$work"' EXIT
-          # The token goes in a header, never in a URL or in .git/config.
-          echo "::add-mask::$(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 -w0)"
-          auth=(-c "http.https://github.com/.extraheader=Authorization: Basic $(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 -w0)")
-          if git "${auth[@]}" ls-remote --exit-code --tags "$COMMUNITY_REMOTE" "refs/tags/$tag" >/dev/null; then
+          # The token goes in a header, never in a URL or in .git/config,
+          # and the header goes to git in its environment (GIT_CONFIG_*,
+          # git 2.31), never on its command line: /proc/<pid>/cmdline is
+          # read by every process of the machine, /proc/<pid>/environ only
+          # by the runner's user. Only the git commands that talk to
+          # bastionos-community get it.
+          basic=$(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 -w0)
+          echo "::add-mask::$basic"
+          git_auth() {
+            GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+              GIT_CONFIG_VALUE_0="Authorization: Basic $basic" git "$@"
+          }
+          if git_auth ls-remote --exit-code --tags "$COMMUNITY_REMOTE" "refs/tags/$tag" >/dev/null; then
             echo "$tag is in bastionos-community already"; exit 0
           fi
           # An empty repository (just created, or deleted and created again)
           # gets a first root commit; otherwise the version goes on top.
-          if git "${auth[@]}" ls-remote --exit-code --heads "$COMMUNITY_REMOTE" main >/dev/null; then
-            git "${auth[@]}" clone -q --branch main "$COMMUNITY_REMOTE" "$work/public"
+          if git_auth ls-remote --exit-code --heads "$COMMUNITY_REMOTE" main >/dev/null; then
+            git_auth clone -q --branch main "$COMMUNITY_REMOTE" "$work/public"
             scripts/public-snapshot.sh "$PWD" "$tag" "$work/out" "$work/public"
           else
             echo "bastionos-community has no main branch: $tag is its first commit"
@@ -1067,7 +1101,7 @@ jobs:
           fi
           docker run --rm -v "$work/out:/repo:ro" "$GITLEAKS_IMAGE" git /repo --no-banner --redact --exit-code 1 --log-opts="-1"
           git -C "$work/out" tag -a "$tag" -m "BastionOS Community ${tag#v}"
-          git -C "$work/out" "${auth[@]}" push -q "$COMMUNITY_REMOTE" main "refs/tags/$tag"
+          git_auth -C "$work/out" push -q "$COMMUNITY_REMOTE" main "refs/tags/$tag"
           echo "### Community snapshot $tag pushed to su2626/bastionos-community" >> "$GITHUB_STEP_SUMMARY"
 
   community-token:
@@ -1090,7 +1124,10 @@ jobs:
           [ -n "$PUSH_TOKEN" ] || { echo "::error::secret COMMUNITY_PUSH_TOKEN is not set"; exit 1; }
           basic=$(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 -w0)
           echo "::add-mask::$basic"
-          git -c "http.https://github.com/.extraheader=Authorization: Basic $basic" \
-            ls-remote https://github.com/su2626/bastionos-community.git >/dev/null \
+          # In git's environment, not on its command line (see the
+          # community job).
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="Authorization: Basic $basic" \
+            git ls-remote https://github.com/su2626/bastionos-community.git >/dev/null \
             || { echo "::error::COMMUNITY_PUSH_TOKEN cannot read su2626/bastionos-community (expired or wrong repository)"; exit 1; }
           echo "COMMUNITY_PUSH_TOKEN opens su2626/bastionos-community"

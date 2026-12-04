@@ -411,6 +411,15 @@ func Search(ctx context.Context, db *store.DB, org uuid.UUID, f Filter, before i
 	return out, next, nil
 }
 
+// columnsMatch reports whether an event's schema and time columns hold
+// the envelope's schema and time. The envelope's time has milliseconds and
+// the column microseconds: they are compared as instants, whatever the
+// time zone either is written in.
+func columnsMatch(env Envelope, schema string, at time.Time) bool {
+	t, err := time.Parse(time.RFC3339Nano, env.Time)
+	return err == nil && env.Schema == schema && t.Equal(at)
+}
+
 // ErrBroken is returned by Verify when the chain was tampered with.
 var ErrBroken = errors.New("audit chain broken")
 
@@ -433,7 +442,7 @@ func Verify(ctx context.Context, db *store.DB, org uuid.UUID) (int64, error) {
 // purged event cannot be checked, the rest of the chain is.
 func verifyChain(ctx context.Context, db *store.DB, org uuid.UUID) (first, last int64, err error) {
 	err = db.InOrg(ctx, org, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, "SELECT seq, id, envelope, hash FROM audit_events WHERE org_id = $1 ORDER BY seq", org)
+		rows, err := tx.Query(ctx, "SELECT seq, id, schema, time, envelope, hash FROM audit_events WHERE org_id = $1 ORDER BY seq", org)
 		if err != nil {
 			return err
 		}
@@ -442,8 +451,10 @@ func verifyChain(ctx context.Context, db *store.DB, org uuid.UUID) (first, last 
 		for rows.Next() {
 			var seq int64
 			var id uuid.UUID
+			var schema string
+			var at time.Time
 			var raw, h []byte
-			if err := rows.Scan(&seq, &id, &raw, &h); err != nil {
+			if err := rows.Scan(&seq, &id, &schema, &at, &raw, &h); err != nil {
 				return err
 			}
 			sum := sha256.Sum256(raw)
@@ -466,6 +477,13 @@ func verifyChain(ctx context.Context, db *store.DB, org uuid.UUID) (first, last 
 			}
 			if env.Chain.Seq != seq || env.Chain.PrevHash != prev || env.ID != id || env.OrgID != org {
 				return fmt.Errorf("%w: event %d is not linked to its predecessor", ErrBroken, seq)
+			}
+			// The schema and time columns are what searches, exports and
+			// retention select on: they must say what the signed envelope
+			// says, or an event could be hidden or purged early by editing
+			// them alone.
+			if !columnsMatch(env, schema, at) {
+				return fmt.Errorf("%w: event %d's schema or time column differs from its envelope", ErrBroken, seq)
 			}
 			prev, last = hashString(h), seq
 		}

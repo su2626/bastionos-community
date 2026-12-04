@@ -312,7 +312,9 @@ runs the `access-relay` image:
 | `BASTION_RELAY_CENTRAL_KEYS` | The entry's public key (`authorized_keys` format). Several, comma-separated, for a rotation or several installations |
 | `BASTION_RELAY_LINK_ADDR` | The link port the entry dials (`:7443`) |
 | `BASTION_RELAY_WEB_ADDR`, `BASTION_RELAY_SSH_ADDR` | The ports users reach (HTTPS and SSH) |
-| `BASTION_RELAY_MAX_CONNECTIONS`, `BASTION_RELAY_MAX_PER_ADDRESS`, `BASTION_RELAY_RATE_PER_ADDRESS` | Limits applied before anything reaches the central BastionOS |
+| `BASTION_RELAY_MAX_CONNECTIONS`, `BASTION_RELAY_MAX_PER_ADDRESS`, `BASTION_RELAY_RATE_PER_ADDRESS` | Limits applied before anything reaches the central BastionOS. An address is an IPv4 address or an IPv6 /64 |
+| `BASTION_RELAY_IDLE_TIMEOUT` | A user's connection that carries nothing for that long is closed (`15m`; `0`: never). SSH clients that stay silent longer need a keepalive (`ServerAliveInterval`) |
+| `BASTION_RELAY_LINK_BIND` | In `deploy/relay/compose.yaml`: the host address the link port is published on (every interface by default). Whatever it is, let only the entry's address reach the port; a port Docker publishes bypasses ufw and firewalld, so filter in the `DOCKER-USER` chain or upstream |
 
 1. Start the relay. It prints the fingerprint of its own key (`host_key`
    in its log). Keep its volume: a reinstall without it makes a new key,

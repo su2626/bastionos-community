@@ -18,6 +18,7 @@ import (
 
 	"github.com/su2626/bastionos/libs/go/platform/app"
 	"github.com/su2626/bastionos/libs/go/platform/config"
+	"github.com/su2626/bastionos/libs/go/platform/relaylink"
 	"github.com/su2626/bastionos/services/controlplane/internal/ext"
 	"github.com/su2626/bastionos/services/controlplane/internal/store/storetest"
 )
@@ -101,6 +102,24 @@ func TestEnterpriseBuildInPlace(t *testing.T) {
 	a.Mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/enterprise/ping", nil))
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("enterprise route: %d", rec.Code)
+	}
+
+	// Through an access relay, the build's route is refused like every
+	// handler outside the API's closed list (ADR-0043), and so are the
+	// platform's own endpoints.
+	for _, path := range []string{"/api/v1/enterprise/ping", "/healthz", "/version"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set(relaylink.EntryHeader, "0b0e0c7e-5d0a-4d5e-9d53-1f0a3c1b2a11")
+		rec = httptest.NewRecorder()
+		a.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s through a relay: %d", path, rec.Code)
+		}
+	}
+	rec = httptest.NewRecorder()
+	a.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/healthz from inside: %d", rec.Code)
 	}
 
 	// Back to Community: ready, the Enterprise route is gone, its table kept.

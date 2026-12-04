@@ -39,21 +39,24 @@ type Store struct {
 	// Log receives what fails after a commit and does not fail the request
 	// (destroying superseded secret versions); nil discards it.
 	Log *slog.Logger
-	// Admit, when set, is asked before an asset is added: it returns
-	// ErrAssetLimit when the edition's asset cap refuses additions
-	// (ADR-0098). Changes to existing assets never ask it.
-	Admit func(ctx context.Context) error
+	// Admit, when set, is asked before an asset is added, in the
+	// transaction that adds it: it returns ErrAssetLimit when the edition's
+	// asset cap refuses additions (ADR-0098). It must use tx only, never
+	// another connection of the pool. Changes to existing assets never
+	// ask it.
+	Admit func(ctx context.Context, tx pgx.Tx) error
 }
 
 // ErrAssetLimit is returned when the assets exceed the edition's cap for
 // more than the grace period; only additions are refused.
 var ErrAssetLimit = errors.New("asset limit reached")
 
-func (s *Store) admit(ctx context.Context) error {
+// AdmitTx asks Admit in tx, the transaction that is about to add an asset.
+func (s *Store) AdmitTx(ctx context.Context, tx pgx.Tx) error {
 	if s == nil || s.Admit == nil {
 		return nil
 	}
-	return s.Admit(ctx)
+	return s.Admit(ctx, tx)
 }
 
 func (s *Store) log(ctx context.Context, msg string, args ...any) {

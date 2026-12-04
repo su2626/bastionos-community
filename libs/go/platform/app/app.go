@@ -38,12 +38,24 @@ type App struct {
 	Logger *slog.Logger
 	Health *health.Registry
 	Mux    *http.ServeMux
+	// Wrap, when set by the service's setup, wraps Mux for every request
+	// of the public listener: what must hold for each handler on it,
+	// whoever registered it.
+	Wrap func(http.Handler) http.Handler
 	// Metrics accepts service-specific Prometheus collectors.
 	Metrics *telemetry.Metrics
 
 	background []func(ctx context.Context)
 	drains     []func(ctx context.Context)
 	failure    chan error
+}
+
+// Handler is what the public listener serves: Mux, behind Wrap when set.
+func (a *App) Handler() http.Handler {
+	if a.Wrap != nil {
+		return a.Wrap(a.Mux)
+	}
+	return a.Mux
 }
 
 // OnDrain registers fn to run when shutdown starts (SIGTERM), before
@@ -231,7 +243,7 @@ func run(name string, args []string, stdout, stderr io.Writer, setup Setup, cmds
 	}()
 	if err := server.Run(ctx, server.Options{
 		Addr:            base.HTTPAddr,
-		Handler:         telemetry.TraceServer(a.Metrics.Instrument(a.Mux), name, true),
+		Handler:         telemetry.TraceServer(a.Metrics.Instrument(a.Handler()), name, true),
 		Health:          a.Health,
 		DrainDelay:      drainDelay,
 		ShutdownTimeout: base.ShutdownTimeout,

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/su2626/bastionos/libs/go/platform/cmdpolicy"
+	"github.com/su2626/bastionos/libs/go/platform/targetguard"
 
 	"github.com/su2626/bastionos/services/db-gateway/internal/dbcore"
 )
@@ -103,8 +104,7 @@ func (o *OracleServer) dial(ctx context.Context, nw, addr string) (net.Conn, err
 	if o.Dial != nil {
 		return o.Dial(ctx, nw, addr)
 	}
-	var nd net.Dialer
-	return nd.DialContext(ctx, nw, addr)
+	return targetguard.DialContext(ctx, nw, addr)
 }
 
 func (o *OracleServer) life() *dbcore.Life {
@@ -170,7 +170,7 @@ func (o *OracleServer) open(ctx, cctx context.Context, open message) (session, e
 		cancel()
 		_ = db.Close()
 		log.Warn("oracle server connection failed", "address", g.Address, "error", err.Error())
-		life.End(g, true, "server_unreachable")
+		life.End(g, true, targetguard.Reason(err, "server_unreachable"))
 		if m := o.Driver.ServerMessage(err); m != "" {
 			// The server's own reason, such as a service it does not
 			// know: the client asked for it, as the account.

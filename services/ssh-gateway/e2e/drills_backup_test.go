@@ -65,6 +65,10 @@ func (d *drill) restoredFromBackup(t *testing.T) {
 	if raw, err := os.ReadFile(filepath.Join(dir, "secrets.tar.gpg")); err != nil || strings.Contains(string(raw), "postgres_password") {
 		t.Fatalf("secrets of the backup not encrypted: %v", err)
 	}
+	// The manifest the restore trusts: encrypted with the passphrase.
+	if raw, err := os.ReadFile(filepath.Join(dir, "MANIFEST.gpg")); err != nil || strings.Contains(string(raw), "postgres.dump") {
+		t.Fatalf("the backup holds no authenticated manifest: %v", err)
+	}
 
 	// Everything lost but the backup: every container of BastionOS and its
 	// dependencies, and every volume. The test targets stay (a new host key

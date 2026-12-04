@@ -31,6 +31,11 @@ fail closed and never disclose target credentials to users.
   redeems it.*
 - Long sessions are re-authorized when the decision expires; revocation
   messages (`bastion.ctl.session.<id>.terminate`) end sessions immediately.
+  *As implemented: a decision expires no later than the earliest
+  `valid_until` of the policies that allow it, and the answer to the
+  gateway's heartbeat ends a session whose policy or module grant was
+  deleted, disabled or ended (next heartbeat), or that the decision, made
+  again every 30 s, no longer allows.*
 - If the control plane or OpenBao is unreachable, **new** connections are
   refused; established sessions continue until decision expiry (default
   8 h, configurable) unless explicitly revoked.

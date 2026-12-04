@@ -30,6 +30,19 @@ do not access data that is not yours, and that you do not degrade others'
 service. Research done in good faith along these lines will not be
 pursued.
 
+## Vulnerable dependencies
+
+Dependencies (Go modules, npm packages, base images) are checked at each
+change and each release. When one that BastionOS ships is found
+vulnerable, counting from the day a fixed version is available upstream:
+
+- critical: a patch release within 7 days;
+- high: a patch release within 30 days;
+- others: fixed in the next release.
+
+A vulnerability that cannot be reached in BastionOS is recorded as a dated
+exception and fixed in the next release whatever its severity.
+
 ## Supported versions
 
 The latest minor version receives security fixes. Older versions should be

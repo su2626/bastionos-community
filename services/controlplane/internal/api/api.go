@@ -30,6 +30,7 @@ import (
 	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/getkin/kin-openapi/routers"
 	"github.com/getkin/kin-openapi/routers/legacy"
+	"github.com/google/uuid"
 
 	"github.com/su2626/bastionos/libs/go/platform/openbao"
 	"github.com/su2626/bastionos/services/controlplane/internal/access"
@@ -281,7 +282,7 @@ func Mount(mux *http.ServeMux, s *Server, log *slog.Logger) error {
 			WriteProblem(w, newProblem(http.StatusBadRequest, "VALIDATION_FAILED", "Invalid request", "Invalid parameter."))
 		},
 	})
-	mux.Handle(BasePath+"/", validate(inner))
+	mux.Handle(apiPattern, validate(inner))
 	return nil
 }
 
@@ -316,6 +317,15 @@ func (s *Server) validator() (func(http.Handler) http.Handler, error) {
 				WriteProblem(w, newProblem(http.StatusNotFound, "NOT_FOUND", "Not found", ""))
 				return
 			}
+			// A refusal (403) of this operation is logged, whoever answers
+			// it: this middleware or the handler (ASVS 16.3.2).
+			sw := &statusWriter{ResponseWriter: w}
+			w = sw
+			defer func() {
+				if sw.status == http.StatusForbidden {
+					s.logDenied(r, route, params)
+				}
+			}()
 			var ok bool
 			if r, ok = s.relayRequest(w, r, route.Operation.OperationID, params); !ok {
 				return
@@ -384,6 +394,47 @@ func (s *Server) validator() (func(http.Handler) http.Handler, error) {
 			next.ServeHTTP(w, r)
 		})
 	}, nil
+}
+
+// statusWriter remembers the status of the answer.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *statusWriter) Write(b []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+// Unwrap lets http.ResponseController reach the underlying writer.
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// logDenied records a refused request: who asked, in which organization,
+// and the operation by its route pattern. Neither the raw URL, the query
+// nor the body is logged: they may hold names or secrets.
+func (s *Server) logDenied(r *http.Request, route *routers.Route, params map[string]string) {
+	attrs := []any{"method", r.Method, "route", route.Path, "operation", route.Operation.OperationID}
+	if p, ok := PrincipalFrom(r.Context()); ok {
+		attrs = append(attrs, "user_id", p.User.ID.String(), "username", p.User.Username)
+	}
+	// Only a well-formed identifier: the parameter is the caller's text.
+	if org, err := uuid.Parse(params["orgId"]); err == nil {
+		attrs = append(attrs, "org_id", org.String())
+	}
+	if c := clientFrom(r.Context()); c.Address != "" {
+		attrs = append(attrs, "client_address", c.Address)
+	}
+	s.Log.WarnContext(r.Context(), "authorization denied", attrs...)
 }
 
 func tooLarge() apigen.Problem {

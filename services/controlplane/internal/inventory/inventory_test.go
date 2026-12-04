@@ -21,10 +21,22 @@ func TestNormalizeAddress(t *testing.T) {
 	good := map[string]string{
 		"10.0.0.1": "10.0.0.1", "2001:DB8::1": "2001:db8::1", "Web-01.Example.COM.": "web-01.example.com",
 		" db ": "db", "host1": "host1",
+		// Private ranges are what a bastion reaches (ADR-0119).
+		"10.255.0.9": "10.255.0.9", "172.16.4.1": "172.16.4.1", "192.168.1.20": "192.168.1.20", "fd00::5": "fd00::5",
+		"100.64.1.1": "100.64.1.1", "localhost.example.com": "localhost.example.com", "openbao": "openbao",
 	}
 	for in, want := range good {
 		if got, ok := normalizeAddress(in); !ok || got != want {
 			t.Errorf("normalizeAddress(%q) = %q %v, want %q", in, got, ok, want)
+		}
+	}
+	// Never targets (ADR-0119): loopback, unspecified, link-local,
+	// multicast, their IPv4-mapped forms, localhost.
+	for _, bad := range []string{"127.0.0.1", "127.1.2.3", "::1", "0.0.0.0", "::", "169.254.169.254", "169.254.1.1", "fe80::1",
+		"224.0.0.1", "ff02::1", "::ffff:127.0.0.1", "::ffff:169.254.169.254", "::ffff:0.0.0.0", "0:0:0:0:0:0:0:1",
+		"localhost", "LocalHost.", "db.localhost"} {
+		if got, ok := normalizeAddress(bad); ok {
+			t.Errorf("normalizeAddress(%q) accepted as %q", bad, got)
 		}
 	}
 	for _, bad := range []string{"", "ssh://host", "host:22", "host/path", "-host", "a..b", "fe80::1%eth0", "1.2.3", "under_score", "host name"} {

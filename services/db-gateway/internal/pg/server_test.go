@@ -444,6 +444,7 @@ func TestGatewayAgainstPostgreSQL(t *testing.T) {
 	refused(dsn("bob", "bdt_good", "require"), "28000", "<user>#<account>@<asset>")
 	refused(dsn("bob#app@pg", "bdt_denied", "require"), "28000", "Access denied")
 	refused(dsn("bob#app@pg", "bdt_good", "require")+" replication=database", "28000", "Replication")
+	refused(dsn("bob#app@pg", "bdt_good", "require")+" options='-c role=postgres'", "28000", "options startup parameter")
 
 	// The account's password is wrong: the client learns nothing more. (A
 	// server that trusts every client, as in CI, cannot tell.)

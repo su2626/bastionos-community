@@ -22,6 +22,10 @@
 #                    the keys that open the rest (OpenBao unseal key, MFA
 #                    seed key, passwords)
 #   MANIFEST         what was saved, versions, SHA-256 of each file
+#   MANIFEST.gpg     the same MANIFEST, encrypted with the passphrase: the
+#                    copy the restore trusts. Only who knows the passphrase
+#                    can produce it, so a file altered, added or replaced
+#                    in the backup is refused at restore
 #
 # The passphrase is read from BASTION_BACKUP_PASSPHRASE_FILE, or asked on
 # the terminal (scripts/backup-passphrase.sh). It is never in the backup:
@@ -122,7 +126,6 @@ fi
 # The keys that open the rest, encrypted with the passphrase.
 log "secrets: deploy/compose/.secrets, encrypted"
 tar -C "$secrets" -cf - . | backup_encrypt "$out/secrets.tar.gpg"
-unset backup_pass
 
 {
   echo "BastionOS Compose backup (ADR-0055)"
@@ -138,6 +141,11 @@ unset backup_pass
     [ ! -e "$f" ] || sha256sum -- "$f"
   done)
 } >"$out/MANIFEST"
+# The MANIFEST, authenticated: encrypted with the same passphrase (GnuPG
+# checks its integrity on decryption). The restore reads this copy, never
+# the clear one, which is only there to be read by people.
+backup_encrypt "$out/MANIFEST.gpg" <"$out/MANIFEST"
+unset backup_pass
 
 finished=true
 log "backup written to $out"

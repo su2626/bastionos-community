@@ -28,6 +28,7 @@ import (
 
 	"github.com/su2626/bastionos/libs/go/platform/cmdpolicy"
 	"github.com/su2626/bastionos/libs/go/platform/drain"
+	"github.com/su2626/bastionos/libs/go/platform/targetguard"
 
 	"github.com/su2626/bastionos/services/db-gateway/internal/dbcore"
 )
@@ -559,8 +560,7 @@ func (s *Server) transport(ctx context.Context, g dbcore.Grant) (*upstream, erro
 	host := strings.Trim(g.Address, "[]")
 	dial := s.Dial
 	if dial == nil {
-		d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
-		dial = d.DialContext
+		dial = targetguard.DialContext
 	}
 	t := &http.Transport{
 		DialContext:           dial,

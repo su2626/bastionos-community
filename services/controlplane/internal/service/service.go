@@ -517,6 +517,11 @@ func setup(a *app.App, x ext.Extensions) error {
 	if err := api.Mount(a.Mux, srv, a.Logger); err != nil {
 		return err
 	}
+	// A request that came through an access relay reaches the API's closed
+	// list and nothing else on the public mux, whoever registered it
+	// (ADR-0043).
+	mux := a.Mux
+	a.Wrap = func(http.Handler) http.Handler { return api.GuardRelay(mux) }
 	return nil
 }
 

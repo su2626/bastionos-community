@@ -72,9 +72,10 @@ server and differ per engine.
 
 - Masking takes effect at the next query, without touching the database.
 - **Text inspection, not a guarantee against every account**: a view, a
-  function, a procedure, a session variable, a trigger or a whole-row value
-  (`SELECT t FROM t`, `row_to_json(t)`) can return what the gateway cannot
-  name. Masking is complete only for an account that may read, but not
+  function, a procedure, a session variable or a trigger can return what
+  the gateway cannot name. A whole-row value (`SELECT t FROM t`,
+  `row_to_json(t)`) needs none of these rights: such a statement is
+  refused while a policy applies. Masking is complete only for an account that may read, but not
   create objects or run code: the documentation says so and the console
   repeats it.
 - A filter on a masked column (`WHERE email = '…'`) still works and tells

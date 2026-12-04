@@ -6,6 +6,8 @@ package connect
 import (
 	"context"
 	"errors"
+	"net/netip"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -14,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/su2626/bastionos/services/controlplane/internal/access"
 	"github.com/su2626/bastionos/services/controlplane/internal/audit"
 	"github.com/su2626/bastionos/services/controlplane/internal/iam"
 	"github.com/su2626/bastionos/services/controlplane/internal/panicmode"
@@ -235,7 +238,9 @@ func (s *Service) Terminate(ctx context.Context, org, id uuid.UUID, by iam.User,
 }
 
 // Heartbeat records that the gateway still holds the connection and tells
-// it whether an administrator asked for the connection to end.
+// it whether the connection must end: an administrator asked for it, its
+// time is over, the access that authorized it was revoked, or its scope
+// is frozen.
 func (s *Service) Heartbeat(ctx context.Context, org, id uuid.UUID, gateway string) (terminate bool, err error) {
 	err = s.db.InOrg(ctx, org, func(tx pgx.Tx) error {
 		c, err := lockConn(ctx, tx, org, id, gateway)
@@ -245,14 +250,68 @@ func (s *Service) Heartbeat(ctx context.Context, org, id uuid.UUID, gateway stri
 		if c.status != StatusAuthorized && c.status != StatusActive {
 			return ErrState
 		}
-		var requested *time.Time
-		if err := tx.QueryRow(ctx, `UPDATE connections SET last_seen_at = $3 WHERE org_id = $1 AND id = $2
-			RETURNING terminate_requested_at`, org, id, s.now()).Scan(&requested); err != nil {
+		now := s.now()
+		var authorized time.Time
+		var seen *time.Time
+		if err := tx.QueryRow(ctx, "SELECT authorized_at, last_seen_at FROM connections WHERE org_id = $1 AND id = $2", org, id).
+			Scan(&authorized, &seen); err != nil {
 			return err
 		}
-		if requested != nil {
+		var requested *time.Time
+		var policies []uuid.UUID
+		var actions []string
+		var client string
+		var relayed bool
+		if err := tx.QueryRow(ctx, `UPDATE connections SET last_seen_at = $3 WHERE org_id = $1 AND id = $2
+			RETURNING terminate_requested_at, policies, actions, client_address, relay_id IS NOT NULL`, org, id, now).
+			Scan(&requested, &policies, &actions, &client, &relayed); err != nil {
+			return err
+		}
+		// The gateway ends the connection at its expiry by itself; this
+		// holds even if it does not.
+		if requested != nil || !now.Before(c.expiresAt) {
 			terminate = true
 			return nil
+		}
+		// The access that authorized the connection is gone (ADR-0005): the
+		// connection ends with it rather than at its expiry. A connection
+		// authorized by no policy is not one of the access policies'.
+		if len(policies) > 0 {
+			// At every heartbeat, the cheap check: a revoked grant, a
+			// deleted or disabled policy, an allow that ended.
+			holds, err := access.HoldsTx(ctx, tx, org, policies, now)
+			if err != nil {
+				return err
+			}
+			// Every RecheckInterval, and at the first heartbeat, the
+			// decision itself: a policy turned into a deny or narrowed,
+			// a new deny, a user taken out of a group or disabled all
+			// end the connection once it would no longer be authorized
+			// with the actions it has.
+			if holds && recheckDue(authorized, seen, now) {
+				req := access.Request{User: c.user, Account: c.account, Protocol: c.protocol, At: now}
+				// As at authorization: an address a relay vouched for is
+				// unknown.
+				if a, err := netip.ParseAddr(client); err == nil && !relayed {
+					req.SourceIP = a
+				}
+				d, err := access.DecideTx(ctx, tx, org, req)
+				switch {
+				case errors.Is(err, pgx.ErrNoRows):
+					holds = false
+				case err != nil:
+					return err
+				default:
+					holds = d.Allowed
+					for _, a := range actions {
+						holds = holds && slices.Contains(d.Actions, a)
+					}
+				}
+			}
+			if !holds {
+				terminate = true
+				return nil
+			}
 		}
 		// Panic mode (ADR-0046): a connection in a frozen scope ends, even
 		// one authorized in the instant before the freeze.
@@ -260,6 +319,17 @@ func (s *Service) Heartbeat(ctx context.Context, org, id uuid.UUID, gateway stri
 		return err
 	})
 	return terminate, err
+}
+
+// RecheckInterval is how often a heartbeat decides again whether the
+// connection is still allowed.
+const RecheckInterval = 30 * time.Second
+
+// recheckDue reports whether a heartbeat at now, after the one at seen,
+// is the first of a new RecheckInterval of the connection: no state is
+// kept for it.
+func recheckDue(authorized time.Time, seen *time.Time, now time.Time) bool {
+	return seen == nil || now.Sub(authorized)/RecheckInterval != seen.Sub(authorized)/RecheckInterval
 }
 
 // DayCount is the connections authorized on one calendar day.

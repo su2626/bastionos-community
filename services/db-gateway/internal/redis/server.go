@@ -26,6 +26,7 @@ import (
 
 	"github.com/su2626/bastionos/libs/go/platform/cmdpolicy"
 	"github.com/su2626/bastionos/libs/go/platform/drain"
+	"github.com/su2626/bastionos/libs/go/platform/targetguard"
 
 	"github.com/su2626/bastionos/services/db-gateway/internal/dbcore"
 )
@@ -124,8 +125,7 @@ func (s *Server) dial(ctx context.Context, network, addr string) (net.Conn, erro
 	if s.Dial != nil {
 		return s.Dial(ctx, network, addr)
 	}
-	var d net.Dialer
-	return d.DialContext(ctx, network, addr)
+	return targetguard.DialContext(ctx, network, addr)
 }
 
 // bufferedConn reads through a reader that may hold bytes already read.
@@ -381,7 +381,7 @@ func (s *Server) session(ctx context.Context, conn net.Conn, cr *bufio.Reader, g
 		} else {
 			_ = writeError(conn, msgUnavailable)
 		}
-		life.End(g, true, "server_unreachable")
+		life.End(g, true, targetguard.Reason(err, "server_unreachable"))
 		return
 	}
 	defer func() { _ = server.Close() }()

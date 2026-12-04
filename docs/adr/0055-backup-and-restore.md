@@ -57,7 +57,15 @@ restore into a fresh environment; nothing existed.
     it, a backup cannot be restored.
   - **At restore.** A wrong passphrase, or an altered file, stops the
     restore before it writes anything. Backups taken before this change
-    (`secrets.tar` in clear) are still restored.
+    (`secrets.tar` in clear) are restored only with
+    `--allow-plain-secrets`.
+  - **The whole backup is authenticated (1.5.3).** `MANIFEST.gpg` is the
+    list of the files' SHA-256, encrypted with the same passphrase. The
+    restore decrypts it first, checks every file against it and refuses
+    unlisted files; a backup without it is restored only with
+    `--allow-unauthenticated`. The secrets archive is reduced to plain
+    files written anew (600 or 644), and the roles file to the statements
+    `pg_dumpall --roles-only` writes, replayed with `ON_ERROR_STOP`.
   - **Kept apart.** The manifest and the guide still say to keep the
     secrets on another medium, in another place.
 - **Not saved:** Valkey (console sessions, rebuilt), NATS (events in

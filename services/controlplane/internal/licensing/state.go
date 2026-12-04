@@ -48,9 +48,21 @@ func evaluate(v *license.Verified, used int, overageSince *time.Time, now time.T
 	return seats, modules, ""
 }
 
+// ClockWriteInterval is how far the clock must be ahead of the latest time
+// seen before State stores it again. Storing every reading made every
+// State a write on the single license row; with this the stored time lags
+// by at most one minute, so a clock moved back is noticed once it is more
+// than ClockTolerance, plus at most this minute, behind.
+const ClockWriteInterval = time.Minute
+
 // State returns the license and what it entitles now. It records the start
 // and the end of a seat or asset overage, and the latest time seen.
+//
+// The license row is read without a lock. It is locked and written only
+// when something must change: an overage starts or ends, or the clock is
+// more than ClockWriteInterval ahead of the latest time seen.
 func (s *Store) State(ctx context.Context) (State, error) {
+	s.computed.Add(1)
 	used, err := s.CountSeats(ctx)
 	if err != nil {
 		return State{}, err
@@ -60,20 +72,31 @@ func (s *Store) State(ctx context.Context) (State, error) {
 		return State{}, err
 	}
 	var st State
+	stale := false
 	err = s.db.InSystem(ctx, func(tx pgx.Tx) error {
+		r, err := scanRow(tx.QueryRow(ctx, `SELECT `+rowColumns+` FROM installation_license WHERE id = 1`))
+		if err != nil {
+			return err
+		}
+		now := s.now()
+		st = s.stateWith(r, used, assets, now)
+		seats, assetsSince := overageStarts(r, st)
+		stale = !sameTime(seats, r.overageSince) || !sameTime(assetsSince, r.assetsSince) ||
+			r.clockSeenAt == nil || now.After(r.clockSeenAt.Add(ClockWriteInterval))
+		return nil
+	})
+	if err != nil || !stale {
+		return st, err
+	}
+	err = s.db.InSystem(ctx, func(tx pgx.Tx) error {
+		// Read again under the lock: the row may have changed meanwhile.
 		r, err := scanRow(tx.QueryRow(ctx, `SELECT `+rowColumns+` FROM installation_license WHERE id = 1 FOR UPDATE`))
 		if err != nil {
 			return err
 		}
 		now := s.now()
 		st = s.stateWith(r, used, assets, now)
-		// Only a valid license measures an overage. Without one, the stored
-		// starts stay: removing and importing a license again must not
-		// restart a grace period.
-		seats, assetsSince := r.overageSince, r.assetsSince
-		if st.License != nil {
-			seats, assetsSince = st.Seats.OverageSince, st.Assets.OverageSince
-		}
+		seats, assetsSince := overageStarts(r, st)
 		seen := r.clockSeenAt
 		if seen == nil || now.After(*seen) {
 			seen = &now
@@ -85,6 +108,17 @@ func (s *Store) State(ctx context.Context) (State, error) {
 		return err
 	})
 	return st, err
+}
+
+// overageStarts returns the starts of the seat and asset overages to
+// store. Only a valid license measures an overage. Without one, the stored
+// starts stay: removing and importing a license again must not restart a
+// grace period.
+func overageStarts(r row, st State) (seats, assets *time.Time) {
+	if st.License == nil {
+		return r.overageSince, r.assetsSince
+	}
+	return st.Seats.OverageSince, st.Assets.OverageSince
 }
 
 func sameTime(a, b *time.Time) bool {
@@ -223,6 +257,7 @@ func (s *Store) Import(ctx context.Context, by uuid.UUID, licenseDoc, registryDo
 			}),
 		})
 	})
+	s.forget()
 	if err != nil {
 		return State{}, err
 	}
@@ -266,6 +301,7 @@ func (s *Store) Remove(ctx context.Context) (State, error) {
 			Data:   audit.Change("license", "remove", id, nil),
 		})
 	})
+	s.forget()
 	if err != nil {
 		return State{}, err
 	}
@@ -273,36 +309,15 @@ func (s *Store) Remove(ctx context.Context) (State, error) {
 }
 
 // CountAssets counts the assets of the bastion: every asset of every
-// organization, active or disabled (ADR-0098). Each organization is read in
-// its own scope (row-level security).
+// organization, the system one included (PT2-01), active or disabled
+// (ADR-0098). One query, whatever the number of organizations: the
+// function of migration 0089 reads across the organizations.
 func (s *Store) CountAssets(ctx context.Context) (int, error) {
-	var orgs []uuid.UUID
+	var total int
 	err := s.db.InSystem(ctx, func(tx pgx.Tx) error {
-		// The system organization included: it holds assets and access
-		// policies like any other (PT2-01).
-		rows, err := tx.Query(ctx, `SELECT id FROM organizations ORDER BY id`)
-		if err != nil {
-			return err
-		}
-		orgs, err = pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
-		return err
+		return tx.QueryRow(ctx, `SELECT bastionos_license_asset_count()`).Scan(&total)
 	})
-	if err != nil {
-		return 0, err
-	}
-	total := 0
-	for _, org := range orgs {
-		err := s.db.InOrg(ctx, org, func(tx pgx.Tx) error {
-			var n int
-			err := tx.QueryRow(ctx, `SELECT count(*) FROM assets`).Scan(&n)
-			total += n
-			return err
-		})
-		if err != nil {
-			return 0, err
-		}
-	}
-	return total, nil
+	return total, err
 }
 
 // CountSeats counts the privileged human users of the installation: the

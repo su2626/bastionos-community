@@ -42,7 +42,11 @@ func identByte(c byte) bool {
 }
 
 // lex cuts text, as cmdpolicy.Readings returns it for k, into words.
-func lex(s string, k cmdpolicy.Kind) []word {
+func lex(s string, k cmdpolicy.Kind) []word { return lexMarks(s, k, false) }
+
+// lexMarks is lex; with marks, * and : are words too (punct '*', ':'),
+// for wholeRow to tell t.* and a cast apart.
+func lexMarks(s string, k cmdpolicy.Kind, marks bool) []word {
 	var out []word
 	for i := 0; i < len(s); {
 		c := s[i]
@@ -93,7 +97,7 @@ func lex(s string, k cmdpolicy.Kind) []word {
 			}
 			out = append(out, word{text: s[i:j]})
 			i = j
-		case c == '(' || c == ')' || c == ',' || c == ';' || c == '.':
+		case c == '(' || c == ')' || c == ',' || c == ';' || c == '.' || marks && (c == '*' || c == ':'):
 			out = append(out, word{punct: c})
 			i++
 		default:

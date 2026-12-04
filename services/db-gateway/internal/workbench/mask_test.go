@@ -49,6 +49,18 @@ func TestCollectorMasks(t *testing.T) {
 	if c.results[0].Rows[0][2] != nil || !slices.Equal(c.results[0].Masked, []int{1, 2}) {
 		t.Fatalf("result: %+v", c.results[0])
 	}
+	// A whole row would carry the card number under no column's name.
+	wm := &masker{set: set, kind: kinds[PostgreSQL]}
+	for _, q := range []string{"SELECT row_to_json(c) FROM customers c", "SELECT c FROM customers c", "SELECT customers FROM customers",
+		"SELECT * FROM customers AS s(a, b, c, d)", "WITH s(a, b, c, d) AS (SELECT * FROM customers) SELECT * FROM s"} {
+		if r := wm.refused(q); r == nil || !strings.Contains(refusalMessage(r), "whole row") ||
+			!strings.Contains(refusalMessage(r), "name the columns instead of renaming them by position") {
+			t.Fatalf("%s: not refused", q)
+		}
+	}
+	if wm.refused("SELECT c.id, c.card_number FROM customers c") != nil {
+		t.Fatal("named columns refused")
+	}
 	var none *masker
 	if none.plan("SELECT card_number AS x", []string{"x"}) != nil || none.refused("EXEC('x')") != nil {
 		t.Fatal("no masker masks nothing")
@@ -145,6 +157,12 @@ GRANT SELECT ON ALL TABLES IN SCHEMA %[3]s TO %[1]s;`, role, password, schema));
 		"SELECT query_to_xml('select card_number as x from " + tbl + "', true, false, '')",
 		"DO $$ BEGIN PERFORM 1; END $$",
 		`SELECT "query_to_xml"('select card_number from ` + tbl + `', true, false, '')`,
+		"SELECT row_to_json(c) FROM " + tbl + " c",
+		"SELECT to_json(c), json_agg(c) FROM " + tbl + " c GROUP BY c",
+		"SELECT c FROM " + tbl + " c",
+		"SELECT x FROM (SELECT c::text AS x FROM " + tbl + " c) s",
+		"SELECT * FROM " + tbl + " AS s(a, b, c, d)",
+		"WITH s(a, b, c, d) AS (SELECT * FROM " + tbl + ") SELECT * FROM s",
 	} {
 		if m := b.query(int64(20+i), q); m.Type != "error" || m.Code != "MASKED" || !strings.Contains(m.Message, "masking policy") {
 			t.Fatalf("%s: %+v", q, m)

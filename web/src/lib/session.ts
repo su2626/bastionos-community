@@ -49,12 +49,32 @@ export function useLogin() {
   });
 }
 
+/**
+ * What this browser remembers of the work done, by key prefix: the assets
+ * and accounts opened last, with their names. Choices that are not a trace
+ * of activity (language, organization, layout, favourites) are kept.
+ */
+const ACTIVITY_PREFIXES = ['bastionos.work.recent.', 'bastionos.work.accounts.', 'bastionos.terminal.recent.'];
+
+/** Removes the traces of activity from this browser's storage, at sign-out. */
+export function forgetActivity() {
+  try {
+    const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '');
+    for (const k of keys) {
+      if (ACTIVITY_PREFIXES.some((p) => k.startsWith(p))) localStorage.removeItem(k);
+    }
+  } catch {
+    // Without storage there is nothing to forget.
+  }
+}
+
 export function useLogout() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: () => api<undefined>('POST', '/auth/logout'),
     onSettled: () => {
       setCsrfToken('');
+      forgetActivity();
       replaceSession(qc, null);
     },
   });

@@ -93,7 +93,7 @@ func masked(plan []*datamask.Rule) []int {
 // refusalMessage tells the user why a statement did not run.
 func refusalMessage(r *datamask.Rule) string {
 	return "BastionOS refused this statement: the masking policy \"" + r.Name +
-		"\" applies to this account, and the statement could pass masked values on elsewhere than in its results, or runs SQL the gateway cannot read."
+		"\" applies to this account, and the statement could pass masked values on elsewhere than in its results, runs SQL the gateway cannot read, or reads a whole row as one value (row_to_json(t), SELECT t FROM t, FOR JSON…) or renames columns by position (FROM t AS s(a, b)): name the columns instead of renaming them by position. Statements that keep values in a variable (@x := …, INTO @x, set_config) or copy unnamed columns (INSERT … SELECT *) are refused as well."
 }
 
 // refusal is the record of sql, which masking policy r refused before it

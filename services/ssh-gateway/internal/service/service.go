@@ -34,6 +34,7 @@ import (
 	"github.com/su2626/bastionos/libs/go/platform/mtls"
 	"github.com/su2626/bastionos/libs/go/platform/objectstore"
 	"github.com/su2626/bastionos/libs/go/platform/openbao"
+	"github.com/su2626/bastionos/libs/go/platform/targetguard"
 	"github.com/su2626/bastionos/services/ssh-gateway/internal/ext"
 	"github.com/su2626/bastionos/services/ssh-gateway/internal/proxy"
 )
@@ -48,6 +49,13 @@ const Name = "ssh-gateway"
 //     liveness endpoint to answer, because a gateway must fail closed without
 //     the control plane.
 //   - BASTION_DEPENDENCIES: extra name=host:port TCP reachability checks.
+//   - BASTION_TARGET_DENY, BASTION_TARGET_ALLOW_LOOPBACK
+//     (libs/go/platform/targetguard, ADR-0119): the gateway never opens a
+//     target session to its loopback, to link-local addresses (cloud
+//     metadata) or to the services of its own stack, which it derives
+//     from the settings above; BASTION_TARGET_DENY adds IP addresses,
+//     CIDRs and host names to refuse, BASTION_TARGET_ALLOW_LOOPBACK=true
+//     allows loopback targets (tests and development only).
 //   - BASTION_INTERNAL_TLS_* and BASTION_CONTROLPLANE_INTERNAL_URL: internal
 //     mTLS to the control plane (EP-PLAT-04); readiness requires the mTLS
 //     path to work and the server to be the control plane.
@@ -105,6 +113,9 @@ func SetupWith(x ext.Extensions) func(*app.App) error {
 
 func setup(a *app.App, x ext.Extensions) error {
 	a.RegisterTCPDependencies("DEPENDENCIES")
+	// What is never a target (ADR-0119): the loopback, link-local
+	// addresses, the stack's own services, BASTION_TARGET_DENY.
+	targetguard.Setup(a.Config, a.Logger)
 	bao, err := openbao.Setup(a, Name)
 	if err != nil {
 		return err

@@ -179,8 +179,18 @@ What a pattern cannot see runs. Among others (`cmdpolicy.TestKnownBypasses`):
 - anything typed inside a full-screen program. A line typed while a
   command runs, or before the target answered the previous Enter, is
   checked as the terminal displays it and as it was typed (PT3-SSH-02);
-  typed without echo (after `stty -echo`), it is only recorded, when the
-  shell runs it; typed ahead of an Enter the target has not answered
+  typed without echo (after `stty -echo`, or at a password prompt), a
+  line is checked as it was typed against the rules that deny or hold
+  for review, and a refused one is recorded as `(line typed without
+  echo)` with its policy, never with its text, which may be a password;
+  a review rule refuses it without a review, since its text is not shown
+  to a reviewer. A rule that refuses everything (the last rule of an
+  allow list) refuses such a line only at the prompt of a line editor
+  with bracketed paste (bash 5.1 and later, zsh, fish): at a program's
+  prompt, or in a shell without one (dash, older bash), nothing tells a
+  command from a password, and the line runs unchecked by that rule. A
+  line typed without echo that no rule refuses is not recorded unless
+  the shell displays it when it runs it; typed ahead of an Enter the target has not answered
   after 2 seconds, it is cleared and not run. The gateway learns
   that a full-screen program or a bracketed paste line editor runs from
   what the target displays, so a user who can make the target display

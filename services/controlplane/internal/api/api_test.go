@@ -4,6 +4,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -12,6 +13,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/su2626/bastionos/services/controlplane/internal/auth"
 )
 
 func newMux(t *testing.T, ready bool) *http.ServeMux {
@@ -176,5 +179,56 @@ func TestAPIAnswersAreNotCached(t *testing.T) {
 	rec = serve(newMux(t, true), request(http.MethodGet, "/api/v1/branding", "", validCookie, ""))
 	if rec.Header().Get("Cache-Control") != "no-cache" {
 		t.Fatalf("branding: %q", rec.Header().Get("Cache-Control"))
+	}
+}
+
+// A refused request (403) is logged once with its user, organization,
+// method and route pattern, and nothing of the raw URL (ASVS 16.3.2).
+func TestRefusalsAreLogged(t *testing.T) {
+	var buf bytes.Buffer
+	mux := http.NewServeMux()
+	s := &Server{Service: "controlplane", Version: "1.2.3", Auth: &fakeAuth{}, Directory: fakeDirectory{}}
+	if err := Mount(mux, s, slog.New(slog.NewJSONHandler(&buf, nil))); err != nil {
+		t.Fatal(err)
+	}
+	// Allowed: nothing is logged.
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/session", nil)
+	signIn(req)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || buf.Len() != 0 {
+		t.Fatalf("allowed request: HTTP %d, log %q", rec.Code, buf.String())
+	}
+	// Refused: one line.
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/orgs/"+testOrg.ID.String()+"?token=s3cr3t", strings.NewReader(`{"status":"disabled"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: validCookie})
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("HTTP %d, body %s", rec.Code, rec.Body)
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("log lines: %q", buf.String())
+	}
+	var line map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &line); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"level": "WARN", "msg": "authorization denied", "method": http.MethodPatch,
+		"route": "/orgs/{orgId}", "operation": "UpdateOrganization",
+		"user_id": testUser.ID.String(), "username": testUser.Username, "org_id": testOrg.ID.String(),
+	}
+	for k, v := range want {
+		if line[k] != v {
+			t.Errorf("%s = %v, want %v (line %s)", k, line[k], v, lines[0])
+		}
+	}
+	for _, secret := range []string{"s3cr3t", validCookie, validCSRF, "disabled"} {
+		if strings.Contains(lines[0], secret) {
+			t.Errorf("log line holds %q: %s", secret, lines[0])
+		}
 	}
 }

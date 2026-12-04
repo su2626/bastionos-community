@@ -46,8 +46,13 @@ const (
 	Skew          = 1 // steps accepted either side of the current one
 	SeedBytes     = 20
 	RecoveryCodes = 10
-	recoveryBytes = 10 // 80 bits, 16 base32 characters
-	Issuer        = "BastionOS"
+	// recoveryBytes: 120 bits, 24 base32 characters, six full groups of
+	// four (ASVS 6.5.2 asks for 112 bits at least).
+	recoveryBytes = 15
+	// legacyRecoveryBytes is the size of the codes issued before: 80
+	// bits, 16 characters. They are accepted until used or regenerated.
+	legacyRecoveryBytes = 10
+	Issuer              = "BastionOS"
 )
 
 // Errors.
@@ -341,7 +346,7 @@ func (s *Store) Prepare(ctx context.Context, user uuid.UUID, code string, allowR
 	if len(code) == int(Digits) {
 		return s.totpProof(ctx, user, code, true)
 	}
-	if !allowRecovery || len(code) != base32Len(recoveryBytes) {
+	if !allowRecovery || (len(code) != base32Len(recoveryBytes) && len(code) != base32Len(legacyRecoveryBytes)) {
 		return Proof{}, ErrInvalidCode
 	}
 	st, err := s.Status(ctx, user)
@@ -380,8 +385,8 @@ func (s *Store) Prepare(ctx context.Context, user uuid.UUID, code string, allowR
 
 func base32Len(n int) int { return base32.StdEncoding.WithPadding(base32.NoPadding).EncodedLen(n) }
 
-// newCodes returns fresh recovery codes, formatted xxxx-xxxx-xxxx-xxxx,
-// and their hashes.
+// newCodes returns fresh recovery codes, formatted in groups of four
+// (xxxx-xxxx-xxxx-xxxx-xxxx-xxxx), and their hashes.
 func newCodes() ([]string, [][]byte, error) {
 	enc := base32.StdEncoding.WithPadding(base32.NoPadding)
 	codes := make([]string, RecoveryCodes)
@@ -392,7 +397,11 @@ func newCodes() ([]string, [][]byte, error) {
 			return nil, nil, err
 		}
 		raw := strings.ToLower(enc.EncodeToString(b))
-		codes[i] = raw[0:4] + "-" + raw[4:8] + "-" + raw[8:12] + "-" + raw[12:16]
+		groups := make([]string, 0, len(raw)/4)
+		for j := 0; j < len(raw); j += 4 {
+			groups = append(groups, raw[j:j+4])
+		}
+		codes[i] = strings.Join(groups, "-")
 		hashes[i] = hashCode(raw)
 	}
 	return codes, hashes, nil
@@ -526,6 +535,9 @@ func (s *Store) Reset(ctx context.Context, user uuid.UUID) (bool, error) {
 			return nil
 		}
 		if _, err := tx.Exec(ctx, "UPDATE sessions SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL", user, s.now()); err != nil {
+			return err
+		}
+		if _, _, err := iam.RevokeConnectionTokens(ctx, tx, user, s.now()); err != nil {
 			return err
 		}
 		return remove(ctx, tx, user, "reset")

@@ -40,22 +40,34 @@ services:
       BASTION_RELAY_LINK_ADDR: ":7443"
       BASTION_RELAY_WEB_ADDR: ":8443"
       BASTION_RELAY_SSH_ADDR: ":2222"
-      # Limits per source address, before anything reaches the central
-      # BastionOS.
+      # Limits per source address (an IPv6 /64 counts as one), before
+      # anything reaches the central BastionOS.
       BASTION_RELAY_MAX_CONNECTIONS: ${BASTION_RELAY_MAX_CONNECTIONS:-2000}
       BASTION_RELAY_MAX_PER_ADDRESS: ${BASTION_RELAY_MAX_PER_ADDRESS:-20}
       BASTION_RELAY_RATE_PER_ADDRESS: ${BASTION_RELAY_RATE_PER_ADDRESS:-60}
+      # A connection that carries nothing for that long is closed (0:
+      # never).
+      BASTION_RELAY_IDLE_TIMEOUT: ${BASTION_RELAY_IDLE_TIMEOUT:-15m}
       # Health only, never published.
       BASTION_HTTP_ADDR: 127.0.0.1:8080
       BASTION_METRICS_ADDR: ""
     volumes:
       - relay-state:/var/lib/bastionos
     ports:
-      # Users: HTTPS and SSH. Link: only the central BastionOS's address
-      # needs to reach it (restrict it in the host's firewall).
+      # Users: HTTPS and SSH.
       - "443:8443"
       - "22:2222"
-      - "7443:7443"
+      # Link: only the central BastionOS's relay entry needs to reach it.
+      # Do not leave it open to the Internet:
+      #   - set BASTION_RELAY_LINK_BIND to the address of this host that
+      #     the central BastionOS reaches (a private or VPN interface),
+      #     when it has one; the default publishes on every interface;
+      #   - and, in every case, let only the entry's address in. A port
+      #     Docker publishes bypasses the INPUT rules of ufw and
+      #     firewalld: filter in the DOCKER-USER chain, or upstream, for
+      #     example
+      #       iptables -I DOCKER-USER -p tcp --dport 7443 ! -s <entry address> -j DROP
+      - "${BASTION_RELAY_LINK_BIND:-0.0.0.0}:7443:7443"
 
 volumes:
   relay-state:

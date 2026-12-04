@@ -386,8 +386,14 @@ func TestFailedUploadKeepsTheFile(t *testing.T) {
 // upload goes on in the background, and the recording is reported as
 // stored once it is.
 func TestUploadRetriedInTheBackground(t *testing.T) {
-	env, opt := withRecorder(t)
+	env, rec := withRecorder(t)
 	env.objects.failures = 5 // three quick attempts, then two in the background
+	// Patience well above the two background attempts: on a loaded runner
+	// they can take longer than the half second the other tests use.
+	opt := func(s *Server) {
+		rec(s)
+		s.Recorder.(*S3Recorder).Patience = 10 * time.Second
+	}
 	grant := grantFor(t, targetServer(t, signer(t)))
 	g := startGateway(t, grant, opt)
 	c, err := g.dial("alice#root@web-01", "alice-pw", "123456", nil)

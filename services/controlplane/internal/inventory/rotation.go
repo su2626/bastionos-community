@@ -249,7 +249,7 @@ func (s *Store) BeginRotation(ctx context.Context, v Vault, org, account, user u
 		via = &o.Via
 	}
 	var r Rotation
-	err := s.inOrg(ctx, org, func(tx pgx.Tx) error {
+	err := s.vaultTx(ctx, org, func(tx pgx.Tx) error {
 		credentialType, err := lockAccount(ctx, tx, org, account)
 		if err != nil {
 			return err
@@ -278,7 +278,9 @@ func (s *Store) BeginRotation(ctx context.Context, v Vault, org, account, user u
 		if err != nil {
 			return err
 		}
-		version, err := v.Write(ctx, SecretPath(org, account), next)
+		vctx, cancel := vaultCtx(ctx)
+		version, err := v.Write(vctx, SecretPath(org, account), next)
+		cancel()
 		if err != nil {
 			return fmt.Errorf("%w: %w", ErrVaultUnavailable, err)
 		}
@@ -472,29 +474,48 @@ func (s *Store) GetRotation(ctx context.Context, org, id uuid.UUID) (Rotation, e
 // CheckoutRotation records connection as the one changing a running
 // rotation and returns the pending password, response-wrapped for the
 // gateway of that connection, with the account it is for. A rotation is
-// handed out once.
+// handed out once. No database connection is held while the token is
+// made: the rotation is read in one short transaction and claimed in a
+// second one, under its row lock, only if it is still running, unclaimed
+// and of the same pending version. A token made for a rotation that was
+// claimed or finished in between is dropped unused.
 func (s *Store) CheckoutRotation(ctx context.Context, w SecretWrapper, org, id, connection uuid.UUID) (openbao.WrappedSecret, uuid.UUID, error) {
-	var out openbao.WrappedSecret
 	var account uuid.UUID
+	var version int
 	err := s.inOrg(ctx, org, func(tx pgx.Tx) error {
-		var version int
 		var status string
 		var conn *uuid.UUID
 		if err := tx.QueryRow(ctx, `SELECT account_id, pending_version, status, connection_id FROM account_rotations
-			WHERE org_id = $1 AND id = $2 FOR UPDATE`, org, id).Scan(&account, &version, &status, &conn); err != nil {
+			WHERE org_id = $1 AND id = $2`, org, id).Scan(&account, &version, &status, &conn); err != nil {
 			return err
 		}
 		if status != RotationRunning || conn != nil {
 			return ErrRotationState
 		}
-		if _, err := tx.Exec(ctx, "UPDATE account_rotations SET connection_id = $3 WHERE org_id = $1 AND id = $2", org, id, connection); err != nil {
+		return nil
+	})
+	if err != nil {
+		return openbao.WrappedSecret{}, uuid.Nil, err
+	}
+	vctx, cancel := vaultCtx(ctx)
+	out, wrapErr := w.Wrap(vctx, SecretPath(org, account), version)
+	cancel()
+	if wrapErr != nil {
+		return openbao.WrappedSecret{}, uuid.Nil, fmt.Errorf("%w: %w", ErrVaultUnavailable, wrapErr)
+	}
+	err = s.inOrg(ctx, org, func(tx pgx.Tx) error {
+		var current int
+		var status string
+		var conn *uuid.UUID
+		if err := tx.QueryRow(ctx, `SELECT pending_version, status, connection_id FROM account_rotations
+			WHERE org_id = $1 AND id = $2 FOR UPDATE`, org, id).Scan(&current, &status, &conn); err != nil {
 			return err
 		}
-		var err error
-		if out, err = w.Wrap(ctx, SecretPath(org, account), version); err != nil {
-			return fmt.Errorf("%w: %w", ErrVaultUnavailable, err)
+		if status != RotationRunning || conn != nil || current != version {
+			return ErrRotationState
 		}
-		return nil
+		_, err := tx.Exec(ctx, "UPDATE account_rotations SET connection_id = $3 WHERE org_id = $1 AND id = $2", org, id, connection)
+		return err
 	})
 	if err != nil {
 		return openbao.WrappedSecret{}, uuid.Nil, err

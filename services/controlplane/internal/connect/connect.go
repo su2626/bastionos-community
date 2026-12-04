@@ -455,7 +455,7 @@ func (s *Service) Authorize(ctx context.Context, r Request) (Grant, error) {
 		return Grant{}, err
 	}
 	g := Grant{ID: uuid.Must(uuid.NewV7()), Org: org, Account: account, Policies: d.Policies, Actions: d.Actions, Protocol: r.Protocol,
-		ExpiresAt: now.Add(s.Lifetime)}
+		ExpiresAt: expiry(now, s.Lifetime, d.Until)}
 	actor := audit.UserActor(r.User.ID, r.User.Username)
 	decision := func(allowed bool, reason string) audit.Event {
 		policies := make([]string, len(d.Policies))
@@ -767,6 +767,17 @@ func addr(a netip.Addr) string {
 		return ""
 	}
 	return a.String()
+}
+
+// expiry is when a connection authorized at now ends at the latest: after
+// lifetime, or sooner when the access that allows it ends sooner (a
+// time-bound policy, a module grant).
+func expiry(now time.Time, lifetime time.Duration, until *time.Time) time.Time {
+	end := now.Add(lifetime)
+	if until != nil && until.Before(end) {
+		return *until
+	}
+	return end
 }
 
 // conn locks a connection of gateway and returns it.

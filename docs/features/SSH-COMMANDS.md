@@ -17,7 +17,9 @@ license is needed.
 
 - A line comes from the **display**, not from the keystrokes: what the
   terminal did not echo (a password at a `sudo` or database prompt) is
-  never recorded. Completion, history and search are recorded as the
+  never recorded. Command policies still check such a line as typed; a
+  refused one is recorded as `(line typed without echo)`
+  ([COMMAND-POLICIES.md](COMMAND-POLICIES.md)). Completion, history and search are recorded as the
   line editor displayed the result.
 - With a line editor that supports bracketed paste (bash 5.1 and later,
   zsh, fish), a command is a line the editor accepted with Enter; a
@@ -141,6 +143,7 @@ export holds the same rows as the search and leaves an audit event.
 | Lines followed from the display of real bash 5.2 sessions: wrapping, history, editing, paste, Ctrl-C, other programs, alternate screen, colors, UTF-8 | `proxy.TestLineScreenWithALineEditor` |
 | bash without bracketed paste and dash; an unechoed answer drops the line | `proxy.TestLineScreenWithoutALineEditor` |
 | A password typed without echo is never recorded | `proxy.TestLineScreenNeverShowsWhatWasNotDisplayed` |
+| A line typed without echo is checked against the policies and refused without recording its text; a password at a prompt passes and is recorded nowhere; allow lists | `proxy.TestCommandPoliciesLineTypedWithoutEcho`, `proxy.TestCommandPoliciesBashWithoutEcho`, `proxy.TestCommandPoliciesPasswordWithoutEcho`, `proxy.TestCommandPoliciesAllowListWithoutEcho` |
 | Bounded memory whatever the target displays (cursor moves, line feeds, insertions) and no panic on any input | `proxy.TestLineScreenBounds`, `proxy.TestLineScreenMemoryIsBounded`, `proxy.FuzzLineScreen` |
 | `exec` reported before it runs, then its exit status; terminal lines reported with secrets redacted; no terminal, no lines | `proxy.TestCommandsAreReported` |
 | A report that fails refuses the `exec` and ends the shell before the output | `proxy.TestCommandReportFailureEndsTheChannel` |

@@ -427,6 +427,7 @@ func (l *commandLog) typed(dst io.Writer, p []byte, guest string, may func() boo
 		ahead, aok := l.screen.Typeahead()
 		keys := l.screen.Keys()
 		unseen := l.screen.Unseen()
+		blind, prompt, bok := l.screen.Unechoed()
 		editor := l.screen.Editing()
 		l.verdict, l.review = nil, ""
 		l.mu.Unlock()
@@ -462,6 +463,14 @@ func (l *commandLog) typed(dst io.Writer, p []byte, guest string, may func() boo
 				}
 				l.queued = append(l.queued, queuedLine{line: ahead, verdict: v, review: review})
 				l.mu.Unlock()
+			}
+		}
+		if bok && enforcing {
+			// Typed without echo: nothing is displayed, the keys alone
+			// are checked. A refused line is recorded without its text,
+			// one that passes is not recorded here: it may be a password.
+			if v, reason := l.checkUnechoed(blind, prompt); v != nil {
+				return l.refuse(dst, unechoedLine, v, editor, "", reason)
 			}
 		}
 		if ok && enforcing {
@@ -555,6 +564,53 @@ func (l *commandLog) check(line string, guessed bool, keys string) *cmdpolicy.Ve
 		}
 	}
 	return v
+}
+
+// unechoedLine stands in the records for a line typed without echo that a
+// policy refused: its text may be a password and is never recorded.
+const unechoedLine = "(line typed without echo)"
+
+// unechoedProbes are unrelated lines no specific pattern is expected to
+// match all of: a rule that matches each of them matches anything (the
+// last rule of an allow list).
+var unechoedProbes = []string{"zqxjkvw", "4907152", "a", "Tr0ub4dor&3", "%:+=@~"}
+
+// refusesAnything reports whether r alone, whatever the rules before it,
+// matches every probe.
+func refusesAnything(r cmdpolicy.Rule) bool {
+	one, err := cmdpolicy.Compile([]cmdpolicy.Rule{r})
+	if err != nil {
+		return false
+	}
+	for _, p := range unechoedProbes {
+		if one.Check(p, cmdpolicy.Shell) == nil {
+			return false
+		}
+	}
+	return true
+}
+
+// checkUnechoed checks keys, a line typed without echo, which only the
+// rules that refuse act on. It returns the rule that refuses it, or nil,
+// and what the user is told when a review rule does: the text is not
+// shown to a reviewer, so the line is refused without a review.
+//
+// A rule that refuses anything (an allow list's last rule) refuses the
+// line only at a line editor's prompt, where it is a command for sure:
+// elsewhere it is very often a password (sudo, su, ssh, a database
+// client), which such a rule must not refuse.
+func (l *commandLog) checkUnechoed(keys string, prompt bool) (*cmdpolicy.Verdict, string) {
+	v := l.policy.Check(keys, cmdpolicy.Shell)
+	if !cmdpolicy.Refuses(v.Action()) {
+		return nil, ""
+	}
+	if !prompt && refusesAnything(v.Rule) {
+		return nil, ""
+	}
+	if v.Action() == cmdpolicy.ActionReview {
+		return v, fmt.Sprintf("command refused by the BastionOS policy %q: a line typed without echo is not shown to a reviewer; type it with echo", v.Rule.Name)
+	}
+	return v, ""
 }
 
 // unseen clears a line typed ahead of one the terminal has not ended,

@@ -119,7 +119,8 @@ func (a *testAPI) do(s *session, method, path, body string, headers map[string]s
 		req.Header.Set(k, v)
 	}
 	rec := httptest.NewRecorder()
-	a.mux.ServeHTTP(rec, req)
+	// As the public listener serves it: behind the relay guard.
+	api.GuardRelay(a.mux).ServeHTTP(rec, req)
 	return rec
 }
 

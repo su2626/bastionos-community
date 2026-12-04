@@ -72,10 +72,18 @@ that policy (its audit event names it):
 ## 4. Limits
 
 This is a reading of the SQL text, on top of the database's privileges,
-not a replacement for them. A view, a function, a procedure, a trigger, a
-session variable or a whole-row value (`SELECT t FROM t`,
-`row_to_json(t)`) can return values under a name the gateway cannot tie
-to a sensitive column. **Give masked users an account that may read but
+not a replacement for them. A view, a function, a procedure, a trigger or
+a session variable can return values under a name the gateway cannot tie
+to a sensitive column. A statement that reads a whole row as one value
+(`SELECT t FROM t`, `row_to_json(t)`, `ROW(t.*)`, `t.*::text`,
+`JSON_OBJECT(*)`, `FOR JSON`, `FOR XML`) is refused while a policy
+applies, and so is one that renames columns by position (`FROM t AS
+s(a, b)`, `WITH s(a, b) AS (SELECT * …)`): name the columns instead. A statement
+that keeps values in a user or session variable (`@x := …`, `SELECT @x =
+…`, `INTO @x`, `SET @x = (SELECT …)`, `set_config` of a value that is not
+a literal) or that writes columns it does not name (`INSERT … SELECT *`)
+is refused too. A column that bears the name of a
+table or alias of its statement reads as one: qualify it (`s.status`). **Give masked users an account that may read but
 neither create objects nor run code**, nor write to any table: the
 guarantee then holds (an `INSERT … SELECT` copying a sensitive column is
 refused, but the refusal is a reading of the text too). Masking

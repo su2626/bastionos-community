@@ -61,7 +61,9 @@ func (s *Store) AddMember(ctx context.Context, org, user uuid.UUID) error {
 	})
 }
 
-// RemoveMember removes user from org, with their group memberships there.
+// RemoveMember removes user from org, with their group memberships there,
+// and revokes in the same transaction what they hold to connect in org:
+// their database connection tokens and unredeemed terminal tickets.
 // The user itself is kept. It returns ErrNotFound when user was not a
 // member, and ErrLastAdmin when it is the last installation administrator.
 func (s *Store) RemoveMember(ctx context.Context, org, user uuid.UUID) error {
@@ -85,7 +87,12 @@ func (s *Store) RemoveMember(ctx context.Context, org, user uuid.UUID) error {
 				return err
 			}
 		}
-		return changed(ctx, tx, org, "member", "remove", user, nil)
+		tokens, tickets, err := RevokeOrgConnectionTokens(ctx, tx, org, user, now())
+		if err != nil {
+			return err
+		}
+		return changed(ctx, tx, org, "member", "remove", user, map[string]any{
+			"database_tokens_revoked": tokens, "terminal_tickets_revoked": tickets})
 	})
 }
 

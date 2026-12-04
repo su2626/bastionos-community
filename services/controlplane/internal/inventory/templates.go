@@ -266,7 +266,7 @@ func lockFollowers(ctx context.Context, tx pgx.Tx, org, id uuid.UUID) error {
 func (s *Store) SetTemplateSecret(ctx context.Context, v Vault, org, id uuid.UUID, sec Secret) (Template, error) {
 	path := TemplateSecretPath(org, id)
 	var t Template
-	err := s.inOrg(ctx, org, func(tx pgx.Tx) error {
+	err := s.vaultTx(ctx, org, func(tx pgx.Tx) error {
 		var credentialType string
 		if err := tx.QueryRow(ctx, "SELECT credential_type FROM account_templates WHERE org_id = $1 AND id = $2 FOR UPDATE", org, id).
 			Scan(&credentialType); err != nil {
@@ -279,7 +279,9 @@ func (s *Store) SetTemplateSecret(ctx context.Context, v Vault, org, id uuid.UUI
 		if err := lockFollowers(ctx, tx, org, id); err != nil {
 			return err
 		}
-		version, err := v.Write(ctx, path, data)
+		vctx, cancel := vaultCtx(ctx)
+		version, err := v.Write(vctx, path, data)
+		cancel()
 		if err != nil {
 			return fmt.Errorf("%w: %w", ErrVaultUnavailable, err)
 		}

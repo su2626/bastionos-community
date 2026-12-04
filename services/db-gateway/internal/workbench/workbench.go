@@ -451,7 +451,7 @@ func (s *Server) loop(ctx context.Context, ws *websocket.Conn, db session, mk *m
 					if cancelled {
 						code = "CANCELLED"
 					}
-					_ = send(ctx, ws, message{Type: "error", ID: id, Code: code, Message: queryError(err), ElapsedMS: elapsed})
+					_ = send(ctx, ws, message{Type: "error", ID: id, Code: code, Message: maskedQueryError(err, mk), ElapsedMS: elapsed})
 					return
 				}
 				_ = send(ctx, ws, message{Type: "result", ID: id, Results: results, ElapsedMS: elapsed, Omitted: omitted})

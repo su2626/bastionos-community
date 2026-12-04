@@ -7,6 +7,8 @@ import (
 	"net/netip"
 	"regexp"
 	"strings"
+
+	"github.com/su2626/bastionos/libs/go/platform/targetguard"
 )
 
 // Category groups platforms by how sessions reach them.
@@ -102,15 +104,25 @@ var hostLabelRE = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9]
 // scheme or path, and returns it in canonical form (lower case, no
 // trailing dot, IPv6 zone refused). Gateways connect to this address only:
 // never to a host name a user supplies at connection time (ADR-0005).
+//
+// An address that is never a target is refused (ADR-0119): the loopback
+// (127.0.0.0/8, ::1), the unspecified addresses (0.0.0.0, ::), link-local
+// addresses (169.254.0.0/16, where cloud metadata services answer, and
+// fe80::/10), multicast, their IPv4-mapped IPv6 forms, and localhost or a
+// name under it. Private ranges are targets like any other. A host name
+// is checked again on what it resolves to when a gateway connects.
 func normalizeAddress(s string) (string, bool) {
 	s = strings.TrimSpace(s)
 	if ip, err := netip.ParseAddr(s); err == nil {
-		if ip.Zone() != "" {
+		if ip.Zone() != "" || targetguard.CheckHost(s) != nil {
 			return "", false
 		}
 		return ip.String(), true
 	}
 	s = strings.ToLower(strings.TrimSuffix(s, "."))
+	if targetguard.CheckHost(s) != nil {
+		return "", false
+	}
 	if s == "" || len(s) > 253 {
 		return "", false
 	}

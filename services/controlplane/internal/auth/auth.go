@@ -580,7 +580,7 @@ func (s *Service) KeyRequired(ctx context.Context, user uuid.UUID) (bool, error)
 
 // Attempt is an attempt charged against its client address's limit.
 type Attempt struct {
-	address string
+	address string // the limiter's key (limiterKey)
 	charged time.Time
 }
 
@@ -588,8 +588,9 @@ type Attempt struct {
 // single sign-on's start or end) against the client address's limit and
 // reports whether it is within it.
 func (s *Service) Attempt(c Client) (Attempt, bool) {
-	charged, ok := s.limiter.allow(c.Address, s.now())
-	return Attempt{address: c.Address, charged: charged}, ok
+	key := limiterKey(c.Address)
+	charged, ok := s.limiter.allow(key, s.now())
+	return Attempt{address: key, charged: charged}, ok
 }
 
 // AllowAttempt is Attempt for a step that is never given back.
@@ -1011,7 +1012,8 @@ func (s *Service) Logout(ctx context.Context, sess Session) error {
 }
 
 // SetPassword sets a user's local password after checking the policy,
-// unlocks the account and revokes all of its sessions.
+// unlocks the account and revokes all of its sessions, with the database
+// connection tokens and terminal tickets they handed out.
 func (s *Service) SetPassword(ctx context.Context, user iam.User, password string) error {
 	if err := CheckPolicy(user.Username, password); err != nil {
 		return err
@@ -1034,10 +1036,15 @@ func (s *Service) SetPassword(ctx context.Context, user iam.User, password strin
 		if err != nil {
 			return err
 		}
+		tokens, tickets, err := iam.RevokeConnectionTokens(ctx, tx, user.ID, now)
+		if err != nil {
+			return err
+		}
 		return audit.Append(ctx, tx, audit.Event{
 			Schema: audit.AdminChange, Org: store.SystemOrgID, Outcome: audit.Success,
 			Target: map[string]string{"user_id": user.ID.String()},
-			Data:   audit.Change("user", "set_password", user.ID, map[string]any{"sessions_revoked": tag.RowsAffected()}),
+			Data: audit.Change("user", "set_password", user.ID, map[string]any{"sessions_revoked": tag.RowsAffected(),
+				"database_tokens_revoked": tokens, "terminal_tickets_revoked": tickets}),
 		})
 	})
 }

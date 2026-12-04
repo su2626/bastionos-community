@@ -83,6 +83,59 @@ func TestSafeSVG(t *testing.T) {
 	}
 }
 
+// TestSafeSVGAllowList covers what a text filter missed: entities and CSS
+// escapes are decoded before the checks, and whatever is not on the list
+// is refused.
+func TestSafeSVGAllowList(t *testing.T) {
+	const open = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">`
+	for _, good := range []string{
+		// The console's own favicon (web/public/favicon.svg).
+		`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" fill="#0b0c0d"/><path fill="#e9a23b" d="M5 27V9h5v4h4V9h4v4h4V9h5v18H19v-7h-6v7z"/></svg>`,
+		open + `<title>Acme</title><desc>Logo</desc><defs><radialGradient id="r"><stop offset="0" stop-color="#fff"/></radialGradient>` +
+			`<linearGradient id="l" xlink:href="#r"/><clipPath id="c"><circle r="4"/></clipPath><mask id="m"><ellipse rx="1" ry="2"/></mask></defs>` +
+			`<g clip-path="url(#c)" mask="url('#m')" style="fill: url(#l); stroke: rgb(0, 0, 0)"><line x2="1"/><polyline points="0,0 1,1"/><polygon points="0,0 1,1 1,0"/>` +
+			`<text xml:space="preserve">Acme &amp; Co<tspan>.</tspan></text></g><image href="data:image/png;base64,iVBORw0KGgo="/></svg>`,
+		"<!-- Generator: x -->\n" + open + "<path d=\"M0 0\"/></svg>\n",
+	} {
+		if !safeSVG([]byte(good)) {
+			t.Errorf("refused %q", good)
+		}
+	}
+	for name, bad := range map[string]string{
+		"set-href-entity":   open + `<a><set attributeName="href" to="&#106;avascript:alert(document.domain)"/><rect width="100" height="100"/></a></svg>`,
+		"animate-href":      open + `<a><animate attributeName="href" values="&#x6a;avascript:alert(1)"/><text y="20">x</text></a></svg>`,
+		"css-import-escape": open + `<style>@\69mport "https://attacker.example/x.css";</style></svg>`,
+		"css-url-escape":    open + `<style>svg{background:url(\68ttps://attacker.example/beacon)}</style></svg>`,
+		"attr-url-escape":   open + `<rect style="fill:\75rl(\68ttps://attacker.example/b)"/></svg>`,
+		"attr-url-remote":   open + `<rect fill="url(https://attacker.example/b#x)"/></svg>`,
+		"attr-url-entity":   open + `<rect fill="url(&#104;ttps://attacker.example/b)"/></svg>`,
+		"href-entity":       open + `<a href="&#106;avascript:alert(1)"><rect/></a></svg>`,
+		"xlink-href-remote": open + `<a xlink:href="https://attacker.example/"><rect/></a></svg>`,
+		"image-remote":      open + `<image href="https://attacker.example/x.png"/></svg>`,
+		"image-svg-data":    open + `<image href="data:image/svg+xml;base64,PHN2Zz4="/></svg>`,
+		"use":               open + `<use href="https://attacker.example/s.svg#a"/></svg>`,
+		"script-ns":         open + `<h:script xmlns:h="http://www.w3.org/1999/xhtml">alert(1)</h:script></svg>`,
+		"foreignObject":     open + `<foreignObject><div/></foreignObject></svg>`,
+		"unknown":           open + `<filter id="f"/></svg>`,
+		"event":             open + `<rect onclick="alert(1)"/></svg>`,
+		"event-upper":       open + `<rect ONCLICK="alert(1)"/></svg>`,
+		"xml-base":          open + `<a xml:base="javascript:" href="#a"><rect id="a"/></a></svg>`,
+		"doctype":           `<!DOCTYPE svg [<!ENTITY x "javascript:">]>` + open + `</svg>`,
+		"undefined-entity":  open + `<text>&x;</text></svg>`,
+		"stylesheet-pi":     `<?xml-stylesheet href="https://attacker.example/a.css"?>` + open + `</svg>`,
+		"two-roots":         open + `</svg><svg/>`,
+		"not-svg-root":      `<g xmlns="http://www.w3.org/2000/svg"/>`,
+		"xhtml-root":        `<svg xmlns="http://www.w3.org/1999/xhtml"/>`,
+		"unclosed":          open + `<g>`,
+		"trailing-text":     open + `</svg>junk`,
+		"latin1":            `<?xml version="1.0" encoding="ISO-8859-1"?>` + open + `</svg>`,
+	} {
+		if safeSVG([]byte(bad)) {
+			t.Errorf("%s: accepted %q", name, bad)
+		}
+	}
+}
+
 func TestChangeData(t *testing.T) {
 	logo := uri("image/png", png)
 	d := ChangeData(Branding{ProductName: "A"}, Branding{ProductName: "B", Logo: logo})

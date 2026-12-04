@@ -464,3 +464,28 @@ func TestNormalize(t *testing.T) {
 		}
 	}
 }
+
+// An allowed decision ends with the earliest end of the allows that
+// matched; a deny's end and a denied decision bound nothing.
+func TestEvaluateUntil(t *testing.T) {
+	soon, later := monday.Add(15*time.Minute), monday.Add(2*time.Hour)
+	bounded := func(id byte, effect string, until time.Time) Policy {
+		p := pol(id, effect)
+		p.ValidUntil = &until
+		return p
+	}
+	if d := Evaluate([]Policy{pol(1, EffectAllow)}, req(), facts); !d.Allowed || d.Until != nil {
+		t.Errorf("unbounded allow: %+v", d)
+	}
+	if d := Evaluate([]Policy{bounded(1, EffectAllow, soon)}, req(), facts); !d.Allowed || d.Until == nil || !d.Until.Equal(soon) {
+		t.Errorf("bounded allow: %+v", d)
+	}
+	d := Evaluate([]Policy{bounded(1, EffectAllow, later), bounded(2, EffectAllow, soon), pol(3, EffectAllow),
+		acts(bounded(4, EffectDeny, monday.Add(time.Minute)), ActionUpload)}, req(), facts)
+	if !d.Allowed || d.Until == nil || !d.Until.Equal(soon) {
+		t.Errorf("earliest allow: %+v", d)
+	}
+	if d := Evaluate([]Policy{bounded(1, EffectAllow, soon), pol(2, EffectDeny)}, req(), facts); d.Allowed || d.Until != nil {
+		t.Errorf("denied: %+v", d)
+	}
+}

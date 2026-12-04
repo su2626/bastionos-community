@@ -32,7 +32,7 @@ set -euo pipefail
 # The latest version: installed when none is named. Moved at each release
 # (docs/deployment/RELEASING.md). "main" installs the latest build of the
 # main branch, for tests only.
-BASTION_LATEST=1.5.2
+BASTION_LATEST=1.5.3
 
 main() {
   local version= dir=${BASTION_INSTALL_DIR:-} registry=ghcr.io/su2626/bastionos bundle= pubkey= unsigned= yes= nobackup=
@@ -211,12 +211,11 @@ login() {
 # that built the image (GitHub Actions OIDC), and it is written to the
 # public Sigstore logs. verify_image IMAGE checks it and prints the image's
 # digest reference, which is what is run next: a tag moved after the check
-# runs nothing. Versions published before signing (UNSIGNED_VERSIONS) pass
-# with a warning. BASTION_SKIP_IMAGE_SIGNATURE=1 skips the check (a mirror
+# runs nothing. Every version is checked: no published version is exempt.
+# BASTION_SKIP_IMAGE_SIGNATURE=1 skips the check (a mirror
 # that dropped the signatures): it is said each time.
 COSIGN_IMAGE=${BASTION_COSIGN_IMAGE:-ghcr.io/sigstore/cosign/cosign:v2.6.1@sha256:68839b7f13dac5a6744a5d8818e984dd39183374e37855c19e14d623d9bc9037}
 SIGNER_ISSUER=https://token.actions.githubusercontent.com
-UNSIGNED_VERSIONS="1.0.0"
 # signer_identity IMAGE TAG: the workflow run that must have signed IMAGE
 # pulled as TAG. The certificate names the ref the run built, and it must
 # be the ref of that tag (W4-WEBINSTALL-01): 1.4.0 only from the run of
@@ -244,10 +243,6 @@ verify_image() {
     die "$(t "$img has no registry digest: pull it first" "$img n'a pas d'empreinte de registre : tirez-la d'abord")"
   if [ "${BASTION_SKIP_IMAGE_SIGNATURE:-}" = 1 ]; then
     warn "$(t "signature of $ref not checked (BASTION_SKIP_IMAGE_SIGNATURE)" "signature de $ref non vérifiée (BASTION_SKIP_IMAGE_SIGNATURE)")"
-    printf '%s' "$ref"; return 0
-  fi
-  if [ -n "$ver" ] && [[ " $UNSIGNED_VERSIONS " == *" $ver "* ]]; then
-    warn "$(t "$ver was published before images were signed: $ref is not checked" "$ver a été publiée avant la signature des images : $ref n'est pas vérifiée")"
     printf '%s' "$ref"; return 0
   fi
   # cosign's image runs as a non-root user by default, which cannot read

@@ -142,6 +142,45 @@ func TestOrganizations(t *testing.T) {
 	}
 }
 
+func TestInstallationOrganization(t *testing.T) {
+	s, _ := setup(t)
+	ctx := t.Context()
+	main, err := s.GetOrganizationBySlug(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, ok, err := s.InstallationOrganization(ctx); err != nil || !ok || id != main.ID {
+		t.Fatalf("fresh installation: %v %v %v", id, ok, err)
+	}
+
+	// A second active organization: none is the installation's any more.
+	other := mustOrg(t, s, "customer")
+	if _, ok, err := s.InstallationOrganization(ctx); err != nil || ok {
+		t.Fatalf("two organizations: %v %v", ok, err)
+	}
+	// `main` disabled: the other organization never stands in for it.
+	if _, err := s.UpdateOrganization(ctx, main.ID, OrganizationUpdate{Status: ptr(StatusDisabled)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.InstallationOrganization(ctx); err != nil || ok {
+		t.Fatalf("main disabled: %v %v", ok, err)
+	}
+	if _, err := s.UpdateOrganization(ctx, main.ID, OrganizationUpdate{Status: ptr(StatusActive)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateOrganization(ctx, other, OrganizationUpdate{Status: ptr(StatusDisabled)}); err != nil {
+		t.Fatal(err)
+	}
+	if id, ok, err := s.InstallationOrganization(ctx); err != nil || !ok || id != main.ID {
+		t.Fatalf("main alone again: %v %v %v", id, ok, err)
+	}
+	// `main` in use.
+	mustMember(t, s, main.ID, "alice")
+	if _, ok, err := s.InstallationOrganization(ctx); err != nil || ok {
+		t.Fatalf("main with a member: %v %v", ok, err)
+	}
+}
+
 func TestUsers(t *testing.T) {
 	s, _ := setup(t)
 	ctx := t.Context()

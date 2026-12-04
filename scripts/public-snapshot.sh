@@ -52,7 +52,7 @@ rm -f scripts/snapshot-drop.txt scripts/snapshot-terms.txt
 
 fail=0
 check() { if eval "$2" >/dev/null 2>&1; then echo "FAIL: $1" >&2; fail=1; else echo "ok:   $1"; fi; }
-check "no self-hosted runner"                   "grep -rn 'self-hosted' .github"
+check "no self-hosted runner"                   "grep -rnE 'self-hosted|bastionos-local' .github"
 check "no node_modules"                         "test -e web/node_modules"
 check "no development secrets"                  "ls deploy/compose/.secrets/* 2>/dev/null | grep -v README"
 check "no private key"                          "grep -rIlE -- '-----BEGIN (RSA |EC |OPENSSH |)PRIVATE KEY-----' . | grep -vE '_test\.go$|\.test\.tsx?$|SecretForm\.tsx|AuditExport\.tsx'"

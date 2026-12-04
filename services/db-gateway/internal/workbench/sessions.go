@@ -425,3 +425,67 @@ func queryError(err error) string {
 	}
 	return "The query failed: " + err.Error()
 }
+
+// maskedFailure is what the browser is told of a statement that failed
+// while a masking policy applies.
+const maskedFailure = "The statement failed, or a policy refused it. The server's message is hidden because a masking policy applies to this account: an error message can quote the values it masks."
+
+// maskedQueryError is what the browser is told of a query that failed
+// in a session mk masks (ADR-0108). What the server says of an error is
+// not a result the gateway can mask, and it can quote a masked value in
+// clear (CAST(card_number AS int): invalid input syntax for type
+// integer: "4111…"), whether or not the statement names the column, so
+// none of it is relayed: the gateway's own messages and the server's
+// error code are all the browser gets. A nil mk hides nothing.
+func maskedQueryError(err error, mk *masker) string {
+	if mk == nil {
+		return queryError(err)
+	}
+	var ge *gatewayError
+	if errors.As(err, &ge) {
+		return ge.msg
+	}
+	if errors.Is(err, context.Canceled) {
+		return "The query was cancelled."
+	}
+	if c := errorCode(err); c != "" {
+		return maskedFailure + " (" + c + ")"
+	}
+	return maskedFailure
+}
+
+// errorCode is the code the server gave err, which carries no data:
+// "SQLSTATE 22P02", "error 1292"; "" when it gave none.
+func errorCode(err error) string {
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) {
+		if sqlstate(pe.Code) {
+			return "SQLSTATE " + pe.Code
+		}
+		return ""
+	}
+	var me *mysql.MySQLError
+	if errors.As(err, &me) {
+		return "error " + strconv.Itoa(int(me.Number))
+	}
+	var se mssql.Error
+	if errors.As(err, &se) {
+		return "error " + strconv.Itoa(int(se.Number))
+	}
+	return ""
+}
+
+// sqlstate reports whether c has the form of an SQLSTATE: five digits
+// or capital letters. A server-side RAISE chooses its own code, so one
+// of another form is not relayed.
+func sqlstate(c string) bool {
+	if len(c) != 5 {
+		return false
+	}
+	for i := 0; i < len(c); i++ {
+		if b := c[i]; (b < '0' || b > '9') && (b < 'A' || b > 'Z') {
+			return false
+		}
+	}
+	return true
+}

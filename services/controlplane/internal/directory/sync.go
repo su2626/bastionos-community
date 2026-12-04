@@ -612,6 +612,9 @@ func setStatus(ctx context.Context, tx pgx.Tx, id uuid.UUID, status string, t ti
 			return err
 		}
 		extra["sessions_revoked"] = tag.RowsAffected()
+		if extra["database_tokens_revoked"], extra["terminal_tickets_revoked"], err = iam.RevokeConnectionTokens(ctx, tx, id, t); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.Exec(ctx, `UPDATE directory_users SET disabled_by_sync = $2,
 			sync_disabled_at = CASE WHEN $2 THEN (SELECT disabled_at FROM users WHERE id = $1) END

@@ -67,7 +67,9 @@ and an approved request has nothing to turn into.
    (the module) and `reference` (the module's request). The decision, the
    connections, the console's targets and the audit treat it as any
    policy. It cannot be changed through the API (`POLICY_MANAGED`); an
-   administrator can delete it, which revokes it. A module creates grants
+   administrator can delete it, which revokes it: the connections it
+   authorized end at their gateway's next heartbeat, and none outlives its
+   `valid_until`. A module creates grants
    only while entitled; deleting one is always allowed. Ended module grants
    are purged a week after their end, with one audit event per purge.
 6. **New permissions**: `access_requests:read` (every request of the

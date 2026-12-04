@@ -30,6 +30,10 @@ PostgreSQL is implemented in the database gateway ([ADR-0032](../adr/0032-postgr
 - Clients connect with TLS (`sslmode=require` or stricter) to the gateway's PostgreSQL port
   (Compose: `127.0.0.1:${BASTION_PG_PORT:-15432}`; Helm: `dbGateway.postgresTLSSecret`), as
   `<user>#<account>@<asset>`, with a connection token from the console as the password.
+- Of the client's startup parameters, only `database`, `application_name`, `client_encoding`,
+  `DateStyle`, `TimeZone` and `extra_float_digits` reach the server; every other one is dropped.
+  A connection with a non-empty `options` (`PGOPTIONS`, `options=-c role=...`) is refused: use
+  `SET` after connecting, which is checked by the command policies and recorded.
 - The gateway signs in to the server with the account's password (SCRAM-SHA-256, MD5, or clear
   text over TLS only), then relays the session unchanged: prepared statements, transactions,
   `COPY` and cancel requests work. Statements are recorded as command records (`source: sql`);

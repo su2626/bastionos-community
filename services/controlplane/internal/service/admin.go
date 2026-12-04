@@ -202,12 +202,16 @@ func setPassword(ctx context.Context, db *store.DB, env app.CommandEnv, orgSlug,
 		return nil, fmt.Errorf("grant %s: %w", authz.RoleOrgAdmin, err)
 	}
 	// An account created in the system organization (the installer's first
-	// administrator) also administers the installation's organization, the
-	// one the console opens: without it, the console opened on an
-	// organization the administrator was not a member of. A recovered
-	// account keeps its memberships as they are.
+	// administrator) also administers the organization of a fresh
+	// installation, the one the console opens: without it, the console
+	// opened on an organization the administrator was not a member of.
+	// As in migration 0087, that is `main` only while it is active, the
+	// only active organization besides the system one, and not in use yet:
+	// the command never gives an account rights on an organization that
+	// has members, nor on another organization standing in for a disabled
+	// `main`. A recovered account keeps its memberships as they are.
 	if created && org.IsSystem {
-		first, ok, err := dir.FirstOrganization(ctx)
+		first, ok, err := dir.InstallationOrganization(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("installation organization: %w", err)
 		}

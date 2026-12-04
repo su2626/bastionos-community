@@ -40,3 +40,28 @@ func TestHello(t *testing.T) {
 		}
 	}
 }
+
+// A zone is free text after an address, and a relay ID is an identifier:
+// neither carries anything else into X-Forwarded-For or an audit record.
+func TestZonesAndRelayIDs(t *testing.T) {
+	for _, bad := range []string{"fe80::1%eth0", "fe80::1%25eth0", "::1%x, 203.0.113.9", "fe80::1%"} {
+		if _, ok := ParseOrigin(Origin{Address: bad}.Marshal()); ok {
+			t.Errorf("origin %q accepted", bad)
+		}
+		if _, _, ok := ParseHello(Hello + "relay-1 " + bad); ok {
+			t.Errorf("hello with %q accepted", bad)
+		}
+	}
+	for id, want := range map[string]bool{
+		"relay-1": true, "0b0e0c7e-5d0a-4d5e-9d53-1f0a3c1b2a11": true, "A9": true,
+		"relay_1": false, "relay,1": false, "relay\t1": false, "rélay": false, "a/b": false, "a\r": false,
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": false,
+	} {
+		if _, _, ok := ParseHello(Hello + id + " 203.0.113.9"); ok != want {
+			t.Errorf("relay ID %q: accepted %v", id, ok)
+		}
+	}
+	if _, addr, ok := ParseHello(Hello + "relay-1 2001:db8::1"); !ok || addr != "2001:db8::1" {
+		t.Errorf("IPv6 without a zone: %q %v", addr, ok)
+	}
+}

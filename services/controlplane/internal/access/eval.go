@@ -56,6 +56,10 @@ type Decision struct {
 	// an allowed one, the allows that matched and the denies that took
 	// actions away; in ID order.
 	Policies []uuid.UUID
+	// Until is when an allowed decision stops holding: the earliest end
+	// (valid_until) of the allows that matched, nil when none has one. A
+	// connection it authorizes must not outlive it.
+	Until *time.Time
 }
 
 // Evaluate decides req against policies. It is deterministic and pure:
@@ -118,7 +122,13 @@ func Evaluate(policies []Policy, req Request, f Facts) Decision {
 	}
 	switch {
 	case len(actions) > 0:
-		return Decision{Allowed: true, Reason: ReasonAllowed, Actions: actions, Policies: ids(allows, shaping)}
+		var until *time.Time
+		for _, p := range allows {
+			if p.ValidUntil != nil && (until == nil || p.ValidUntil.Before(*until)) {
+				until = p.ValidUntil
+			}
+		}
+		return Decision{Allowed: true, Reason: ReasonAllowed, Actions: actions, Policies: ids(allows, shaping), Until: until}
 	case len(denies) > 0:
 		return Decision{Reason: ReasonDenied, Actions: []string{}, Policies: ids(denies)}
 	}

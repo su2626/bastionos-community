@@ -34,9 +34,9 @@ session's token in `X-CSRF-Token` (`403 CSRF_FAILED`).
 | Concurrency | 2 hashes at once per replica; a login waiting more than 5 s gets `503` |
 | Password policy | 12 to 256 characters, no control characters, not the username, not a common password; no composition rule, no expiry |
 | Lockout | 10 consecutive failures lock the account for 15 minutes; reset by a successful login or a password change |
-| Rate limit | 20 failed sign-in attempts a minute per client address and replica (`BASTION_LOGIN_ATTEMPTS_PER_MINUTE`); a successful sign-in, second factor or single sign-on is not counted |
+| Rate limit | 20 failed sign-in attempts a minute per client address and replica (`BASTION_LOGIN_ATTEMPTS_PER_MINUTE`); an IPv6 client is counted by its /64, the audit keeps the full address; a successful sign-in, second factor or single sign-on is not counted |
 | Session | 32 random bytes in the cookie, SHA-256 in the database; idle 30 min (`BASTION_SESSION_IDLE_TIMEOUT`), absolute 12 h (`BASTION_SESSION_MAX_LIFETIME`) |
-| Revocation | Logout; password change (all sessions); disabling the user (all sessions, not revived by re-enabling) |
+| Revocation | Logout; password change (all sessions); disabling the user (all sessions, not revived by re-enabling). A password change and disabling the user also revoke the user's database connection tokens and delete their unredeemed terminal tickets, in every organization |
 | Client address | Peer address, or the right-most `X-Forwarded-For` hop not in `BASTION_TRUSTED_PROXIES` (Helm `controlplane.trustedProxies`) |
 
 Browsers keep `Secure` cookies only over HTTPS or on `localhost`: the
@@ -85,7 +85,7 @@ set` warning; restrict who can run it to the operators of the database.
 | Login, session lookup, logout; token not stored | `auth.TestLoginAndSession` |
 | Failures indistinguishable | `auth.TestLoginFailuresLookAlike`, `api.TestLoginErrors` |
 | Lockout and reset | `auth.TestLockout` |
-| Rate limit | `auth.TestRateLimit`, `TestLimiter` |
+| Rate limit | `auth.TestRateLimit`, `TestLimiter`, `TestLimiterKey` |
 | Idle and absolute expiry | `auth.TestSessionLifetime` |
 | Revocation on password change and disable, including a disable racing a login | `auth.TestRevocation`, `TestLoginRacingDisable` |
 | Activity keeps a session with the minimum idle timeout alive | `auth.TestMinimumIdleTimeout` |

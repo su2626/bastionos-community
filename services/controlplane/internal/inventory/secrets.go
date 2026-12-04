@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/su2626/bastionos/libs/go/platform/openbao"
 	"github.com/su2626/bastionos/services/controlplane/internal/iam"
+	"github.com/su2626/bastionos/services/controlplane/internal/store"
 )
 
 // Vault stores account secrets (EP-SEC-02). The control plane writes and
@@ -44,6 +46,24 @@ var ErrVaultUnavailable = errors.New("secret store unavailable")
 // material itself.
 type SecretWrapper interface {
 	Wrap(ctx context.Context, path string, version int) (openbao.WrappedSecret, error)
+}
+
+// vaultTx runs fn in a transaction of org that calls the secret store
+// while it holds row locks. Such transactions are bounded
+// (store.DB.VaultSlot) so that a slow OpenBao cannot leave every pool
+// connection waiting on it.
+func (s *Store) vaultTx(ctx context.Context, org uuid.UUID, fn func(pgx.Tx) error) error {
+	release, err := s.db.VaultSlot(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrVaultUnavailable, err)
+	}
+	defer release()
+	return s.inOrg(ctx, org, fn)
+}
+
+// vaultCtx bounds one call to the secret store (store.VaultTimeout).
+func vaultCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, store.VaultTimeout)
 }
 
 // ErrNoSecret is returned when an account has no secret to deliver.
@@ -179,7 +199,7 @@ func (s *Store) SetSecret(ctx context.Context, v Vault, org, id uuid.UUID, sec S
 	path := SecretPath(org, id)
 	var a Account
 	var version int
-	err := s.inOrg(ctx, org, func(tx pgx.Tx) error {
+	err := s.vaultTx(ctx, org, func(tx pgx.Tx) error {
 		credentialType, err := lockAccount(ctx, tx, org, id)
 		if err != nil {
 			return err
@@ -192,7 +212,10 @@ func (s *Store) SetSecret(ctx context.Context, v Vault, org, id uuid.UUID, sec S
 		if err != nil {
 			return err
 		}
-		if version, err = v.Write(ctx, path, data); err != nil {
+		vctx, cancel := vaultCtx(ctx)
+		version, err = v.Write(vctx, path, data)
+		cancel()
+		if err != nil {
 			return fmt.Errorf("%w: %w", ErrVaultUnavailable, err)
 		}
 		rows, err := tx.Query(ctx, `UPDATE accounts SET secret_ref = $3, secret_updated_at = $4, updated_at = $4,
@@ -249,55 +272,96 @@ type Credential struct {
 	Template uuid.UUID
 }
 
-// CheckoutSecret returns the recorded version of an account's secret,
-// response-wrapped for the gateway that connects with it, and the
-// account's credential type and template. The account row is share-locked while the
-// token is made, so the version cannot be destroyed in between by a
-// replacement (destroySuperseded takes the row lock). Authorization is the
-// caller's: this only refuses a disabled account or one without a secret.
-func (s *Store) CheckoutSecret(ctx context.Context, w SecretWrapper, org, id uuid.UUID) (openbao.WrappedSecret, Credential, error) {
-	var out openbao.WrappedSecret
-	var cred Credential
-	var credentialType string
+// checkout is what CheckoutSecret reads of an account.
+type checkout struct {
+	credentialType string
+	ref            *string
+	template       *uuid.UUID
+	fromTemplate   bool
+	updatedAt      *time.Time
+}
+
+func (c checkout) same(o checkout) bool {
+	return c.credentialType == o.credentialType && c.fromTemplate == o.fromTemplate &&
+		(c.ref == nil) == (o.ref == nil) && (c.ref == nil || *c.ref == *o.ref) &&
+		(c.template == nil) == (o.template == nil) && (c.template == nil || *c.template == *o.template) &&
+		(c.updatedAt == nil) == (o.updatedAt == nil) && (c.updatedAt == nil || c.updatedAt.Equal(*o.updatedAt))
+}
+
+// readCheckout reads the secret reference of an active account in a short
+// transaction of its own.
+func (s *Store) readCheckout(ctx context.Context, org, id uuid.UUID) (checkout, error) {
+	var c checkout
 	err := s.inOrg(ctx, org, func(tx pgx.Tx) error {
 		var status string
-		var ref *string
-		var template *uuid.UUID
-		var fromTemplate bool
-		err := tx.QueryRow(ctx, `SELECT credential_type, status, secret_ref, template_id, secret_from_template
-			FROM accounts WHERE org_id = $1 AND id = $2 FOR SHARE`,
-			org, id).Scan(&credentialType, &status, &ref, &template, &fromTemplate)
+		err := tx.QueryRow(ctx, `SELECT credential_type, status, secret_ref, template_id, secret_from_template,
+				secret_updated_at
+			FROM accounts WHERE org_id = $1 AND id = $2`,
+			org, id).Scan(&c.credentialType, &status, &c.ref, &c.template, &c.fromTemplate, &c.updatedAt)
 		if err != nil {
 			return mapError(err)
 		}
 		if status != iam.StatusActive {
 			return ErrAccountDisabled
 		}
-		cred.Type = credentialType
-		if ref == nil {
-			if credentialType == CredentialCertificate {
-				// The certificate alone signs in (ADR-0090).
-				return nil
-			}
-			return ErrNoSecret
-		}
-		path, version, err := parseSecretRef(*ref, org, id, template, fromTemplate)
-		if err != nil {
-			return err
-		}
-		if out, err = w.Wrap(ctx, path, version); err != nil {
-			return fmt.Errorf("%w: %w", ErrVaultUnavailable, err)
-		}
-		cred.Type = credentialType
-		if fromTemplate && template != nil {
-			cred.Template = *template
-		}
 		return nil
 	})
+	return c, err
+}
+
+// CheckoutSecret returns the recorded version of an account's secret,
+// response-wrapped for the gateway that connects with it, and the
+// account's credential type and template. No database connection is held
+// while the token is made: the reference is read in one short
+// transaction and read again once the vault has answered. The token is
+// returned only if the account is still active and still records the same
+// reference and time of change (a deleted secret starts again at version
+// 1), so a version replaced, deleted or destroyed in between
+// (SetSecret, DeleteSecret, a rotation, destroySuperseded) is never handed
+// out; the checkout is then made once more against the new reference.
+// Authorization is the caller's: this only refuses a disabled account or
+// one without a secret.
+func (s *Store) CheckoutSecret(ctx context.Context, w SecretWrapper, org, id uuid.UUID) (openbao.WrappedSecret, Credential, error) {
+	c, err := s.readCheckout(ctx, org, id)
 	if err != nil {
 		return openbao.WrappedSecret{}, Credential{}, err
 	}
-	return out, cred, nil
+	for attempt := 0; ; attempt++ {
+		cred := Credential{Type: c.credentialType}
+		if c.ref == nil {
+			if c.credentialType == CredentialCertificate {
+				// The certificate alone signs in (ADR-0090).
+				return openbao.WrappedSecret{}, cred, nil
+			}
+			return openbao.WrappedSecret{}, Credential{}, ErrNoSecret
+		}
+		path, version, err := parseSecretRef(*c.ref, org, id, c.template, c.fromTemplate)
+		if err != nil {
+			return openbao.WrappedSecret{}, Credential{}, err
+		}
+		vctx, cancel := vaultCtx(ctx)
+		out, wrapErr := w.Wrap(vctx, path, version)
+		cancel()
+		after, err := s.readCheckout(ctx, org, id)
+		if err != nil {
+			return openbao.WrappedSecret{}, Credential{}, err
+		}
+		if after.same(c) {
+			if wrapErr != nil {
+				return openbao.WrappedSecret{}, Credential{}, fmt.Errorf("%w: %w", ErrVaultUnavailable, wrapErr)
+			}
+			if c.fromTemplate && c.template != nil {
+				cred.Template = *c.template
+			}
+			return out, cred, nil
+		}
+		// The secret changed while the vault was asked: the token, if any,
+		// is dropped unused and expires by itself.
+		if attempt > 0 {
+			return openbao.WrappedSecret{}, Credential{}, fmt.Errorf("%w: secret changed during checkout", ErrVaultUnavailable)
+		}
+		c = after
+	}
 }
 
 // destroySuperseded destroys the versions older than the one the account

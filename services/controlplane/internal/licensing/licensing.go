@@ -18,6 +18,8 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -163,14 +165,79 @@ func (s State) Opens(f license.Feature) bool {
 	return slices.Contains(s.Features, f)
 }
 
+// FeatureGateTTL is how long Opens reuses the features of one State.
+//
+// The edition gate runs before the permission check of every gated
+// operation, and a State costs transactions in proportion to the number of
+// organizations: without this, any signed-in user could keep the database
+// busy with refused calls. The price is that a feature closes (license
+// expired, clock moved back, overage grace over) or opens at most this
+// long after the fact. An import or a removal on this process takes effect
+// at once; on another replica, within the TTL. Nothing that decides a cap
+// (AdmitAsset) or that reports the license (State) goes through it.
+const FeatureGateTTL = 15 * time.Second
+
+// gate is the features of the last State that Opens computed.
+type gate struct {
+	mu       sync.Mutex
+	gen      uint64 // bumped by forget: a computation started before is not kept
+	at       time.Time
+	valid    bool
+	features []license.Feature
+	flight   chan struct{} // closed when the computation under way ends
+}
+
+// forget drops the cached features: the license changed.
+func (s *Store) forget() {
+	s.gate.mu.Lock()
+	s.gate.gen++
+	s.gate.valid = false
+	s.gate.mu.Unlock()
+}
+
 // Opens reports whether the installation's license opens the Enterprise
-// feature f now: the api.FeatureGate of the control plane (ADR-0098).
+// feature f now: the api.FeatureGate of the control plane (ADR-0098). The
+// features are computed at most once per FeatureGateTTL, and concurrent
+// callers share one computation.
 func (s *Store) Opens(ctx context.Context, f license.Feature) (bool, error) {
-	st, err := s.State(ctx)
-	if err != nil {
-		return false, err
+	g := &s.gate
+	for {
+		g.mu.Lock()
+		// A clock that moved back does not keep an entry alive.
+		if age := s.now().Sub(g.at); g.valid && age >= 0 && age < FeatureGateTTL {
+			open := slices.Contains(g.features, f)
+			g.mu.Unlock()
+			return open, nil
+		}
+		if wait := g.flight; wait != nil {
+			g.mu.Unlock()
+			select {
+			case <-wait:
+				// Read the result, or compute if that caller failed.
+				continue
+			case <-ctx.Done():
+				return false, ctx.Err()
+			}
+		}
+		done := make(chan struct{})
+		g.flight = done
+		gen := g.gen
+		g.mu.Unlock()
+
+		st, err := s.State(ctx)
+
+		g.mu.Lock()
+		g.flight = nil
+		if err == nil && gen == g.gen {
+			g.at, g.valid, g.features = s.now(), true, st.Features
+		}
+		g.mu.Unlock()
+		close(done)
+		if err != nil {
+			return false, err
+		}
+		return st.Opens(f), nil
 	}
-	return st.Opens(f), nil
 }
 
 // Entitled reports whether the premium module may serve now.
@@ -185,6 +252,9 @@ type Store struct {
 	// Tests only: a release trusts its compiled roots.
 	Root ed25519.PublicKey
 	now  func() time.Time
+	gate gate
+	// computed counts the State computations, for the tests.
+	computed atomic.Int64
 }
 
 // New returns a Store.
@@ -266,17 +336,52 @@ func (s *Store) verify(r row, now time.Time) (*license.TrustRegistry, *license.V
 	return reg, v, ""
 }
 
+// assetCapLock serializes the admissions of an asset: the count and the
+// INSERT of one transaction never interleave with those of another.
+const assetCapLock = "SELECT pg_advisory_xact_lock(hashtext('bastionos:asset-cap'))"
+
 // AdmitAsset returns inventory.ErrAssetLimit when the assets exceed the
 // edition's cap for more than AssetOverageGrace (ADR-0098), or reached
 // AssetGraceCeiling (ADR-0106): only additions are refused, nothing that
 // exists.
-func (s *Store) AdmitAsset(ctx context.Context) error {
-	st, err := s.State(ctx)
+//
+// It runs in tx, the transaction that adds the asset, and takes no other
+// connection: a request that holds one connection and waits for a second
+// exhausts the pool under concurrency. With a cap, the admissions are
+// serialized until tx ends, so concurrent additions cannot pass the
+// ceiling together. Without a cap (Community, Ultimate) nothing is locked
+// or counted.
+func (s *Store) AdmitAsset(ctx context.Context, tx pgx.Tx) error {
+	r, err := scanRow(tx.QueryRow(ctx, `SELECT `+rowColumns+` FROM installation_license WHERE id = 1`))
 	if err != nil {
 		return err
 	}
-	if st.Assets.AdditionsRefused(s.now()) {
+	if _, v, _ := s.verify(r, s.now()); v == nil || v.Payload.AssetCap() <= 0 {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, assetCapLock); err != nil {
+		return err
+	}
+	// Read again under the lock: the license may have changed meanwhile.
+	if r, err = scanRow(tx.QueryRow(ctx, `SELECT `+rowColumns+` FROM installation_license WHERE id = 1`)); err != nil {
+		return err
+	}
+	now := s.now()
+	_, v, _ := s.verify(r, now)
+	if v == nil || v.Payload.AssetCap() <= 0 {
+		return nil
+	}
+	var used int
+	if err := tx.QueryRow(ctx, `SELECT bastionos_license_asset_count()`).Scan(&used); err != nil {
+		return err
+	}
+	a := evaluateAssets(v, used, r.assetsSince, now)
+	if a.AdditionsRefused(now) {
 		return inventory.ErrAssetLimit
 	}
-	return nil
+	// The start or the end of an overage is recorded as State does.
+	if !sameTime(a.OverageSince, r.assetsSince) {
+		_, err = tx.Exec(ctx, `UPDATE installation_license SET asset_overage_since = $1 WHERE id = 1`, a.OverageSince)
+	}
+	return err
 }

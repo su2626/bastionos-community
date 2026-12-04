@@ -60,6 +60,7 @@ promise that every part of it is built.
 ## Product, security and quality
 - [JumpServer parity matrix](product/JUMPSERVER-PARITY.md)
 - [Threat model](security/THREAT-MODEL.md)
+- [Cryptographic inventory](security/CRYPTO-INVENTORY.md): algorithms, keys, protocol exceptions, rotation
 - [Internal penetration test, November 2026](security/PENTEST-2026-11.md)
 - [Internal penetration test, 25 November 2026](security/PENTEST-2026-11-25.md)
 - [Internal penetration test, 30 November 2026](security/PENTEST-2026-11-30.md)

@@ -9405,6 +9405,13 @@ export interface operations {
                 headers: {
                     /** @description Expires the session cookie. */
                     "Set-Cookie"?: string;
+                    /**
+                     * @description `"cache"`: the browser drops what it cached of the console.
+                     *     Storage is not cleared: it holds the language and other
+                     *     choices kept across sessions; the console removes its
+                     *     recent assets and accounts itself.
+                     */
+                    "Clear-Site-Data"?: string;
                     [name: string]: unknown;
                 };
                 content?: never;

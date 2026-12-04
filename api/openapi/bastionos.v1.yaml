@@ -261,6 +261,13 @@ paths:
             Set-Cookie:
               description: Expires the session cookie.
               schema: {type: string}
+            Clear-Site-Data:
+              description: |
+                `"cache"`: the browser drops what it cached of the console.
+                Storage is not cleared: it holds the language and other
+                choices kept across sessions; the console removes its
+                recent assets and accounts itself.
+              schema: {type: string}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
 

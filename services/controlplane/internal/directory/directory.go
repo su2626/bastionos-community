@@ -734,7 +734,9 @@ const maxPassword = 1024
 
 // SetBindSecret stores the password of the bind account. The directory row
 // stays locked while OpenBao is written, so concurrent changes are recorded
-// in order; superseded versions are destroyed afterwards.
+// in order; superseded versions are destroyed afterwards. Such transactions
+// are bounded (store.DB.VaultSlot) and the write has a short deadline, so
+// a slow OpenBao cannot leave every pool connection waiting on it.
 func (s *Store) SetBindSecret(ctx context.Context, org, id uuid.UUID, password string) error {
 	if password == "" || len(password) > maxPassword || !utf8.ValidString(password) || strings.ContainsRune(password, 0) {
 		return ErrInvalid
@@ -744,20 +746,30 @@ func (s *Store) SetBindSecret(ctx context.Context, org, id uuid.UUID, password s
 	}
 	path := SecretPath(org, id)
 	var version int
-	err := s.inOrg(ctx, org, func(tx pgx.Tx) error {
-		if _, err := get(ctx, tx, org, id, true); err != nil {
-			return err
-		}
-		var err error
-		if version, err = s.Vault.Write(ctx, path, map[string]any{"password": password}); err != nil {
-			return fmt.Errorf("%w: %w", ErrVaultUnavailable, err)
-		}
-		if _, err := tx.Exec(ctx, "UPDATE directories SET bind_secret_ref = $3, updated_at = $4 WHERE org_id = $1 AND id = $2",
-			org, id, path+"@"+strconv.Itoa(version), now()); err != nil {
-			return err
-		}
-		return changed(ctx, tx, org, "directory", "bind_secret.set", id, map[string]any{"version": version})
-	})
+	release, err := s.db.VaultSlot(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrVaultUnavailable, err)
+	}
+	err = func() error {
+		defer release()
+		return s.inOrg(ctx, org, func(tx pgx.Tx) error {
+			if _, err := get(ctx, tx, org, id, true); err != nil {
+				return err
+			}
+			vctx, cancel := context.WithTimeout(ctx, store.VaultTimeout)
+			var err error
+			version, err = s.Vault.Write(vctx, path, map[string]any{"password": password})
+			cancel()
+			if err != nil {
+				return fmt.Errorf("%w: %w", ErrVaultUnavailable, err)
+			}
+			if _, err := tx.Exec(ctx, "UPDATE directories SET bind_secret_ref = $3, updated_at = $4 WHERE org_id = $1 AND id = $2",
+				org, id, path+"@"+strconv.Itoa(version), now()); err != nil {
+				return err
+			}
+			return changed(ctx, tx, org, "directory", "bind_secret.set", id, map[string]any{"version": version})
+		})
+	}()
 	if err != nil {
 		return err
 	}

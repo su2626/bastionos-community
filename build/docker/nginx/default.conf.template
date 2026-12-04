@@ -21,6 +21,7 @@ server {
     set $ssh_gateway_web "${BASTION_SSH_GATEWAY_WEB_URL}";
     set $db_gateway_web "${BASTION_DB_GATEWAY_WEB_URL}";
 
+    # Kept in step with the copies in /assets/ and / below.
     add_header X-Content-Type-Options "nosniff" always;
     add_header X-Frame-Options "DENY" always;
     add_header Referrer-Policy "no-referrer" always;
@@ -83,9 +84,16 @@ server {
         proxy_send_timeout 120s;
     }
 
+    # An add_header in a location drops every add_header of the server:
+    # each location that sets Cache-Control repeats the security headers
+    # above, all of them.
     location /assets/ {
         add_header Cache-Control "public, max-age=31536000, immutable" always;
         add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" always;
         try_files $uri =404;
     }
 
@@ -93,6 +101,8 @@ server {
         add_header Cache-Control "no-store" always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header X-Frame-Options "DENY" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
         add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" always;
         try_files $uri /index.html;
     }

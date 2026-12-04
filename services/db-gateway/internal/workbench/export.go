@@ -311,7 +311,7 @@ func (s *Server) export(ctx context.Context, ws *websocket.Conn, db session, mk 
 	elapsed := time.Since(began).Milliseconds()
 	if err != nil {
 		log.Info("sql workbench export not done", "outcome", outcome, "error", err.Error())
-		msg := queryError(err)
+		msg := maskedQueryError(err, mk)
 		switch {
 		case errors.Is(err, errExportDenied), errors.Is(err, errExportTooLarge), errors.Is(err, errExportUnsupported), errors.Is(err, errExportInvalid):
 			msg = err.Error()

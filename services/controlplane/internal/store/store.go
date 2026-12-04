@@ -99,9 +99,40 @@ func (c *Config) pgxConfig() (*pgxpool.Config, error) {
 	return pc, nil
 }
 
+// AcquireTimeout is the longest a transaction waits for a connection of
+// the pool.
+const AcquireTimeout = 30 * time.Second
+
 // DB is a connection pool with tenant-aware transaction helpers.
 type DB struct {
 	pool *pgxpool.Pool
+	// vault bounds the transactions that stay open across a call to the
+	// secret store (VaultSlot).
+	vault chan struct{}
+}
+
+// VaultTimeout bounds one call to the secret store made while serving a
+// request: a slow OpenBao fails that request instead of queueing it.
+const VaultTimeout = 5 * time.Second
+
+// vaultSlots is how many transactions may wait on the secret store at
+// once: half the pool, so they can never take all of it (a pool of one
+// connection has nothing to spare).
+func vaultSlots(maxConns int) int { return max(1, maxConns/2) }
+
+// VaultSlot waits for one of the slots of the transactions that write to
+// the secret store while they hold a row lock. Take it before the
+// transaction begins and call release when it has ended.
+func (db *DB) VaultSlot(ctx context.Context) (release func(), err error) {
+	if db.vault == nil {
+		return func() {}, nil
+	}
+	select {
+	case db.vault <- struct{}{}:
+		return func() { <-db.vault }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // Open creates the pool. It does not wait for the database to be reachable.
@@ -114,7 +145,7 @@ func Open(ctx context.Context, c *Config) (*DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create pool: %w", err)
 	}
-	return &DB{pool: pool}, nil
+	return &DB{pool: pool, vault: make(chan struct{}, vaultSlots(int(pc.MaxConns)))}, nil
 }
 
 // Close releases every connection.
@@ -163,7 +194,16 @@ func (db *DB) inTx(ctx context.Context, org string, fn func(pgx.Tx) error) error
 }
 
 func (db *DB) tx(ctx context.Context, asApp bool, org string, fn func(pgx.Tx) error) (err error) {
-	tx, err := db.pool.BeginTx(ctx, pgx.TxOptions{})
+	// A bounded wait for a connection: when the pool is exhausted, requests
+	// fail instead of queueing without end behind whatever holds it.
+	actx, cancel := context.WithTimeout(ctx, AcquireTimeout)
+	conn, err := db.pool.Acquire(actx)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("begin: acquire connection: %w", err)
+	}
+	defer conn.Release()
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("begin: %w", err)
 	}

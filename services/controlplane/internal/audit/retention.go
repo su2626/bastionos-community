@@ -127,6 +127,10 @@ func (r *Retention) Purge(ctx context.Context, org uuid.UUID, before time.Time, 
 	return plan, nil
 }
 
+// envelopeTime is the SQL expression of an event's time as its envelope
+// records it.
+const envelopeTime = "(convert_from(envelope, 'UTF8')::jsonb->>'time')::timestamptz"
+
 func purgeError(err error) error {
 	return fmt.Errorf("purge (the database login must own the schema, as the migration user does): %w", err)
 }
@@ -145,9 +149,12 @@ func (r *Retention) plan(ctx context.Context, tx pgx.Tx, p *RetentionPlan, befor
 		return nil
 	}
 	p.First, p.Head, p.Cut = *first, *head, *first
-	// The first event recorded from before on: everything before it is due.
+	// The first event recorded from before on: everything before it is
+	// due. Its time is read from the hashed envelope, not from the time
+	// column, which the chain does not cover: an event whose column was
+	// backdated is not purged early.
 	var young *int64
-	if err := tx.QueryRow(ctx, "SELECT min(seq) FROM audit_events WHERE org_id = $1 AND time >= $2", org, before).Scan(&young); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT min(seq) FROM audit_events WHERE org_id = $1 AND "+envelopeTime+" >= $2", org, before).Scan(&young); err != nil {
 		return err
 	}
 	limit := p.Head + 1
@@ -162,7 +169,7 @@ func (r *Retention) plan(ctx context.Context, tx pgx.Tx, p *RetentionPlan, befor
 	err := tx.QueryRow(ctx, `SELECT e.seq, d.name FROM audit_destinations d
 		LEFT JOIN audit_export_cursors c ON c.destination_id = d.id AND c.source_org = $1
 		CROSS JOIN LATERAL (SELECT seq FROM audit_events WHERE org_id = $1 AND seq > coalesce(c.seq, 0)
-			AND time >= d.start_at ORDER BY seq LIMIT 1) e
+			AND `+envelopeTime+` >= d.start_at ORDER BY seq LIMIT 1) e
 		WHERE d.source_org = $1 OR d.source_org IS NULL
 		ORDER BY e.seq, d.name LIMIT 1`, org).Scan(&owed, &name)
 	switch {

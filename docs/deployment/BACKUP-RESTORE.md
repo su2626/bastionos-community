@@ -24,8 +24,15 @@ answer. SeaweedFS stops for the few seconds of its copy, and recordings
 that end meanwhile wait on the gateways and are stored after.
 
 The directory holds `postgres.dump`, `postgres-roles.sql`, `openbao.snap`,
-`objects.tar`, `secrets.tar.gpg` and a `MANIFEST`, and `modules/<db>.dump`
-for each premium module database (ADR-0117).
+`objects.tar`, `secrets.tar.gpg`, a `MANIFEST` and `MANIFEST.gpg`, and
+`modules/<db>.dump` for each premium module database (ADR-0117).
+
+**The backup is authenticated with the same passphrase.** `MANIFEST` lists
+the SHA-256 of every file of the backup. `MANIFEST.gpg` is that list
+encrypted with the passphrase: only who knows the passphrase can produce
+it. The restore trusts `MANIFEST.gpg` and nothing else, so a file that was
+altered, added or replaced after the backup is refused. The clear
+`MANIFEST` is only there to be read.
 
 **The secrets are encrypted with a passphrase.** `secrets.tar.gpg` holds
 `deploy/compose/.secrets`: OpenBao's unseal key, the MFA seed key and the
@@ -78,22 +85,62 @@ On a machine with the repository and the images, and **no data**:
 
 - The script asks for the backup's passphrase, or reads it from
   `BASTION_BACKUP_PASSPHRASE_FILE`. With a wrong passphrase, or an altered
-  `secrets.tar.gpg`, it stops before writing anything. A backup taken
-  before encryption, with a clear `secrets.tar`, is still accepted.
-- If `deploy/compose/.secrets` is absent, it is taken from the backup. If it
-  is present, it must be the backup's.
+  `secrets.tar.gpg` or `MANIFEST.gpg`, it stops before writing anything.
+  A file that GnuPG can read but that was not encrypted with the
+  passphrase and integrity-checked (a bare, unencrypted OpenPGP packet)
+  is refused the same way.
+- It decrypts `MANIFEST.gpg` first and checks every file of the directory
+  against it, before it reads anything else. It refuses a file whose
+  checksum differs, a file that is not listed, and anything that is not a
+  regular file.
+- If `deploy/compose/.secrets` is absent, it is taken from the backup
+  once the backup is authenticated and the secrets archive checked, and
+  before PostgreSQL starts (it reads its password there). If a check
+  below then fails, the `.secrets` the restore created is removed again.
+  If it is present, it must be the backup's: a file that differs is never
+  overwritten. Only
+  regular files and directories with plain names are accepted from the
+  secrets archive (no link, no setuid bit), and they are written anew:
+  mode 600, or 644 for the files the archive lets everyone read
+  (certificates and AppRole files that the non-root containers read),
+  owned by who runs the restore.
 - The script checks everything before it writes anything. It refuses to run
   when:
-  - a file does not match the `MANIFEST`;
+  - `MANIFEST.gpg` is missing, or a file does not match it;
+  - `postgres-roles.sql` holds anything else than what
+    `pg_dumpall --roles-only --no-role-passwords` writes (`CREATE ROLE`,
+    `ALTER ROLE`, `GRANT`, `SET`, comments): a `psql` meta-command, a
+    password, any other statement;
   - PostgreSQL already holds a schema;
   - object storage holds files;
   - the bundled OpenBao is already initialized.
-- Restore only a backup you made and kept where only you can write. The
-  passphrase authenticates the secrets, not the rest: the `MANIFEST`
-  catches a damaged file, not a forged archive, and the database part is
-  replayed as the PostgreSQL superuser. Whoever can write the archive can
-  write your data and run commands in the database container
-  (W5-SECRETS-01 in [PENTEST-2026-11-30](../security/PENTEST-2026-11-30.md)).
+- The roles are replayed with `psql -X -v ON_ERROR_STOP=1`: an error stops
+  the restore. The roles the cluster already has are not created again.
+
+**Backups taken by an older version.** A backup taken before 1.5.3 has no
+`MANIFEST.gpg`, and a backup taken before the secrets were encrypted has
+a clear `secrets.tar`. Nothing proves who wrote their files: whoever could
+write where they were kept chooses the restored data, the keys of the
+bastion, and SQL run as the PostgreSQL superuser. The restore refuses
+them unless you say so, and warns:
+
+```sh
+./scripts/compose-restore.sh --allow-unauthenticated /path/to/backup                        # no MANIFEST.gpg
+./scripts/compose-restore.sh --allow-unauthenticated --allow-plain-secrets /path/to/backup  # and a clear secrets.tar
+```
+
+`BASTION_RESTORE_ALLOW_UNAUTHENTICATED=1` and
+`BASTION_RESTORE_ALLOW_PLAIN_SECRETS=1` do the same, and
+`bastionos restore` takes the same two options. Use them only for a
+backup that stayed where only you can write, and take a new backup once
+restored. The checks on the secrets archive and on the roles file apply
+in every case.
+
+- The passphrase authenticates the backup; it does not hide the data:
+  `postgres.dump`, `openbao.snap` (itself encrypted by OpenBao's keyring)
+  and `objects.tar` are stored as they are. Keep backups where only you
+  can read and write (W5-SECRETS-01 in
+  [PENTEST-2026-11-30](../security/PENTEST-2026-11-30.md)).
 - It never deletes. To restore over an existing stack, remove its data
   first, knowingly:
 
@@ -102,7 +149,8 @@ On a machine with the repository and the images, and **no data**:
   ./scripts/compose-restore.sh /path/to/backup
   ```
 
-The script restores, in this order: object storage, PostgreSQL (roles, then
+The script restores, in this order: the secrets (on a machine that has
+none), object storage, PostgreSQL (roles, then
 the dump), and OpenBao (initialized, then the snapshot restored over it).
 Then it starts the stack: `openbao-bootstrap` issues new AppRole secret
 IDs, and migrations find the schema up to date.

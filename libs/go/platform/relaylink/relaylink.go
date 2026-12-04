@@ -43,17 +43,29 @@ type Origin struct {
 func (o Origin) Marshal() []byte { return ssh.Marshal(o) }
 
 // ParseOrigin reads the extra data of a channel. An address that is not
-// an IP address is refused: it goes into audit records.
+// an IP address, or that has a zone, is refused: it goes into audit
+// records.
 func ParseOrigin(data []byte) (Origin, bool) {
 	var o Origin
 	if err := ssh.Unmarshal(data, &o); err != nil {
 		return Origin{}, false
 	}
-	a, err := netip.ParseAddr(o.Address)
-	if err != nil {
+	a, ok := parseAddress(o.Address)
+	if !ok {
 		return Origin{}, false
 	}
-	return Origin{Address: a.Unmap().String()}, true
+	return Origin{Address: a}, true
+}
+
+// parseAddress reads a user's address as a relay reports it. A zone
+// ("fe80::1%eth0") is free text of the relay's: it is refused, since the
+// address goes into X-Forwarded-For and audit records.
+func parseAddress(s string) (string, bool) {
+	a, err := netip.ParseAddr(s)
+	if err != nil || a.Zone() != "" {
+		return "", false
+	}
+	return a.Unmap().String(), true
 }
 
 // Authorized reports whether key is one of allowed, compared as wire
@@ -85,7 +97,8 @@ func HelloLine(relayID, address string) string {
 }
 
 // ParseHello reads that line (without its end). The address must be an
-// IP address and the ID must have no space.
+// IP address without a zone, and the ID letters, digits and hyphens, 64
+// at most.
 func ParseHello(line string) (relayID, address string, ok bool) {
 	rest, found := strings.CutPrefix(line, Hello)
 	if !found {
@@ -95,9 +108,16 @@ func ParseHello(line string) (relayID, address string, ok bool) {
 	if !found || relayID == "" || len(relayID) > 64 {
 		return "", "", false
 	}
-	a, err := netip.ParseAddr(address)
-	if err != nil {
+	for _, c := range []byte(relayID) {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-':
+		default:
+			return "", "", false
+		}
+	}
+	a, ok := parseAddress(address)
+	if !ok {
 		return "", "", false
 	}
-	return relayID, a.Unmap().String(), true
+	return relayID, a, true
 }

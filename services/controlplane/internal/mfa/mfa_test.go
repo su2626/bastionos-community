@@ -138,7 +138,7 @@ func TestEnrolment(t *testing.T) {
 	if err := f.commit(t, p); err != nil {
 		t.Fatal(err)
 	}
-	if len(codes) != RecoveryCodes || len(codes[0]) != 19 {
+	if len(codes) != RecoveryCodes || len(codes[0]) != 29 || len(normalize(codes[0])) != base32Len(recoveryBytes) {
 		t.Fatalf("codes %v", codes)
 	}
 	st, err := f.s.Status(ctx, alice.ID)
@@ -457,5 +457,36 @@ func TestResealLocal(t *testing.T) {
 	}
 	if _, err := offline.Prepare(ctx, bob.ID, bobRecovery[0], true); err != nil {
 		t.Fatalf("bob's recovery code: %v", err)
+	}
+}
+
+// A recovery code issued before the codes grew to 120 bits (80 bits, 16
+// characters) still signs its user in, once.
+func TestLegacyRecoveryCodeAccepted(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	alice := f.user(t, "alice")
+	f.enrolled(t, alice)
+	const legacy = "abcd-efgh-ijkl-mnop"
+	if err := f.db.InSystem(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, "INSERT INTO user_recovery_codes (user_id, code_hash, created_at) VALUES ($1, $2, $3)",
+			alice.ID, hashCode(normalize(legacy)), f.at)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := f.s.Prepare(ctx, alice.ID, legacy, true)
+	if err != nil || p.Method != "recovery_code" {
+		t.Fatalf("legacy code: %+v, %v", p, err)
+	}
+	if err := f.commit(t, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.Prepare(ctx, alice.ID, legacy, true); !errors.Is(err, ErrInvalidCode) {
+		t.Fatalf("legacy code reused: %v", err)
+	}
+	// Other lengths are not recovery codes.
+	if _, err := f.s.Prepare(ctx, alice.ID, "abcd-efgh-ijkl-mnop-qrst", true); !errors.Is(err, ErrInvalidCode) {
+		t.Fatalf("20 characters: %v", err)
 	}
 }

@@ -36,6 +36,10 @@ command records. Two things differ.
   each connection is decided again, audited, from the client's own address
   at that moment. The user lists and revokes their tokens; a disabled user
   or a removed member makes them worthless at the next connection.
+  What revokes all of a user's console sessions (a password reset, a
+  second-factor reset, disabling the user) revokes their tokens too, in
+  the same transaction, and deletes their terminal tickets not yet
+  redeemed: a token minted from a stolen session does not outlive it.
   BastionOS passwords are never accepted by the database gateway: no
   password guessing on a new port, the second factor is never skipped, and
   single sign-on users are served the same way.

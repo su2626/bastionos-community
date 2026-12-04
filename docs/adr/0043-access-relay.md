@@ -117,7 +117,9 @@ its place, and set its rules (2026-11-18):
     organization or of external access cuts the links.
 - **Limits at the relay**, before anything reaches the central BastionOS:
   - Connections per address and per minute, concurrent connections per
-    address and in total (configurable, with defaults).
+    address and in total (configurable, with defaults). An IPv6 /64
+    counts as one address, at the relay and for the sign-in attempts at
+    the control plane (amended 2026-12-04, F2).
   - A connection that sends nothing for 10 s is closed.
 - **Fail closed until each part exists.** The relays, the entry and the
   gateway's entry listener came first, with every sign-in through a relay
@@ -182,6 +184,12 @@ its place, and set its rules (2026-11-18):
       the connection. A shell or a file browser only: ad hoc runs, live
       views and shared sessions do not open through a relay.
     - A marker without a relay opens nothing at the gateway.
+    - The closed list holds for the whole public listener, not only for
+      the API's own routes: a marked request that the server would route
+      to any other handler (health, version, what an Enterprise build
+      adds beside the API, such as SCIM) is refused (`RELAY_REFUSED`)
+      before it reaches that handler (amended 2026-12-04 after the
+      penetration test of the relay, F1).
 - **Several of each.** Each entry replica dials each relay. A relay
   spreads users' connections over the links it holds. Several relays
   behind one name are each dialled.
