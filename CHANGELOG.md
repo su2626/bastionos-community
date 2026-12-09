@@ -10,6 +10,24 @@ How to cut a version: [docs/deployment/RELEASING.md](docs/deployment/RELEASING.m
 
 ## [Unreleased]
 
+## [1.5.4] - 2026-12-09
+
+Documentation and repository only: no migration, nothing changes in how
+BastionOS runs.
+
+### Changed
+- The README shows the product: a short recording of an SSH session where
+  a command is refused, screenshots of the SQL workbench and the command
+  log, and a comparison with JumpServer and Teleport.
+- Each version published in `bastionos-community` gets its GitHub release,
+  with its notes from this file and the install commands.
+- Issue forms for bug reports and feature requests; blank issues are
+  closed, and a vulnerability goes to private reporting.
+- The Community images name `bastionos-community` as their source, so the
+  public repository lists them under Packages.
+- CI: the SBOM artifact is kept a week, and a full artifact quota no
+  longer fails the build.
+
 ## [1.5.3] - 2026-12-04
 
 Security fixes from the internal penetration test of 2026-12-04. Two

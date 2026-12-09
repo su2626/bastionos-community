@@ -1,0 +1,47 @@
+name: Bug report
+description: Something in BastionOS Community does not work as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A security vulnerability never goes in a public issue: see [SECURITY.md](https://github.com/su2626/bastionos-community/blob/main/SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `bastionos version`, or the image tag.
+      placeholder: "1.5.3"
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Deployment
+      options:
+        - Docker Compose (installer)
+        - Helm
+        - Air-gapped bundle
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, what you got instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: The relevant lines of `bastionos logs <service>`. Remove addresses, user names and secrets first.
+      render: text

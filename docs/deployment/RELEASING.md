@@ -45,6 +45,9 @@ Center hands out short-lived links to the archive after checking a license.
    `bastionos-community`, *Contents* and *Workflows* read and write (a
    snapshot carries `.github/workflows`); without it the job
    only warns. Pre-releases are not published there.
+   The same job gives each version tag of `bastionos-community` its GitHub
+   release, notes from this CHANGELOG (`scripts/community-releases.sh`);
+   the workflow *community releases* does it by hand for older tags.
 3. **Premium.** Set `enterprise/CORE_REF` to the full SHA of the core's tagged
    commit (`git rev-list -n1 vX.Y.Z`) and merge once CI is green. Premium's
    *tag a version* finds the core's tag on that commit and tags the merge

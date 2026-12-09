@@ -637,10 +637,13 @@ jobs:
               "$img" -o spdx-json > "sbom/sbom-third-party-$name.spdx.json"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # A convenience copy: the account's artifact storage is small, and a
+        # full quota must not fail the build. Kept a week.
+        continue-on-error: true
         with:
           name: sbom
           path: sbom/
-          retention-days: 30
+          retention-days: 7
       - name: compose smoke test
         run: |
           ./scripts/dev-secrets.sh
@@ -865,7 +868,10 @@ jobs:
       - name: build images
         timeout-minutes: 12
         run: |
-          labels="--label org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY} --label org.opencontainers.image.revision=${GITHUB_SHA}"
+          # The images are the Community edition: their source is the public
+          # repository, so ghcr links the packages to bastionos-community and
+          # its page lists them.
+          labels="--label org.opencontainers.image.source=https://github.com/su2626/bastionos-community --label org.opencontainers.image.revision=${GITHUB_SHA}"
           # No BuildKit provenance or SBOM attestation in the published
           # images: they would describe the build machine. The images are
           # signed with cosign, and the SBOMs are a CI artifact.
@@ -1103,6 +1109,15 @@ jobs:
           git -C "$work/out" tag -a "$tag" -m "BastionOS Community ${tag#v}"
           git_auth -C "$work/out" push -q "$COMMUNITY_REMOTE" main "refs/tags/$tag"
           echo "### Community snapshot $tag pushed to su2626/bastionos-community" >> "$GITHUB_STEP_SUMMARY"
+      - name: GitHub releases of bastionos-community
+        # Every version tag of the public repository gets its release
+        # (notes from CHANGELOG.md), including tags pushed before this step
+        # existed. Also runs by hand: workflow community-releases.yml.
+        env:
+          PUSH_TOKEN: ${{ secrets.COMMUNITY_PUSH_TOKEN }}
+        run: |
+          if [ -z "$PUSH_TOKEN" ]; then echo "::warning::secret COMMUNITY_PUSH_TOKEN is not set: no release"; exit 0; fi
+          scripts/community-releases.sh | tee -a "$GITHUB_STEP_SUMMARY"
 
   community-token:
     # On every push to main and every pull request of this repository:

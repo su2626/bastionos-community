@@ -1,0 +1,32 @@
+name: community releases
+
+# Gives every version tag of su2626/bastionos-community its GitHub release
+# (scripts/community-releases.sh). The ci workflow does it after each
+# Community snapshot; this one runs it by hand, for tags pushed before.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: community-snapshot
+  cancel-in-progress: false
+
+jobs:
+  releases:
+    name: GitHub releases of bastionos-community
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Never in the public copy bastionos-community.
+    if: github.repository == 'su2626/bastionos'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: create the missing releases
+        env:
+          PUSH_TOKEN: ${{ secrets.COMMUNITY_PUSH_TOKEN }}
+        run: |
+          [ -n "$PUSH_TOKEN" ] || { echo "::error::secret COMMUNITY_PUSH_TOKEN is not set"; exit 1; }
+          scripts/community-releases.sh | tee -a "$GITHUB_STEP_SUMMARY"

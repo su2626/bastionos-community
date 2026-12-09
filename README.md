@@ -4,6 +4,10 @@
 Every session is authorized, recorded and audited, and your users keep
 their own tools.**
 
+[![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-e9a23b)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/su2626/bastionos-community?color=e9a23b)](https://github.com/su2626/bastionos-community/releases)
+[![Live demo](https://img.shields.io/badge/demo-in%20your%20browser-e9a23b)](https://bastion-os.com/demo/?lang=en)
+
 [Live demo](https://bastion-os.com/demo/?lang=en) (runs in your browser, no sign-up)
 · [Website](https://bastion-os.com)
 · [Documentation](https://docs.bastion-os.com)
@@ -18,9 +22,17 @@ open source alternative to products such as JumpServer, Teleport or
 commercial PAM suites, and it installs with one command on a Linux host
 with Docker.
 
-![The web terminal: a command blocked by policy, the session recorded](docs/images/terminal.png)
+![An SSH session through the bastion: sudo reboot is refused by policy and shows up in the command log](docs/images/demo.gif)
 
-![The audit trail: hash-chained, with integrity check](docs/images/audit.png)
+| | |
+|---|---|
+| ![The web terminal: a command blocked by policy, the session recorded](docs/images/terminal.png) | ![The SQL workbench: queries go through the database gateway and are logged](docs/images/sql-workbench.png) |
+| Web terminal, recorded, with command rules | SQL workbench for PostgreSQL, MySQL, ClickHouse |
+| ![Every command run through the bastion, accepted or refused](docs/images/commands.png) | ![The audit trail: hash-chained, with integrity check](docs/images/audit.png) |
+| Command log across all sessions | Hash-chained audit trail |
+
+The screenshots come from the [live demo](https://bastion-os.com/demo/?lang=en),
+with fictitious data.
 
 This repository is **BastionOS Community**: free and open source, under the
 [GNU Affero General Public License v3](LICENSE), and usable in production.
@@ -51,6 +63,22 @@ They are not in this repository: they are distributed as signed images to
 customers, with a license (<https://bastion-os.com>). A Community
 installation moves to Enterprise in place, without reinstalling
 (`bastionos upgrade --edition enterprise`).
+
+## How it compares
+
+| | BastionOS Community | JumpServer Community | Teleport Community |
+|---|---|---|---|
+| License | AGPL v3 | GPL v3 | free only below 100 employees and $10M revenue |
+| Free in production | yes, unlimited assets | yes | within the limits above |
+| On the target servers | nothing: the gateway signs in with an existing account | nothing | a Teleport agent, or OpenSSH trusting its certificate authority |
+| Shared accounts (root, sa, oracle) | secret kept in OpenBao, never shown to users | kept in JumpServer's database | no vault: each user gets a certificate |
+| Sign-in in the free edition | local accounts, LDAP and Active Directory, TOTP and passkeys | local accounts, LDAP | local accounts, GitHub |
+| Session recording | yes | yes | yes |
+
+Details: [BastionOS and JumpServer](https://bastion-os.com/jumpserver-alternative),
+[BastionOS and Teleport](https://bastion-os.com/teleport-alternative). The
+other products are described from their public documentation; corrections
+are welcome in an issue.
 
 ## Install
 

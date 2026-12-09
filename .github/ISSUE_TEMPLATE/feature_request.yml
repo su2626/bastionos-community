@@ -1,0 +1,19 @@
+name: Feature request
+description: Something BastionOS should do, or do differently.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you need
+      description: The problem you face, in your own setup, before any solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you suggest
+  - type: textarea
+    id: today
+    attributes:
+      label: How you work around it today
