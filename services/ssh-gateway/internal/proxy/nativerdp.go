@@ -438,7 +438,6 @@ func (in *rdpInput) key(keysym uint32, down bool) guac.Instruction {
 	return guac.New("key", strconv.FormatUint(uint64(keysym), 10), p)
 }
 
-// event returns the instructions for e.
 func (in *rdpInput) event(e rdpsrv.Event) []guac.Instruction {
 	switch e.Kind {
 	case rdpsrv.Sync:

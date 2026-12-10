@@ -41,7 +41,6 @@ const (
 var (
 	// errProtocol is a message that is not what the protocol allows.
 	errProtocol = errors.New("mongodb protocol error")
-	// errTooLarge is a message over the limit.
 	errTooLarge = errors.New("message too large")
 )
 

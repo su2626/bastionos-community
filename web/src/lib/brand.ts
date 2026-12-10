@@ -278,7 +278,6 @@ export function currentTheme(): UITheme {
   return (document.documentElement.dataset.theme as UITheme | undefined) ?? 'amber';
 }
 
-/** Reads an image file as a data: URI. */
 export function readDataURI(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const r = new FileReader();

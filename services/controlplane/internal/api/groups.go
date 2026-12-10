@@ -32,7 +32,7 @@ func (r rawCreateGroup) VisitCreateGroupResponse(w http.ResponseWriter) error {
 	return writeRaw(w, r.Response)
 }
 
-// groupsAccess reports whether the caller sees the organization, and
+// groups reports whether the caller sees the organization, and
 // whether it holds the read or write permission on its groups.
 func (c caller) groups(write bool) (visible, allowed bool) {
 	if write {

@@ -81,7 +81,7 @@ func statusFilter(s *apigen.OrganizationStatus) string {
 	return string(*s)
 }
 
-// rawCreated writes a recorded creation response as is, so a replay is
+// writeRaw writes a recorded creation response as is, so a replay is
 // byte-identical to the first answer.
 func writeRaw(w http.ResponseWriter, r idempotency.Response) error {
 	ct := "application/json"

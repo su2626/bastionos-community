@@ -803,7 +803,6 @@ type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
-// chunks reads r in chunks.
 func chunks(r io.Reader) func() ([]byte, error) {
 	buf := make([]byte, 32*1024)
 	return func() ([]byte, error) {

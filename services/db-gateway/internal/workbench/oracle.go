@@ -99,7 +99,6 @@ func (o *OracleServer) said(err error) error {
 	return err
 }
 
-// dial dials with OracleServer.Dial.
 func (o *OracleServer) dial(ctx context.Context, nw, addr string) (net.Conn, error) {
 	if o.Dial != nil {
 		return o.Dial(ctx, nw, addr)

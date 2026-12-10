@@ -53,7 +53,6 @@ export function duration(fromIso: string, to: Date): string {
   return `${String(Math.floor(m / 60))} h ${String(m % 60).padStart(2, '0')}`;
 }
 
-/** One connection of the organization. */
 export function useConnection(org: string, id: string) {
   return useQuery({
     queryKey: ['connection', org, id],

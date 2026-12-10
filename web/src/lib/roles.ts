@@ -36,7 +36,6 @@ export function roleRefs(customs: readonly CustomRole[] = []): RoleRef[] {
   return [...ROLES.map((r): RoleRef => ({ key: r, builtin: r })), ...customs.map((c): RoleRef => ({ key: `custom:${c.id}`, custom: c }))];
 }
 
-/** The key of the role a binding gives. */
 export function bindingKey(b: RoleBinding): string {
   return b.custom_role_id ? `custom:${b.custom_role_id}` : (b.role ?? '');
 }

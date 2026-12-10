@@ -252,7 +252,7 @@ describe('directories', () => {
     const calls = server({ dirs: [dir({ last_run_at: at, last_success_at: at, synchronized: true, active_users: 12 })] });
     const u = userEvent.setup();
     renderApp('/admin/directories?d=d-corp&tab=settings');
-    expect(await screen.findByText(/Ses utilisateurs \(12 actifs\) sont désactivés, sans être supprimés/)).toBeInTheDocument();
+    expect(await screen.findByText(/ses utilisateurs \(12 actifs\) sont désactivés, pas supprimés/)).toBeInTheDocument();
     await u.click(screen.getByRole('button', { name: 'supprimer' }));
     expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
     await u.click(screen.getByRole('button', { name: 'Supprimer et désactiver 12 utilisateur(s) ? Confirmer' }));

@@ -130,7 +130,6 @@ func (f *fakeGuacd) received() string {
 	return b.String()
 }
 
-// waitReceived waits until guacd received s.
 func (f *fakeGuacd) waitReceived(t *testing.T, s string) {
 	t.Helper()
 	for range 500 {

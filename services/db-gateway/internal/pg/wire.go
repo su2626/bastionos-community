@@ -99,7 +99,6 @@ func codeMessage(code uint32, body []byte) []byte {
 	return append(out, body...)
 }
 
-// message is one typed message.
 type message struct {
 	typ  byte
 	body []byte
@@ -122,7 +121,6 @@ func readMessage(r io.Reader, limit int) (message, error) {
 	return message{typ: hdr[0], body: body}, nil
 }
 
-// encode returns the message on the wire.
 func (m message) encode() []byte {
 	out := make([]byte, 5, 5+len(m.body))
 	out[0] = m.typ

@@ -485,7 +485,6 @@ type collector struct {
 	spare Result
 }
 
-// begin starts a result with columns.
 func (c *collector) begin(columns []string) *Result {
 	room := resultRoom
 	for _, col := range columns {

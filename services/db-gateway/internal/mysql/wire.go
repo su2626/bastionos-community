@@ -90,7 +90,6 @@ const maxPayload = 0xffffff
 
 var errProtocol = errors.New("mysql protocol violation")
 
-// packet is one protocol packet.
 type packet struct {
 	seq     byte
 	payload []byte

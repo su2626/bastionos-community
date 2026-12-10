@@ -242,7 +242,6 @@ function base64(text: string): string {
   return btoa(text);
 }
 
-/** The name of the kubeconfig file of a token. */
 export function kubeconfigName(t: DatabaseToken): string {
   return `kubeconfig-${t.asset_name.replace(/[^A-Za-z0-9._-]/g, '_')}.yaml`;
 }

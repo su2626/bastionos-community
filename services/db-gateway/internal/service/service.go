@@ -191,7 +191,6 @@ type listeners struct {
 	origins []string
 }
 
-// setupListeners starts the listeners that are set.
 func setupListeners(a *app.App, x ext.Extensions, l listeners, src *mtls.Source, internal string, bao *openbao.Client) error {
 	setting := "BASTION_DB_POSTGRES_ADDR"
 	switch {

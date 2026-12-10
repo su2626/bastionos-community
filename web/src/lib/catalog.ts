@@ -237,7 +237,6 @@ export function objects(r: Result | undefined): DBObject[] {
   return (r?.rows ?? []).flatMap((row) => (row[0] ? [{ name: row[0], kind: row[1] === 'view' ? ('view' as const) : ('table' as const) }] : []));
 }
 
-/** A column of a table. */
 export interface Column {
   name: string;
   type: string;
@@ -251,7 +250,6 @@ export function columns(r: Result | undefined): Column[] {
   );
 }
 
-/** An index of a table. */
 export interface Index {
   name: string;
   definition: string;

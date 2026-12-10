@@ -19,7 +19,6 @@ export function takesCertificates(asset: Asset): boolean {
   return asset.protocols.some((p) => (CERTIFICATE_PROTOCOLS as readonly string[]).includes(p.name));
 }
 
-/** A file name from the asset's name. */
 export function caFileName(asset: string): string {
   const base = asset.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'database';
   return `bastionos-${base}-ca.pem`;

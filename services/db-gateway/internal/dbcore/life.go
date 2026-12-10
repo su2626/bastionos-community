@@ -370,7 +370,6 @@ func (l *Life) End(g Grant, failed bool, reason string) {
 // reached, or failed (5xx). An answer that refuses the request is final.
 func Transient(err error) bool { return transient(err) }
 
-// transient is Transient.
 func transient(err error) bool {
 	var e *APIError
 	if errors.As(err, &e) {

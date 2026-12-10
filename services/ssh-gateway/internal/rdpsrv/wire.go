@@ -190,7 +190,6 @@ func (r *buf) perLength() int {
 	return int(b&0x7f)<<8 | int(r.u8())
 }
 
-// berLength reads a BER length.
 func (r *buf) berLength() int {
 	b := r.u8()
 	if b&0x80 == 0 {
@@ -225,7 +224,6 @@ func (o *w) perLength(n int) { o.b = appendPERLength(o.b, n) }
 func (o *w) n16(v int) { o.u16(uint16(v)) } //nolint:gosec // bounded by the caller
 func (o *w) n8(v int)  { o.u8(b8(v)) }
 
-// b8 is the low byte of n.
 func b8(n int) byte { return byte(n) } //nolint:gosec // the low byte, on purpose
 
 func appendPERLength(b []byte, n int) []byte {

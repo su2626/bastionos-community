@@ -105,7 +105,6 @@ func (s *Service) ModuleRotation(ctx context.Context, org, id uuid.UUID, module 
 	return r, nil
 }
 
-// moduleActor is the audit actor of a module.
 func moduleActor(module string) audit.Actor {
 	return audit.Actor{Type: audit.ActorSystem, ID: "module/" + module, Display: module}
 }

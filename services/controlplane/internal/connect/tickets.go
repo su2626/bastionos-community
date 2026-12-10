@@ -276,7 +276,6 @@ func (s *Service) RedeemTicket(ctx context.Context, token string) (TicketClaim, 
 	return c, nil
 }
 
-// modeAllowed reports whether actions allow mode.
 func modeAllowed(mode string, actions []string) bool {
 	if mode == ModeSFTP {
 		return slices.Contains(actions, access.ActionDownload) || slices.Contains(actions, access.ActionUpload)

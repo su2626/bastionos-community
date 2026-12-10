@@ -343,8 +343,6 @@ func (s *Server) session(ctx context.Context, conn net.Conn, g dbcore.Grant, res
 	log.Info("mysql session closed", "reason", reason)
 }
 
-// errServerCaps refuses a server that lacks a protocol feature the client
-// was given.
 // ClickHouse's MySQL interface (port 9004, ADR-0100) lacks wire
 // capabilities whose absence changes nothing on the wire it sends: one
 // result set per query (no MULTI_RESULTS, PS_MULTI_RESULTS), no session
@@ -355,6 +353,8 @@ const clickHouseOptional = capMultiResults | capPSMultiResults | capSessionTrack
 
 func isClickHouse(version string) bool { return strings.HasSuffix(version, "-ClickHouse") }
 
+// errServerCaps refuses a server that lacks a protocol feature the client
+// was given.
 var errServerCaps = errors.New("the database server lacks protocol features of MySQL 5.7 or MariaDB 10.4")
 
 // open connects and signs in to the server of g with the account's

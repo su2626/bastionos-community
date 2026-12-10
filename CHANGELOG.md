@@ -10,6 +10,17 @@ How to cut a version: [docs/deployment/RELEASING.md](docs/deployment/RELEASING.m
 
 ## [Unreleased]
 
+## [1.5.5] - 2026-12-10
+
+No migration, nothing changes in how BastionOS runs.
+
+### Changed
+- The console's help texts are shorter, in French and English: page
+  introductions, field hints and subtitles say what is needed and keep
+  every security warning.
+- Code comments that only repeated a name are gone; out-of-date package
+  documentation is fixed.
+
 ## [1.5.4] - 2026-12-09
 
 Documentation and repository only: no migration, nothing changes in how

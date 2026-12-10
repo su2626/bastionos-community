@@ -165,7 +165,6 @@ export class FileChannel {
     return this.simple({ type: 'rename', path, to });
   }
 
-  /** Downloads path. */
   get(path: string, progress?: Progress): Promise<Blob> {
     const parts: ArrayBuffer[] = [];
     let total = 0;
@@ -225,7 +224,6 @@ export function parentOf(path: string): string {
   return i <= 0 ? '/' : p.slice(0, i);
 }
 
-/** path joined with a name. */
 export function join(path: string, name: string): string {
   return path.endsWith('/') ? path + name : `${path}/${name}`;
 }

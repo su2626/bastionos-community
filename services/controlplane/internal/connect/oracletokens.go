@@ -42,7 +42,6 @@ var oracleServiceName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.$#-]{0,127}$
 // random ones, in base32.
 var oracleRoute = regexp.MustCompile(`^bastion_[a-z2-7]{42}$`)
 
-// oracleToken is a new Oracle token.
 type oracleToken struct {
 	route, token string
 	secret       []byte
@@ -70,7 +69,6 @@ func newOracleToken(org uuid.UUID) (*oracleToken, error) {
 	return t, nil
 }
 
-// routeOrg returns the organization of a route.
 func routeOrg(route string) (uuid.UUID, bool) {
 	route = strings.ToLower(route)
 	if !oracleRoute.MatchString(route) {

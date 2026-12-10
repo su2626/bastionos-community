@@ -65,7 +65,7 @@ var (
 		"The reason must hold 1 to 500 characters and no control character."))
 	panicAlready = panicProblem(newProblem(http.StatusConflict, "ALREADY_FROZEN", "Already frozen", ""))
 	panicLifted  = panicProblem(newProblem(http.StatusConflict, "LIFTED", "Freeze already lifted", ""))
-	// ErrFrozen is the answer to a change while the installation is frozen.
+	// panicFrozen is the answer to a change while the installation is frozen.
 	panicFrozen = panicProblem(frozenProblem())
 )
 

@@ -31,7 +31,6 @@ func (f *freezeSwitch) InstallationFrozen(context.Context) (*panicmode.Freeze, e
 	return nil, nil
 }
 
-// entitledModules entitles the modules it lists.
 type entitledModules map[string]bool
 
 func (e entitledModules) Entitled(_ context.Context, module string) (bool, error) {

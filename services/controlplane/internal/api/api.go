@@ -10,8 +10,7 @@
 // business code. Before validation, the caller is authenticated: operations
 // that are not public answer UNAUTHENTICATED without a valid session, and
 // CSRF_FAILED for a state-changing request without the session's CSRF
-// token (ADR-0019). Operations of the contract that are not implemented yet
-// answer NOT_IMPLEMENTED and perform no action.
+// token (ADR-0019).
 package api
 
 import (

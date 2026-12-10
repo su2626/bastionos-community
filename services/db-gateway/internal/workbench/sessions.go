@@ -26,7 +26,6 @@ import (
 
 // session is the workbench's client connection into a protocol server.
 type session interface {
-	// run runs sql and returns its results within lim.
 	run(ctx context.Context, sql string, lim Limits, mask *masker) (results []Result, omitted int, err error)
 	// usable reports whether the connection still works after an error.
 	usable() bool
@@ -126,7 +125,6 @@ func (p pipeDialer) DialContext(ctx context.Context, _, _ string) (net.Conn, err
 	return p.d.dial(ctx)
 }
 
-// connect opens the session of open.
 func connect(ctx context.Context, pipe *Pipe, open message) (session, error) {
 	d := &dialer{pipe: pipe}
 	switch open.Protocol {

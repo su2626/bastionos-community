@@ -82,7 +82,6 @@ type keyShell struct {
 	password []byte
 }
 
-// command is the command that runs script.
 func (k keyShell) command(script string) string {
 	if k.user == "" {
 		return `sh -c '` + script + `'`

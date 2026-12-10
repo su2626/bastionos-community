@@ -336,7 +336,6 @@ func TestSFTPInterruptedTransfer(t *testing.T) {
 	}
 }
 
-// sftpStr appends an SFTP string.
 func sftpStr(b []byte, s string) []byte {
 	return append(binary.BigEndian.AppendUint32(b, uint32(len(s))), s...) // #nosec G115 -- short test strings
 }

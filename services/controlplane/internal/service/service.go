@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Lefeuvre IT Systems
 
-// Package service wires the control-plane HTTP routes and readiness checks.
-//
-// Scope: operational endpoints, a system health summary, the database
-// foundation (migrations, tenant isolation) and local authentication with
-// browser sessions (EP-IAM-02). Inventory, policies and protocol sessions
-// are not implemented yet (see docs/STATUS.md).
+// Package service wires the control plane: its HTTP routes, readiness
+// checks, background jobs, the internal API of the gateways and premium
+// modules, and the extension points of the Enterprise build.
 package service
 
 import (

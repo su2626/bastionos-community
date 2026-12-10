@@ -841,8 +841,6 @@ func policyShell(t *testing.T, cl *ssh.Client, refused, ahead string) {
 	_ = sh.Wait()
 }
 
-// webTerminal opens a web terminal on account@asset as the console's
-// browser would, types line and exit, and checks what was recorded.
 // rotatePassword rotates the password of an account on target (host:port)
 // through the console and the gateway, then checks that the target took
 // it: a terminal opened with the account's secret, now the new password,
@@ -979,6 +977,8 @@ func rotateKey(t *testing.T, e env, c *console, base, target, privateKey, user, 
 	webTerminal(t, c, e.web, base, e.targetUser, asset, "echo key-rotated-"+suffix)
 }
 
+// webTerminal opens a web terminal on account@asset as the console's
+// browser would, types line and exit, and checks what was recorded.
 func webTerminal(t *testing.T, c *console, web, base, account, asset, line string) {
 	t.Helper()
 	if web == "" {
