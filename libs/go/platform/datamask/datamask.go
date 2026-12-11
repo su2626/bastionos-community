@@ -30,9 +30,13 @@
 // value) is refused too: a later SELECT @x would return them under no
 // column's name (keeps).
 //
+// A statement that creates or changes stored code (a function, procedure,
+// trigger, rule, event or package) is refused as well: its body is a
+// literal the gateway does not read (storedCode).
+//
 // This is text inspection on top of the database's own privileges, not a
-// replacement for them: a function, a view, a procedure or a session
-// variable can return what the gateway cannot name.
+// replacement for them: a function already in the database can return
+// what the gateway cannot name.
 // Give masked users an account without the right to create objects or
 // run code; the gateway reads a text, it does not know the schema.
 package datamask
@@ -258,7 +262,7 @@ func (s *Set) Refused(query string, k cmdpolicy.Kind) *Rule {
 			if len(words) == 0 {
 				continue
 			}
-			if dynamicSQL(words) || wholeRow(st, k) || keeps(st, words, k) {
+			if dynamicSQL(words) || storedCode(words) || wholeRow(st, k) || keeps(st, words, k) {
 				return &s.rules[0]
 			}
 			var hit *Rule

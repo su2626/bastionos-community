@@ -78,6 +78,13 @@ server and differ per engine.
   refused while a policy applies. Masking is complete only for an account that may read, but not
   create objects or run code: the documentation says so and the console
   repeats it.
+- Amended 2026-12-10: creating or changing stored code (`CREATE` or
+  `ALTER` of a function, procedure, trigger, rule, event, aggregate,
+  package or type body) is refused while a policy applies, as `CREATE
+  VIEW` and `DO` already were: the body is a literal the gateway does not
+  read, and `SELECT f()` returned the masked column in clear. A function
+  that already exists in the database still can: the masked account must
+  not be allowed to execute the application's functions.
 - A filter on a masked column (`WHERE email = '…'`) still works and tells
   whether a value exists: that is accepted, as in JumpServer and SQL
   Server's Dynamic Data Masking.

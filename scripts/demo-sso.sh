@@ -82,7 +82,25 @@ YAML
     chmod 644 "$dir/config.yaml"
     echo "created the demo provider's configuration"
   fi
-  docker compose -f "$compose/compose.yaml" -f "$compose/compose.demo-ldap.yaml" -f "$compose/compose.demo-sso.yaml" \
+  # Single sign-on is an Enterprise feature: the control plane is recreated
+  # with the Compose files the running stack was started with
+  # (compose.enterprise.yaml, compose.enterprise-modules.yaml, compose.ha.yaml…),
+  # or it would come back as the Community build.
+  set -- -f "$compose/compose.yaml"
+  running="$(docker compose -f "$compose/compose.yaml" ps -q controlplane 2>/dev/null || true)"
+  if [ -n "$running" ]; then
+    files="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$running" 2>/dev/null || true)"
+    old_ifs="$IFS"
+    IFS=,
+    for f in $files; do
+      case "$(basename "$f")" in
+        compose.yaml | compose.demo-ldap.yaml | compose.demo-sso.yaml) ;;
+        *) if [ -f "$f" ]; then set -- "$@" -f "$f"; fi ;;
+      esac
+    done
+    IFS="$old_ifs"
+  fi
+  docker compose "$@" -f "$compose/compose.demo-ldap.yaml" -f "$compose/compose.demo-sso.yaml" \
     up -d --wait demo-sso controlplane
   # The console's proxy resolves the control plane once, at start: it must
   # follow the recreated container.

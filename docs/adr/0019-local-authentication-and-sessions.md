@@ -48,7 +48,7 @@ to; each later request names the organization it acts in, and
 authorization (EP-AUTHZ) checks the membership.
 
 **Lockout.** After 10 consecutive failures an account is locked for 15
-minutes; a successful login resets the counter. A per-client-address
+minutes (no lockout since 2026-12-10, below); a successful login resets the counter. A per-client-address
 limit (20 attempts a minute per replica) slows guessing across accounts.
 Amended 2026-11-20: only failed attempts count (an attempt is counted when
 it starts and given back when it succeeds), so the users of an office
@@ -62,6 +62,22 @@ The address is the connection's peer, or the right-most untrusted
 `X-Forwarded-For` hop when the peer is in `BASTION_TRUSTED_PROXIES`.
 Lockout can be used to deny service to a known username; the break-glass
 procedure ([§ below](#break-glass)) works around it.
+Amended 2026-12-10 (external test, finding B1: ten wrong passwords from
+anyone locked a known account for 15 minutes; then, after the full test
+of the same day, the lockout was dropped for a slowdown): no account is locked by
+failures any more, whether wrong passwords or wrong second-factor codes.
+Each failed login of a username waits 0.5 s more than the previous one
+(at most 5 s) before it is answered; the count is kept per username and
+replica, whether or not the account exists, so the delay says nothing
+about it, and ends with a successful login or an hour without failure.
+Wrong codes are slowed down the same way, counted per user (C2 of the same
+test), so a new session opened with the password does not start their
+count again; the right code ends it. Guessing is then bounded by the
+per-address limit and the slowdown, not by a lockout: the second factor,
+on by default for everyone (ADR-0089), is what keeps a guessed password
+from opening a session. `failed_attempts` still counts failures for the
+record; `locked_until` is no longer set, and a lock left by an earlier
+version is ignored and cleared at the next failure.
 
 **Sessions.** A login creates a row in `sessions` and sets the cookie
 `__Host-bastionos_session` (HttpOnly, Secure, SameSite=Strict, Path=/,

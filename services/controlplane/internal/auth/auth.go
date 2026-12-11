@@ -45,12 +45,17 @@ var (
 	ErrRateLimited        = errors.New("too many attempts")
 )
 
-// Config holds the session and lockout settings.
+// Config holds the session and sign-in settings. No account is ever
+// locked by failures (recette of 2026-12-10): each failure of a username
+// is answered more slowly instead (FailureDelay).
 type Config struct {
-	IdleTimeout      time.Duration
-	MaxLifetime      time.Duration
-	LockoutThreshold int
-	LockoutDuration  time.Duration
+	IdleTimeout time.Duration
+	MaxLifetime time.Duration
+	// FailureDelay is how much longer each failed login (or wrong
+	// second-factor code) of a user waits before it is answered, up to
+	// FailureDelayMax (slowdown); 0 waits nothing.
+	FailureDelay    time.Duration
+	FailureDelayMax time.Duration
 	// AttemptsPerMinute bounds the failed login attempts per client
 	// address and replica (a successful one is given back).
 	AttemptsPerMinute int
@@ -79,8 +84,8 @@ func DefaultConfig() Config {
 	return Config{
 		IdleTimeout:       30 * time.Minute,
 		MaxLifetime:       12 * time.Hour,
-		LockoutThreshold:  10,
-		LockoutDuration:   15 * time.Minute,
+		FailureDelay:      500 * time.Millisecond,
+		FailureDelayMax:   5 * time.Second,
 		AttemptsPerMinute: 20,
 		HashConcurrency:   2,
 		HashWait:          5 * time.Second,
@@ -121,8 +126,11 @@ type Service struct {
 	cfg     Config
 	hasher  *hasher
 	limiter *limiter
-	log     *slog.Logger
-	now     func() time.Time
+	slow    slowdown
+	// sleep waits before a refused login (slowdown); tests replace it.
+	sleep func(ctx context.Context, d time.Duration)
+	log   *slog.Logger
+	now   func() time.Time
 	// dummy is verified when there is no real hash, so a login costs the
 	// same whether or not the account exists.
 	dummy string
@@ -161,6 +169,7 @@ func New(ctx context.Context, db *store.DB, cfg Config, log *slog.Logger) (*Serv
 		db: db, iam: iam.New(db), cfg: cfg, log: log, now: func() time.Time { return time.Now().UTC() },
 		hasher:  newHasher(cfg.HashConcurrency, cfg.HashWait),
 		limiter: newLimiter(cfg.AttemptsPerMinute, time.Minute),
+		sleep:   wait,
 	}
 	dummy, err := s.hasher.hash(ctx, rand.Text())
 	if err != nil {
@@ -240,10 +249,8 @@ type Principal struct {
 }
 
 type credential struct {
-	hash        string
-	changedAt   time.Time
-	failed      int
-	lockedUntil *time.Time
+	hash      string
+	changedAt time.Time
 }
 
 // Login checks a local user's password and opens a session. It returns
@@ -256,8 +263,14 @@ func (s *Service) Login(ctx context.Context, username, password string, c Client
 		return "", Principal{}, ErrRateLimited
 	}
 	cookie, p, err := s.login(ctx, username, password, c)
-	if err == nil {
+	switch {
+	case err == nil:
 		s.Succeeded(a, 0)
+		s.slow.reset(passwordKey(username))
+	case errors.Is(err, ErrInvalidCredentials):
+		if d := s.slow.fail(passwordKey(username), s.now(), s.cfg.FailureDelay, s.cfg.FailureDelayMax); d > 0 {
+			s.sleep(ctx, d)
+		}
 	}
 	return cookie, p, err
 }
@@ -292,12 +305,11 @@ func (s *Service) login(ctx context.Context, username, password string, c Client
 		encoded = cred.hash
 	}
 	// Always pay for one verification, so the response time does not tell
-	// whether the account exists, is locked or has a password.
+	// whether the account exists or has a password.
 	ok, rehash, err := s.hasher.verify(ctx, encoded, password)
 	if err != nil {
 		return "", Principal{}, err
 	}
-	now := s.now()
 	switch {
 	case user == nil:
 		return fail("unknown user")
@@ -319,19 +331,6 @@ func (s *Service) login(ctx context.Context, username, password string, c Client
 	}
 	// A user a directory owns proves their password to it, never to a
 	// local hash: disabled or removed there, they cannot log in here.
-	if s.External != nil {
-		// Locked (by wrong second-factor codes, for a directory user): the
-		// directory is not even asked.
-		var locked bool
-		if err := s.db.InSystem(ctx, func(tx pgx.Tx) error {
-			return tx.QueryRow(ctx, lockedQuery, user.ID, now).Scan(&locked)
-		}); err != nil {
-			return "", Principal{}, err
-		}
-		if locked {
-			return fail("account locked", "user_id", user.ID)
-		}
-	}
 	if s.External != nil {
 		external, err := s.External(ctx, user.ID, password)
 		var r refusal
@@ -358,18 +357,10 @@ func (s *Service) login(ctx context.Context, username, password string, c Client
 	switch {
 	case cred == nil:
 		return fail("no local password", "user_id", user.ID)
-	case cred.lockedUntil != nil && now.Before(*cred.lockedUntil):
-		return fail("account locked", "user_id", user.ID)
 	case !ok:
-		// The failure counter, the lockout and their audit event commit
-		// together.
-		ev := failed("wrong password")
-		locked, err := s.recordFailure(ctx, user.ID, cred.changedAt, ev)
-		if err != nil {
+		// The failure counter and its audit event commit together.
+		if err := s.recordFailure(ctx, user.ID, cred.changedAt, failed("wrong password")); err != nil {
 			return "", Principal{}, err
-		}
-		if locked {
-			s.log.Warn("account locked after repeated failures", "user_id", user.ID)
 		}
 		s.log.Info("login failed", "reason", "wrong password", "client_address", c.Address, "user_id", user.ID)
 		return "", Principal{}, ErrInvalidCredentials
@@ -413,7 +404,7 @@ func (s *Service) loginOpened(ctx context.Context, user iam.User, cred credentia
 // just authenticated by method ("oidc"). When delegated, the provider's
 // authentication stands for the second factor (MFA delegated to the
 // provider); otherwise the BastionOS second factor applies as after a
-// password. extra goes into the audit event. A disabled or locked user is
+// password. extra goes into the audit event. A disabled user is
 // refused (ErrInvalidCredentials, audited).
 func (s *Service) OpenExternal(ctx context.Context, user iam.User, method string, delegated bool, extra map[string]any, c Client) (string, Principal, error) {
 	if user.Status != iam.StatusActive {
@@ -431,15 +422,6 @@ func (s *Service) OpenExternal(ctx context.Context, user iam.User, method string
 		}
 	}
 	now := s.now()
-	var locked bool
-	if err := s.db.InSystem(ctx, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, lockedQuery, user.ID, now).Scan(&locked)
-	}); err != nil {
-		return "", Principal{}, err
-	}
-	if locked {
-		return "", Principal{}, s.Refused(ctx, method, "account locked", &user, "", extra, c)
-	}
 	state, mfaAt := MFAComplete, &now
 	data := map[string]any{}
 	for k, v := range extra {
@@ -611,11 +593,6 @@ func (s *Service) Succeeded(a Attempt, steps int) {
 	s.limiter.refund(a.address, a.charged, steps, s.now())
 }
 
-// lockedQuery tells whether a user is locked out, by their local
-// credential or, without one, by external_lockouts ($1 user, $2 now).
-const lockedQuery = `SELECT EXISTS (SELECT 1 FROM local_credentials WHERE user_id = $1 AND locked_until > $2)
-	OR EXISTS (SELECT 1 FROM external_lockouts WHERE user_id = $1 AND locked_until > $2)`
-
 var (
 	errPasswordChanged = errors.New("password changed")
 	errUserDisabled    = errors.New("user disabled")
@@ -631,9 +608,9 @@ func (s *Service) lookup(ctx context.Context, username string) (*iam.User, *cred
 	}
 	var cred credential
 	err = s.db.InSystem(ctx, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `SELECT password_hash, changed_at, failed_attempts, locked_until
+		return tx.QueryRow(ctx, `SELECT password_hash, changed_at
 			FROM local_credentials WHERE user_id = $1`, user.ID).
-			Scan(&cred.hash, &cred.changedAt, &cred.failed, &cred.lockedUntil)
+			Scan(&cred.hash, &cred.changedAt)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return &user, nil, nil
@@ -643,27 +620,18 @@ func (s *Service) lookup(ctx context.Context, username string) (*iam.User, *cred
 	return &user, &cred, nil
 }
 
-// recordFailure counts a wrong password and locks the account at the
-// threshold. It reports whether the account is now locked.
-func (s *Service) recordFailure(ctx context.Context, user uuid.UUID, changedAt time.Time, ev audit.Event) (bool, error) {
-	var locked bool
-	err := s.db.InSystem(ctx, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `UPDATE local_credentials SET
-				failed_attempts = failed_attempts + 1,
-				locked_until = CASE WHEN failed_attempts + 1 >= $3 THEN $4 ELSE locked_until END
-			WHERE user_id = $1 AND changed_at = $2
-			RETURNING failed_attempts >= $3`,
-			user, changedAt, s.cfg.LockoutThreshold, s.now().Add(s.cfg.LockoutDuration)).Scan(&locked)
-		if errors.Is(err, pgx.ErrNoRows) { // password changed meanwhile: nothing counted
-			err = nil
-		}
-		if err != nil {
+// recordFailure counts a wrong password, for the record only: no number
+// of failures locks the account (recette of 2026-12-10); Login slows the
+// answer down instead. locked_until is cleared, so that a lock set by an
+// earlier version ends with the next attempt.
+func (s *Service) recordFailure(ctx context.Context, user uuid.UUID, changedAt time.Time, ev audit.Event) error {
+	return s.db.InSystem(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE local_credentials SET failed_attempts = failed_attempts + 1, locked_until = NULL
+			WHERE user_id = $1 AND changed_at = $2`, user, changedAt); err != nil {
 			return err
 		}
-		ev.Data["locked"] = locked
 		return appendLogin(ctx, tx, ev)
 	})
-	return locked, err
 }
 
 // openSession resets the failure counter, optionally upgrades the hash,
@@ -800,15 +768,6 @@ func (s *Service) CompleteMFA(ctx context.Context, p Principal, c Client, method
 		if status != iam.StatusActive {
 			return ErrSessionEnded
 		}
-		// A locked account completes nothing, whichever session asks.
-		var locked bool
-		err := tx.QueryRow(ctx, lockedQuery, p.User.ID, now).Scan(&locked)
-		if err != nil {
-			return err
-		}
-		if locked {
-			return ErrSessionEnded
-		}
 		tag, err := tx.Exec(ctx, `UPDATE sessions SET revoked_at = $2
 			WHERE id = $1 AND revoked_at IS NULL AND expires_at > $2 AND idle_expires_at > $2`, p.Session.ID, now)
 		if err != nil {
@@ -840,6 +799,7 @@ func (s *Service) CompleteMFA(ctx context.Context, p Principal, c Client, method
 		return "", Principal{}, err
 	}
 	s.log.Info("second factor completed", "user_id", p.User.ID, "session_id", sess.ID, "method", method)
+	s.slow.reset(codeKey(p.User.ID))
 	next := Principal{Session: sess, User: p.User}
 	if next.MFA, err = s.mfaState(ctx, p.User.ID, sess, nil); err != nil {
 		return "", Principal{}, err
@@ -847,52 +807,40 @@ func (s *Service) CompleteMFA(ctx context.Context, p Principal, c Client, method
 	return base64.RawURLEncoding.EncodeToString(token), next, nil
 }
 
-// SecondFactorFailed records a wrong code given by the session of p: it
-// counts towards the lockout like a wrong password. When the user gets
-// locked, this session and every session of the user still waiting for its
-// second factor are revoked. It reports whether the user is now locked.
-func (s *Service) SecondFactorFailed(ctx context.Context, p Principal, c Client) (bool, error) {
-	var locked bool
+// SecondFactorFailed records a wrong code given by the session of p and
+// answers it more slowly than the previous one, like a wrong password: no
+// number of wrong codes locks the account (recette of 2026-12-10). The
+// count is kept by user, so that opening another session with the
+// password does not start it again.
+func (s *Service) SecondFactorFailed(ctx context.Context, p Principal, c Client) error {
 	now := s.now()
 	err := s.db.InSystem(ctx, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `UPDATE local_credentials SET
-				failed_attempts = failed_attempts + 1,
-				locked_until = CASE WHEN failed_attempts + 1 >= $2 THEN $3 ELSE locked_until END
-			WHERE user_id = $1
-			RETURNING failed_attempts >= $2`, p.User.ID, s.cfg.LockoutThreshold, now.Add(s.cfg.LockoutDuration)).Scan(&locked)
-		if errors.Is(err, pgx.ErrNoRows) {
-			// No local credential (a directory user): the code is still
-			// checked here, so it is counted here.
-			err = tx.QueryRow(ctx, `INSERT INTO external_lockouts AS l (user_id, failed_attempts, locked_until)
-					VALUES ($1, 1, CASE WHEN 1 >= $2 THEN $3::timestamptz END)
-				ON CONFLICT (user_id) DO UPDATE SET
-					failed_attempts = l.failed_attempts + 1,
-					locked_until = CASE WHEN l.failed_attempts + 1 >= $2 THEN $3 ELSE l.locked_until END
-				RETURNING failed_attempts >= $2`, p.User.ID, s.cfg.LockoutThreshold, now.Add(s.cfg.LockoutDuration)).Scan(&locked)
-		}
+		tag, err := tx.Exec(ctx, `UPDATE local_credentials SET failed_attempts = failed_attempts + 1, locked_until = NULL
+			WHERE user_id = $1`, p.User.ID)
 		if err != nil {
 			return err
 		}
-		if locked {
-			// Every session still waiting for its second factor ends too:
-			// another one opened with the password must not keep guessing,
-			// or complete, during the lockout.
-			if _, err := tx.Exec(ctx, `UPDATE sessions SET revoked_at = $3
-				WHERE user_id = $1 AND revoked_at IS NULL AND (id = $2 OR mfa_at IS NULL)`, p.User.ID, p.Session.ID, now); err != nil {
+		if tag.RowsAffected() == 0 {
+			// No local credential (a directory user): the code is still
+			// checked here, so it is counted here.
+			if _, err := tx.Exec(ctx, `INSERT INTO external_lockouts AS l (user_id, failed_attempts)
+					VALUES ($1, 1)
+				ON CONFLICT (user_id) DO UPDATE SET failed_attempts = l.failed_attempts + 1, locked_until = NULL`, p.User.ID); err != nil {
 				return err
 			}
 		}
 		actor := audit.UserActor(p.User.ID, p.User.Username)
 		return appendLogin(ctx, tx, audit.Event{
 			Schema: audit.LoginFailed, Org: store.SystemOrgID, Actor: &actor, SessionID: p.Session.ID.String(),
-			Outcome: audit.Failure, Data: map[string]any{"method": "local", "reason": "wrong_code",
-				"locked": locked, "source_ip": c.Address},
+			Outcome: audit.Failure, Data: map[string]any{"method": "local", "reason": "wrong_code", "source_ip": c.Address},
 		})
 	})
-	if locked {
-		s.log.Warn("account locked after repeated failures", "user_id", p.User.ID)
+	if err == nil {
+		if d := s.slow.fail(codeKey(p.User.ID), now, s.cfg.FailureDelay, s.cfg.FailureDelayMax); d > 0 {
+			s.sleep(ctx, d)
+		}
 	}
-	return locked, err
+	return err
 }
 
 // Authenticate resolves a session cookie value. Expired, revoked or

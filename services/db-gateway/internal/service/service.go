@@ -28,6 +28,7 @@ import (
 	"github.com/su2626/bastionos/libs/go/platform/mtls"
 	"github.com/su2626/bastionos/libs/go/platform/objectstore"
 	"github.com/su2626/bastionos/libs/go/platform/openbao"
+	"github.com/su2626/bastionos/libs/go/platform/preauth"
 	"github.com/su2626/bastionos/libs/go/platform/sessionrec"
 	"github.com/su2626/bastionos/libs/go/platform/targetguard"
 	"github.com/su2626/bastionos/services/db-gateway/internal/dbcore"
@@ -280,6 +281,12 @@ func setupListeners(a *app.App, x ext.Extensions, l listeners, src *mtls.Source,
 	// or BASTION_SHUTDOWN_TIMEOUT (ADR-0059).
 	gate := drain.New()
 	a.OnDrain(func(ctx context.Context) { gate.Run(ctx, a.Logger) })
+	// Connections before sign-in are limited per source, as on the SSH
+	// gateway (external test of 2026-12-10, C4), with more room: a client
+	// may open a few connections at once. Each protocol server clears its
+	// sign-in deadline once the client has signed in, which ends the
+	// count. Kubernetes (HTTP, long-lived watches) is left out.
+	signingIn := &preauth.Limiter{PerSource: 32, Burst: 64}
 	listen := func(name, addr, serverTLS string, serve func(context.Context, net.Listener) error) error {
 		var lc net.ListenConfig
 		ln, err := lc.Listen(context.Background(), "tcp", addr)
@@ -287,8 +294,12 @@ func setupListeners(a *app.App, x ext.Extensions, l listeners, src *mtls.Source,
 			return err
 		}
 		a.Logger.Info(name+" listener", "addr", ln.Addr().String(), "server_tls", serverTLS)
+		limited := gate.Listener(ln)
+		if name != "kubernetes" {
+			limited = preauth.Listener(limited, signingIn, a.Logger, name, true)
+		}
 		a.Go(func(ctx context.Context) {
-			if err := serve(ctx, gate.Listener(ln)); err != nil {
+			if err := serve(ctx, limited); err != nil {
 				a.Logger.Error(name+" listener stopped", "error", err.Error())
 			}
 		})

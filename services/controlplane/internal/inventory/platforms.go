@@ -39,8 +39,8 @@ type Platform struct {
 }
 
 var platforms = []Platform{
-	{ID: "linux", DisplayName: "Linux", Category: CategoryHost, Protocols: []Protocol{{"ssh", 22}}, Defaults: 1},
-	{ID: "unix", DisplayName: "Unix", Category: CategoryHost, Protocols: []Protocol{{"ssh", 22}, {"telnet", 23}}, Defaults: 1},
+	{ID: "linux", DisplayName: "Linux", Category: CategoryHost, Protocols: []Protocol{{"ssh", 22}, {"vnc", 5900}}, Defaults: 1},
+	{ID: "unix", DisplayName: "Unix", Category: CategoryHost, Protocols: []Protocol{{"ssh", 22}, {"telnet", 23}, {"vnc", 5900}}, Defaults: 1},
 	{ID: "macos", DisplayName: "macOS", Category: CategoryHost, Protocols: []Protocol{{"ssh", 22}, {"vnc", 5900}}, Defaults: 1},
 	{ID: "windows", DisplayName: "Windows", Category: CategoryHost, Protocols: []Protocol{{"rdp", 3389}, {"ssh", 22}}, Defaults: 1},
 	{ID: "network", DisplayName: "Network device", Category: CategoryNetwork, Protocols: []Protocol{{"ssh", 22}, {"telnet", 23}}, Defaults: 1},

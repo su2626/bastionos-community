@@ -171,6 +171,15 @@ services:
       # Where users reach the console: the redirect URI of single sign-on
       # (ADR-0031). Empty: single sign-on is off.
       BASTION_PUBLIC_URL: ${BASTION_PUBLIC_URL:-}
+      # Proxies whose X-Forwarded-For is believed (ADR-0096): the console's
+      # nginx, the HTTPS front of compose.tls.yaml (Traefik writes its own
+      # header, never the client's) and, in mode proxy, the operator's
+      # reverse proxy, which must overwrite the header too. Without it,
+      # sign-in limits, source rules and the audit would see the console's
+      # nginx instead of the user. Narrow it in .env to the Compose network
+      # and the reverse proxy when the console port is reachable from
+      # other hosts.
+      BASTION_TRUSTED_PROXIES: ${BASTION_TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
       BASTION_DB_PUBLIC_HOST: ${BASTION_DB_PUBLIC_HOST:-}
       BASTION_DB_PUBLIC_PORT: ${BASTION_PG_PORT:-15432}
       BASTION_DB_PUBLIC_MYSQL_PORT: ${BASTION_MYSQL_PORT:-13306}
@@ -306,7 +315,9 @@ services:
       # it is configured with (control plane, OpenBao, object storage,
       # NATS); these are the ones it is not. Add IP addresses, CIDRs or
       # host names of your own, comma-separated.
-      BASTION_TARGET_DENY: ${BASTION_TARGET_DENY:-postgres,valkey}
+      BASTION_TARGET_DENY: ${BASTION_TARGET_DENY:-postgres,valkey,web,ssh-gateway,db-gateway}
+      # The gateway's own addresses and the Docker host (ADR-0119).
+      BASTION_TARGET_DENY_HOST: ${BASTION_TARGET_DENY_HOST:-true}
       BASTION_OPENBAO_AUTH_ROLE: bastionos-ssh-gateway
       BASTION_SSH_HOST_KEY_FILE: /run/secrets/ssh_host_key
       # Every session is recorded: the gateway refuses to start without
@@ -409,7 +420,9 @@ services:
       # it is configured with (control plane, OpenBao, object storage,
       # NATS); these are the ones it is not. Add IP addresses, CIDRs or
       # host names of your own, comma-separated.
-      BASTION_TARGET_DENY: ${BASTION_TARGET_DENY:-postgres,valkey}
+      BASTION_TARGET_DENY: ${BASTION_TARGET_DENY:-postgres,valkey,web,ssh-gateway,db-gateway}
+      # The gateway's own addresses and the Docker host (ADR-0119).
+      BASTION_TARGET_DENY_HOST: ${BASTION_TARGET_DENY_HOST:-true}
       BASTION_OPENBAO_AUTH_ROLE: bastionos-db-gateway
       # The streams of kubectl exec and attach are recorded like SSH
       # sessions (ADR-0084): the gateway refuses to start without object

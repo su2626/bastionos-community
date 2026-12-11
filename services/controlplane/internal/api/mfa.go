@@ -68,12 +68,12 @@ func (s *Server) mfaCaller(ctx context.Context) (auth.Principal, error) {
 }
 
 // codeFailure turns the error of checking a code into its problem. A wrong
-// code counts towards the account lockout (and the per-address attempt
+// code is counted and slows the next answer down (and the per-address attempt
 // limit was already applied); other errors are the server's.
 func (s *Server) codeFailure(ctx context.Context, p auth.Principal, err error) (mfaProblem, error) {
 	switch {
 	case errors.Is(err, mfa.ErrInvalidCode):
-		if _, err := s.Auth.SecondFactorFailed(ctx, p, clientFrom(ctx)); err != nil {
+		if err := s.Auth.SecondFactorFailed(ctx, p, clientFrom(ctx)); err != nil {
 			return mfaProblem{}, err
 		}
 		return errInvalidCode, nil

@@ -427,7 +427,7 @@ func (s *Server) session(ctx context.Context, conn net.Conn, cr *bufio.Reader, g
 		if errors.Is(err, errServerAuth) {
 			fail(codeAuthenticationFailed, msgServerAuth)
 		} else {
-			fail(codeHostUnreachable, msgUnavailable)
+			fail(codeHostUnreachable, targetguard.MessageFor(err, msgUnavailable))
 		}
 		life.End(g, true, targetguard.Reason(err, "server_unreachable"))
 		return

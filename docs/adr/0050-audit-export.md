@@ -64,6 +64,17 @@ numbers become visible in order.
   otherwise. No redirect is followed (it would carry the credentials
   elsewhere). Authentication: basic, bearer token or API key, the secret
   in OpenBao under the system organization, never returned.
+  Amended 2026-12-10 (recette of the future 1.5.6: `postgres:5432` and
+  `openbao:8200` were accepted and dialed): a destination is never a
+  service of the BastionOS stack. Its names (`postgres`, `openbao`,
+  `valkey`, `nats`, `seaweedfs`, `web`, the gateways, guacd, the
+  modules), the hosts of the control plane's settings that point at its
+  services (`BASTION_DATABASE_URL`, `BASTION_OPENBAO_ADDR`,
+  `BASTION_S3_ENDPOINT`, `BASTION_DEPENDENCIES`...) and
+  `BASTION_TARGET_DENY` are refused when a destination is saved (`400`),
+  and the addresses they resolve to when a connection is opened. Loopback,
+  link-local, unspecified and multicast addresses already were. The SMS
+  gateways of ADR-0101 follow the same rule.
 - **Mutual TLS** (added 2026-11-20). A destination may present a client
   certificate, over every TLS transport (HTTPS, Syslog, JetStream
   `tls://`). The chain is kept with the destination, so that the console

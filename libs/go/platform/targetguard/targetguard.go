@@ -50,6 +50,19 @@ func (e *DeniedError) Error() string {
 // Is makes errors.Is(err, ErrDenied) true.
 func (e *DeniedError) Is(target error) bool { return target == ErrDenied }
 
+// Message is what a client is told when the guard refused its target:
+// not that the target cannot be reached now, which is not true.
+const Message = "BastionOS does not connect to the address of this asset (a loopback, link-local or multicast address, or a service of BastionOS itself). Ask an administrator to correct the asset's address."
+
+// MessageFor is Message when err is a refusal of the guard, fallback
+// otherwise.
+func MessageFor(err error, fallback string) string {
+	if errors.Is(err, ErrDenied) {
+		return Message
+	}
+	return fallback
+}
+
 // Reason is ReasonDenied when err is a refusal of the guard, fallback
 // otherwise.
 func Reason(err error, fallback string) string {
@@ -408,6 +421,9 @@ type Settings struct {
 	Deny []string
 	// AllowLoopback is BASTION_TARGET_ALLOW_LOOPBACK.
 	AllowLoopback bool
+	// Host lists the gateway's own addresses and its container host
+	// (BASTION_TARGET_DENY_HOST, hostAddresses), refused as targets.
+	Host []netip.Addr
 }
 
 // New builds a guard from settings. It logs what it refuses, and warns
@@ -422,6 +438,9 @@ func New(s Settings, log *slog.Logger) (*Guard, error) {
 			}
 			_ = g.Deny(a, what)
 		}
+	}
+	for _, ip := range s.Host {
+		_ = g.Deny(ip.String(), "the gateway itself or its container host")
 	}
 	for _, d := range s.Deny {
 		if err := g.Deny(d, "refused by BASTION_TARGET_DENY"); err != nil {
@@ -466,6 +485,11 @@ var internalKeys = []struct{ key, what string }{
 //   - BASTION_TARGET_DENY: more to refuse, a comma-separated list of IP
 //     addresses, CIDRs and host names (the services of the stack the
 //     gateway is not configured with: its database, cache, message bus);
+//   - BASTION_TARGET_DENY_HOST (false; true in the Compose file): refuse
+//     the gateway's own interface addresses (its internal listeners) and
+//     the gateways of its default routes (on a Docker bridge, the host
+//     that runs the stack). Off where a gateway shares the host's network
+//     and its router is a target;
 //   - BASTION_TARGET_ALLOW_LOOPBACK (false): allow targets on the
 //     gateway's loopback. For tests and development only.
 func Setup(cfg interface {
@@ -479,6 +503,9 @@ func Setup(cfg interface {
 		if v := cfg.String(k.key, ""); v != "" {
 			s.Internal[k.what] = append(s.Internal[k.what], v)
 		}
+	}
+	if cfg.Bool("TARGET_DENY_HOST", false) {
+		s.Host = hostAddresses()
 	}
 	for _, item := range cfg.List("DEPENDENCIES") {
 		if name, addr, ok := strings.Cut(item, "="); ok && addr != "" {

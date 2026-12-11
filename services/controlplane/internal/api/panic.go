@@ -122,7 +122,7 @@ func (s *Server) secondFactor(ctx context.Context, p auth.Principal, code *strin
 	proof, err := s.MFA.PrepareCode(ctx, p.User, *code, false)
 	switch {
 	case errors.Is(err, mfa.ErrInvalidCode):
-		if _, err := s.Auth.SecondFactorFailed(ctx, p, clientFrom(ctx)); err != nil {
+		if err := s.Auth.SecondFactorFailed(ctx, p, clientFrom(ctx)); err != nil {
 			return nil, "", nil, err
 		}
 		return nil, "", &panicInvalidCode, nil

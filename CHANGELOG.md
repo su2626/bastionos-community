@@ -10,6 +10,99 @@ How to cut a version: [docs/deployment/RELEASING.md](docs/deployment/RELEASING.m
 
 ## [Unreleased]
 
+## [1.5.7] - 2026-12-11
+
+The fixes of 1.5.6, published: 1.5.6 was tagged but never published,
+its images could not be signed (the public Sigstore log refused the
+signatures). Nothing else changes in BastionOS; read 1.5.6 below for what
+it brings. No migration.
+
+### Changed
+- CI: an image already signed is skipped when a publish is run again, and
+  a refused signature is tried again with a growing wait.
+
+## [1.5.6] - 2026-12-11
+
+Security fixes from the penetration tests and the full test of 2026-12-10.
+No migration. Things that behave differently:
+
+- No account is locked any more after failed sign-ins: each failure is
+  answered more slowly instead.
+- The SSH gateway no longer offers SHA-1, the NIST curves or 2048-bit
+  Diffie-Hellman: very old SSH clients (before OpenSSH 7.4 or PuTTY 0.68)
+  can no longer connect.
+- Linux and Unix assets accept VNC.
+
+### Security
+- Go 1.27.5 and golang.org/x/net 0.64.0 (GO-2026-7052: excessive CPU in
+  the HTTP/2 reverse proxy when forwarding many trailers, reachable through
+  the Kubernetes proxy and the SQL workbench of the database gateway).
+- SQL workbench, data masking: while a masking policy applies, a statement
+  that creates or changes stored code (a function, procedure, trigger,
+  rule, event, aggregate, package or type body) is refused. Its body was
+  not read, and calling the function returned the masked column in clear.
+  A function already in the database can still do so: give the masked
+  account no right to execute the application's functions (ADR-0108).
+- Target address guard (ADR-0119): with Compose, a gateway no longer
+  connects to the console's web server, to the other gateway, to its own
+  addresses or to the Docker host through the bridge: they joined
+  `BASTION_TARGET_DENY`, and `BASTION_TARGET_DENY_HOST=true` refuses the
+  gateway's own addresses and its default route's gateway. An asset
+  pointed at one of them now fails with `target_address_refused`.
+- A database client or the SQL workbench whose asset's address the guard
+  refuses is told so ("BastionOS does not connect to the address of this
+  asset… Ask an administrator to correct the asset's address"), instead of
+  "BastionOS cannot reach the database now. Try again later."
+- The SSH gateway limits connections that have not signed in yet: at most
+  10 at a time and 20 new ones per second per source address (IPv6 per
+  /64), 30 seconds to finish the key exchange and 3 minutes to sign
+  in. A single source can no longer tie up the CPU with key exchanges
+  (DHEat) or hold thousands of idle connections. Refusals are logged once
+  per source and minute, with their count.
+- The database gateway and the native RDP listener limit connections that
+  have not signed in yet per source too (32 at a time for the database
+  gateway, which clients often open several at once, 10 for RDP), with
+  the same rate and logging. Kubernetes is left out. The limiter moves to
+  `libs/go/platform/preauth`, shared by the gateways.
+- No more account lockout: no number of wrong passwords or second-factor
+  codes locks an account, so nobody can lock a known account out. Each
+  failure is answered a little later than the previous one instead
+  (0.5 s more, at most 5 s), counted per username for passwords, whether
+  or not the account exists, and per user for codes, so a new session
+  opened with the password does not start the codes' count again. A lock
+  left by an earlier version no longer applies.
+- The console limits the WebSockets of web terminals and of the SQL
+  workbench per client address: 10 a second (burst 40) and 100 open at
+  once, answered 429 beyond. One client could make the gateway and the
+  control plane check 1,000 tickets a second.
+- Enterprise: an audit export destination or an SMS gateway can no longer
+  be a service of the BastionOS stack itself (its database, OpenBao, cache,
+  message bus, object storage, gateways, console or modules, and
+  `BASTION_TARGET_DENY`): refused when saved, and by address when a
+  connection is opened.
+- SSH gateway: SHA-1 (`diffie-hellman-group14-sha1`, `hmac-sha1`,
+  `hmac-sha1-96`), the MACs without `-etm`,
+  `diffie-hellman-group14-sha256` and the NIST curves
+  (`ecdh-sha2-nistp256`, `-nistp384`, `-nistp521`) are no longer offered. Every SSH client
+  of the last ten years (OpenSSH 7.4, PuTTY 0.68, WinSCP) connects with
+  `curve25519-sha256` or `mlkem768x25519-sha256` and an AEAD cipher.
+
+### Fixed
+- Behind an existing reverse proxy (`BASTION_TLS_MODE=proxy`), the control
+  plane now takes the user's address from `X-Forwarded-For`, as with the
+  built-in HTTPS front. Until now every user appeared with the address of
+  the console's container: in the audit, in source-network rules, and in
+  the sign-in limit of 20 failures a minute, which one client could then
+  exhaust for everyone. `BASTION_TRUSTED_PROXIES` in `.env` narrows the
+  trusted ranges; the reverse proxy must overwrite `X-Forwarded-For` with
+  the client's address (examples in the documentation).
+
+### Changed
+- The Linux and Unix platforms accept VNC (port 5900), like macOS: a Linux
+  desktop is reached through the console without choosing macOS.
+- `scripts/demo-sso.sh` recreates the control plane with the Compose files
+  the stack was started with, so an Enterprise stack stays Enterprise.
+
 ## [1.5.5] - 2026-12-10
 
 No migration, nothing changes in how BastionOS runs.

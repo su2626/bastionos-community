@@ -75,6 +75,17 @@ refused address, or resolves differently from one lookup to the next
   file sets `postgres,valkey`; an unreadable entry keeps the gateway from
   starting.
 
+`BASTION_TARGET_DENY_HOST=true` (amended 2026-12-10) also refuses the
+gateway's own interface addresses, which serve its internal listeners
+(health, metrics, web terminal, SQL workbench), and the gateways of its
+default routes, which on a Docker bridge are the host that runs the
+stack. It is off by default, for a gateway on the host's network whose
+router is a target; the Compose file turns it on and lists `web`,
+`ssh-gateway` and `db-gateway` in `BASTION_TARGET_DENY` besides
+`postgres` and `valkey`. The host's other addresses (its LAN address)
+stay reachable: a firewall rule (Docker's `DOCKER-USER` chain) keeps the
+gateways' containers away from the host's services.
+
 `BASTION_TARGET_ALLOW_LOOPBACK=true` allows targets on the gateway's
 loopback (and no longer refuses the stack's services found there), for
 tests and development on one machine. It is off by default and the

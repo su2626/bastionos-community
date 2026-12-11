@@ -1,4 +1,13 @@
 # Rendered at start by the nginx image entrypoint (envsubst on ${BASTION_*}).
+
+# WebSockets of web terminals and of the SQL workbench, per client address
+# (external test of 2026-12-10, C3): before sign-in, each one costs the
+# gateway and the control plane a ticket check, and one client opened
+# 1,000 a second. 10 a second with a burst of 40, 100 open at once: far
+# above a person opening tabs, even many people behind one address.
+limit_req_zone $binary_remote_addr zone=websockets:10m rate=10r/s;
+limit_conn_zone $binary_remote_addr zone=websocket_conns:10m;
+
 server {
     listen 8080;
     server_name _;
@@ -55,6 +64,10 @@ server {
     # terminal stays open. Only the WebSocket path: /terminal itself is a
     # page of the console, which a reload must get from index.html.
     location = /terminal/ws {
+        limit_req zone=websockets burst=40 nodelay;
+        limit_conn websocket_conns 100;
+        limit_req_status 429;
+        limit_conn_status 429;
         proxy_pass $ssh_gateway_web;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
@@ -71,6 +84,10 @@ server {
     # The SQL workbench (ADR-0073): WebSockets to the database gateway,
     # as for web terminals. /sql itself is a page of the console.
     location = /sql/ws {
+        limit_req zone=websockets burst=40 nodelay;
+        limit_conn websocket_conns 100;
+        limit_req_status 429;
+        limit_conn_status 429;
         proxy_pass $db_gateway_web;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;

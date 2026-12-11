@@ -59,13 +59,3 @@ services:
       start_period: 5s
     depends_on:
       web: {condition: service_started}
-
-  # The client address of sign-in limits, source rules and audit comes from
-  # X-Forwarded-For through the front and the console's nginx. Traefik
-  # never takes that header from a client (it writes its own), and the API
-  # and console ports listen on 127.0.0.1 only, so the private ranges of
-  # the Compose network can be trusted to set it.
-  controlplane:
-    environment:
-      BASTION_TRUSTED_PROXIES: ${BASTION_TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
-

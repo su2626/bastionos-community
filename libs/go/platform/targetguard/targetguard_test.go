@@ -6,6 +6,7 @@ package targetguard
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"strings"
@@ -386,5 +387,17 @@ func TestUnknownDeniedNameDoesNotBlock(t *testing.T) {
 	}
 	if !errors.Is(g.Check("postgres"), ErrDenied) {
 		t.Fatal("the name itself is accepted")
+	}
+}
+
+// A client is told that BastionOS does not connect to the address, not
+// that the database cannot be reached now (recette of 2026-12-10).
+func TestMessageFor(t *testing.T) {
+	refused := fmt.Errorf("dial: %w", &DeniedError{Address: "10.0.0.1", Why: "the BastionOS database"})
+	if got := MessageFor(refused, "unreachable"); got != Message {
+		t.Errorf("refusal: %q", got)
+	}
+	if got := MessageFor(errors.New("connection refused"), "unreachable"); got != "unreachable" {
+		t.Errorf("other error: %q", got)
 	}
 }

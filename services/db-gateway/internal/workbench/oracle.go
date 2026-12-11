@@ -175,7 +175,7 @@ func (o *OracleServer) open(ctx, cctx context.Context, open message) (session, e
 			// know: the client asked for it, as the account.
 			return nil, &gatewayError{oraMsgServerAuth + " The database server says: " + m}
 		}
-		return nil, &gatewayError{oraMsgUnavailable}
+		return nil, &gatewayError{targetguard.MessageFor(err, oraMsgUnavailable)}
 	}
 	if err := o.CP.Start(octx, g); err != nil {
 		cancel()

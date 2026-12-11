@@ -48,6 +48,9 @@ with no plaintext bind, and for directory-disabled accounts to lose access.
   are checked here, so they still count: a user with no local credential
   has their counter and `locked_until` in `external_lockouts`. A locked
   user is refused before the directory is asked (reason `account locked`).
+  Amended 2026-12-10: wrong codes no longer lock anyone (ADR-0019); they
+  are counted in `external_lockouts` and slowed down, and the directory is
+  always asked.
 - **Finding the link at login.** Nothing scopes the transaction to an
   organization at login. A function, `bastionos_user_directory`, reads the
   one link of the user named, under a SELECT-only policy, like

@@ -287,7 +287,7 @@ func (s *Server) session(ctx context.Context, conn net.Conn, g dbcore.Grant, res
 		if errors.Is(err, errServerAuth) || errors.Is(err, errFullAuth) {
 			_ = writePacket(conn, seq, errPacket(erAccessDenied, "28000", msgServerAuth))
 		} else {
-			_ = writePacket(conn, seq, errPacket(erUnknown, "HY000", msgUnavailable))
+			_ = writePacket(conn, seq, errPacket(erUnknown, "HY000", targetguard.MessageFor(err, msgUnavailable)))
 		}
 		life.End(g, true, targetguard.Reason(err, "server_unreachable"))
 		return

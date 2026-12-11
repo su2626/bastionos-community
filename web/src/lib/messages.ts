@@ -759,7 +759,7 @@ export const fr = {
   'mpol.title': 'Masquage des données',
   'mpol.subtitle': '{n} politiques actives',
   'mpol.rule':
-    'L’atelier SQL masque les colonnes nommées ici, même renommées ou calculées, pour les utilisateurs et comptes visés ; la première politique par priorité décide. Les copies (INSERT … SELECT, CREATE … AS…) sont refusées et un compte masqué n’a pas de jeton client. Une vue ou une fonction peut contourner le masquage : donnez un compte en lecture seule, sans droit de créer d’objets.',
+    'L’atelier SQL masque les colonnes nommées ici, même renommées ou calculées, pour les utilisateurs et comptes visés ; la première politique par priorité décide. Les copies (INSERT … SELECT, CREATE … AS…) et la création de fonctions, procédures ou déclencheurs sont refusées, et un compte masqué n’a pas de jeton client. Une fonction qui existe déjà dans la base peut contourner le masquage : donnez un compte en lecture seule, sans droit d’exécuter les fonctions de l’application.',
   'mpol.new': 'nouvelle politique de masquage',
   'mpol.editTitle': 'modifier « {name} »',
   'mpol.priorityHint': '1 à 1000, la plus petite d’abord',
@@ -3957,7 +3957,7 @@ export const en: Record<Key, string> = {
   'mpol.title': 'Data masking',
   'mpol.subtitle': '{n} active policies',
   'mpol.rule':
-    'The SQL workbench masks the columns named here, even renamed or computed, for the users and accounts targeted; the first policy by priority decides. Copies (INSERT … SELECT, CREATE … AS…) are refused and a masked account gets no client token. A view or a function can get around masking: use a read-only account that cannot create objects.',
+    'The SQL workbench masks the columns named here, even renamed or computed, for the users and accounts targeted; the first policy by priority decides. Copies (INSERT … SELECT, CREATE … AS…) and new functions, procedures or triggers are refused, and a masked account gets no client token. A function already in the database can get around masking: use a read-only account that cannot execute the application’s functions.',
   'mpol.new': 'new masking policy',
   'mpol.editTitle': 'edit “{name}”',
   'mpol.priorityHint': '1 to 1000, lowest first',

@@ -46,6 +46,7 @@ func newTestAPI(t *testing.T) *testAPI {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	cfg := auth.DefaultConfig()
 	cfg.AttemptsPerMinute = 1000
+	cfg.FailureDelay = 0 // the slowdown is auth's tests' business
 	svc, err := auth.New(t.Context(), db, cfg, log)
 	if err != nil {
 		t.Fatal(err)

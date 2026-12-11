@@ -30,7 +30,7 @@ type Authenticator interface {
 	Logout(ctx context.Context, sess auth.Session) error
 	CompleteMFA(ctx context.Context, p auth.Principal, c auth.Client, method string,
 		proof func(ctx context.Context, tx pgx.Tx) error) (string, auth.Principal, error)
-	SecondFactorFailed(ctx context.Context, p auth.Principal, c auth.Client) (bool, error)
+	SecondFactorFailed(ctx context.Context, p auth.Principal, c auth.Client) error
 	AllowAttempt(c auth.Client) bool
 	Attempt(c auth.Client) (auth.Attempt, bool)
 	Pending(a auth.Attempt)

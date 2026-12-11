@@ -34,6 +34,7 @@ import (
 	"github.com/su2626/bastionos/libs/go/platform/mtls"
 	"github.com/su2626/bastionos/libs/go/platform/objectstore"
 	"github.com/su2626/bastionos/libs/go/platform/openbao"
+	"github.com/su2626/bastionos/libs/go/platform/preauth"
 	"github.com/su2626/bastionos/libs/go/platform/targetguard"
 	"github.com/su2626/bastionos/services/ssh-gateway/internal/ext"
 	"github.com/su2626/bastionos/services/ssh-gateway/internal/proxy"
@@ -318,7 +319,9 @@ func setupSSH(a *app.App, x ext.Extensions, keyFile string, src *mtls.Source, in
 		}
 		a.Logger.Info("rdp listener", "addr", rl.Addr().String())
 		a.Go(func(ctx context.Context) {
-			if err := srv.ServeRDP(ctx, gate.Listener(rl)); err != nil {
+			// Connections before sign-in are limited per source, as for
+			// SSH (external test of 2026-12-10, C4).
+			if err := srv.ServeRDP(ctx, preauth.Listener(gate.Listener(rl), &preauth.Limiter{}, a.Logger, "rdp", false)); err != nil {
 				a.Logger.Error("rdp listener stopped", "error", err.Error())
 			}
 		})

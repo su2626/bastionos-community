@@ -44,7 +44,8 @@ cleanup() {
   "${compose[@]}" unpause openbao >/dev/null 2>&1 || true
   # Every component back, with the default delay.
   env -u BASTION_CONNECTION_LOST_AFTER -u BASTION_SSH_CONTROLPLANE_LOSS_LIMIT "${compose[@]}" up -d --no-build --wait --wait-timeout 180 \
-    postgres nats seaweedfs controlplane controlplane-2 ssh-gateway ssh-gateway-2 db-gateway db-gateway-2 web >/dev/null 2>&1 || true
+    postgres nats seaweedfs controlplane controlplane-2 ssh-gateway ssh-gateway-2 guacd guacd-2 db-gateway db-gateway-2 web \
+    >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -52,8 +53,12 @@ export BASTION_CONNECTION_LOST_AFTER=2m
 # The gateways end a session whose heartbeats go unanswered after 1 minute
 # instead of 15, one less than the delay above, as by default.
 export BASTION_SSH_CONTROLPLANE_LOSS_LIMIT=1m
+# guacd and guacd-2 are named: each lives in its gateway's network namespace
+# (network_mode: service:...), so a gateway recreated here (its settings
+# changed) must take its guacd along, or guacd-2 keeps the namespace of a
+# container that is gone and cannot start again.
 "${compose[@]}" up -d --no-build --wait --wait-timeout 180 controlplane controlplane-2 ssh-gateway ssh-gateway-2 \
-  db-gateway db-gateway-2 web ssh-target pg-target
+  guacd guacd-2 db-gateway db-gateway-2 web ssh-target pg-target
 
 export BASTION_E2E_API="http://127.0.0.1:${BASTION_API_PORT:-8080}"
 export BASTION_E2E_SSH="127.0.0.1:${BASTION_SSH_PORT:-2222}"

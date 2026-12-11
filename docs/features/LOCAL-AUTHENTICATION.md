@@ -33,7 +33,7 @@ session's token in `X-CSRF-Token` (`403 CSRF_FAILED`).
 | Hash | Argon2id, 64 MiB, 3 passes, 4 lanes, 16-byte salt, PHC string; upgraded at login when the parameters are raised |
 | Concurrency | 2 hashes at once per replica; a login waiting more than 5 s gets `503` |
 | Password policy | 12 to 256 characters, no control characters, not the username, not a common password; no composition rule, no expiry |
-| Lockout | 10 consecutive failures lock the account for 15 minutes; reset by a successful login or a password change |
+| Lockout | None: no number of failures locks an account. Each failure slows the next refusal by 0.5 s more (at most 5 s): per username for passwords, whether or not the account exists; per user for second-factor codes, across sessions; forgotten after a success or an hour without failure |
 | Rate limit | 20 failed sign-in attempts a minute per client address and replica (`BASTION_LOGIN_ATTEMPTS_PER_MINUTE`); an IPv6 client is counted by its /64, the audit keeps the full address; a successful sign-in, second factor or single sign-on is not counted |
 | Session | 32 random bytes in the cookie, SHA-256 in the database; idle 30 min (`BASTION_SESSION_IDLE_TIMEOUT`), absolute 12 h (`BASTION_SESSION_MAX_LIFETIME`) |
 | Revocation | Logout; password change (all sessions); disabling the user (all sessions, not revived by re-enabling). A password change and disabling the user also revoke the user's database connection tokens and delete their unredeemed terminal tickets, in every organization |
@@ -65,7 +65,7 @@ set` warning; restrict who can run it to the operators of the database.
 
 | Threat | Mitigation |
 |---|---|
-| Credential stuffing, guessing (T1) | Lockout, address rate limit, common-password list, Argon2id cost |
+| Credential stuffing, guessing (T1) | Slowdown per username, address rate limit, second factor, common-password list, Argon2id cost |
 | Account enumeration | Identical `401` and identical work for every failure |
 | Organization administrator taking over a shared account | Setting a password of a user who belongs to another organization (disabled ones included, migration 0021) needs `installation:users:write` |
 | Database theft | No password, only Argon2id hashes; no session token, only SHA-256 |
@@ -74,7 +74,7 @@ set` warning; restrict who can run it to the operators of the database.
 | Cookie injection from a sibling subdomain | `__Host-` prefix: host-only, Secure, Path=/ |
 | Memory exhaustion through logins | Bounded hashing concurrency, bounded wait, 1 MiB body cap |
 | Spoofed client address | `X-Forwarded-For` honoured only from trusted proxies |
-| Lockout used for denial of service | Break-glass command; lockout is temporary |
+| Lockout used for denial of service | No lockout; the slowdown delays an answer by 5 s at most |
 
 ## 6. Acceptance criteria and tests
 
@@ -84,7 +84,7 @@ set` warning; restrict who can run it to the operators of the database.
 | Policy | `auth.TestPolicy`, `TestSetPasswordPolicy` |
 | Login, session lookup, logout; token not stored | `auth.TestLoginAndSession` |
 | Failures indistinguishable | `auth.TestLoginFailuresLookAlike`, `api.TestLoginErrors` |
-| Lockout and reset | `auth.TestLockout` |
+| No lockout, slowdown | `auth.TestNoLockout`, `auth.TestSlowdown`, `auth.TestSecondFactorSlowdown`, `auth.TestDirectoryUserSecondFactorNoLockout` |
 | Rate limit | `auth.TestRateLimit`, `TestLimiter`, `TestLimiterKey` |
 | Idle and absolute expiry | `auth.TestSessionLifetime` |
 | Revocation on password change and disable, including a disable racing a login | `auth.TestRevocation`, `TestLoginRacingDisable` |

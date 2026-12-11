@@ -401,7 +401,9 @@ people sign in with their directory password, and Dex sends their groups.
 The script writes Dex's configuration and a random client secret once, in
 `deploy/compose/.secrets/demo-sso/` (git-ignored). It restarts the control
 plane with `BASTION_PUBLIC_URL` (default `http://127.0.0.1:${BASTION_WEB_PORT}`)
-and `BASTION_SSO_ALLOW_HTTP_ISSUERS=true`, then restarts the console's proxy,
+and `BASTION_SSO_ALLOW_HTTP_ISSUERS=true`, with the Compose files the
+running stack was started with (`compose.enterprise.yaml` and the others:
+single sign-on is an Enterprise feature), then restarts the console's proxy,
 which looks up the control plane only once, when it starts. Last, it prints the values, naming the files that hold the secrets
 rather than printing them. `scripts/demo-sso.sh --print` prints them again. Never deploy it.
 

@@ -34,6 +34,7 @@ import (
 	"github.com/su2626/bastionos/libs/go/platform/cmdpolicy"
 	"github.com/su2626/bastionos/libs/go/platform/drain"
 	"github.com/su2626/bastionos/libs/go/platform/openbao"
+	"github.com/su2626/bastionos/libs/go/platform/preauth"
 	"github.com/su2626/bastionos/libs/go/platform/targetguard"
 )
 
@@ -96,6 +97,7 @@ type Server struct {
 
 	signInAttempt time.Duration // tests shorten the 2-minute attempt
 	wg            sync.WaitGroup
+	preauth       preauth.Limiter
 }
 
 // Messages shown to the user. They never say why access was refused.
@@ -316,19 +318,46 @@ func (s *Server) ServeRelayed(ctx context.Context, nc net.Conn, client, relay st
 // relay ("" when directly).
 func (s *Server) serve(ctx context.Context, nc net.Conn, client, relay string) {
 	defer func() { _ = nc.Close() }()
+	// A source with too many connections still signing in, or opening
+	// them too fast, gets none (PT5-SSH-02).
+	// One line per source and minute, with the count (C1 of 10/12).
+	if ok, n := s.preauth.Acquire(client); !ok {
+		if n > 0 {
+			s.Log.Info("ssh connections refused: too many from this source before sign-in",
+				"client_address", client, "relay_id", relay, "refused", n)
+		}
+		return
+	}
+	preauth := true
+	releasePreauth := func() {
+		if preauth {
+			preauth = false
+			s.preauth.Release(client)
+		}
+	}
+	defer releasePreauth()
 	c := &conn{s: s, client: client, relay: relay}
 	cfg := &ssh.ServerConfig{
+		Config:                      sshAlgorithms(),
 		KeyboardInteractiveCallback: c.authenticate,
 		MaxAuthTries:                3,
 		ServerVersion:               "SSH-2.0-BastionOS",
+		// Called once the key exchange is done, when the client first
+		// asks to sign in: from there, the sign-in has its own time.
+		BannerCallback: func(ssh.ConnMetadata) string {
+			_ = nc.SetDeadline(time.Now().Add(signInTimeout))
+			return ""
+		},
 	}
 	cfg.AddHostKey(s.HostKey)
-	// The whole sign-in must finish in time, and a gateway that stops
-	// interrupts it so that its sessions are revoked before it exits.
-	_ = nc.SetDeadline(time.Now().Add(3 * time.Minute))
+	// The key exchange must finish in kexTimeout, the sign-in in
+	// signInTimeout; a gateway that stops interrupts it so that its
+	// sessions are revoked before it exits.
+	_ = nc.SetDeadline(time.Now().Add(kexTimeout))
 	stopHandshake := context.AfterFunc(ctx, func() { _ = nc.Close() })
 	sc, chans, reqs, err := ssh.NewServerConn(nc, cfg)
 	stopHandshake()
+	releasePreauth()
 	if err != nil {
 		if c.granted {
 			// Authorized but the handshake did not complete.

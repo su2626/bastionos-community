@@ -271,6 +271,7 @@ type fixture struct {
 	iam   *iam.Store
 	db    *store.DB
 	clock time.Time
+	slept []time.Duration
 	alice iam.User
 }
 
@@ -287,6 +288,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 	f := &fixture{svc: svc, iam: iam.New(db), db: db, clock: time.Date(2030, 1, 1, 8, 0, 0, 0, time.UTC)}
 	svc.now = func() time.Time { return f.clock }
+	svc.sleep = func(_ context.Context, d time.Duration) { f.slept = append(f.slept, d) }
 	f.alice, err = f.iam.CreateMember(t.Context(), store.SystemOrgID, iam.UserCreate{Username: "alice", DisplayName: "Alice"})
 	if err != nil {
 		t.Fatal(err)
@@ -370,36 +372,71 @@ func TestLoginFailuresLookAlike(t *testing.T) {
 	}
 }
 
-func TestLockout(t *testing.T) {
+// No number of wrong passwords locks an account (recette of 2026-12-10):
+// the right password still opens it at once, and an earlier version's lock
+// is ignored and cleared.
+func TestNoLockout(t *testing.T) {
 	f := newFixture(t)
-	for i := range f.svc.cfg.LockoutThreshold {
+	if f.svc.cfg.FailureDelay != 500*time.Millisecond || f.svc.cfg.FailureDelayMax != 5*time.Second {
+		t.Fatalf("defaults %v %v", f.svc.cfg.FailureDelay, f.svc.cfg.FailureDelayMax)
+	}
+	for i := range 100 {
 		if _, err := f.login(t, "alice", "wrong password!!"); !errors.Is(err, ErrInvalidCredentials) {
 			t.Fatalf("attempt %d: %v", i, err)
 		}
 	}
-	if _, err := f.login(t, "alice", alicePassword); !errors.Is(err, ErrInvalidCredentials) {
-		t.Fatalf("locked account accepted the right password: %v", err)
-	}
-	f.clock = f.clock.Add(f.svc.cfg.LockoutDuration)
 	if _, err := f.login(t, "alice", alicePassword); err != nil {
-		t.Fatalf("after lockout: %v", err)
+		t.Fatalf("right password after 100 failures: %v", err)
 	}
-	// Success resets the counter.
-	for range f.svc.cfg.LockoutThreshold - 1 {
-		_, _ = f.login(t, "alice", "wrong password!!")
-	}
-	if _, err := f.login(t, "alice", alicePassword); err != nil {
-		t.Fatalf("counter not reset: %v", err)
-	}
-	// An administrator's password reset unlocks immediately.
-	for range f.svc.cfg.LockoutThreshold {
-		_, _ = f.login(t, "alice", "wrong password!!")
-	}
-	if err := f.svc.SetPassword(t.Context(), f.alice, "another long password"); err != nil {
+	// A lock left by an earlier version locks nothing, and the next
+	// failure clears it.
+	ctx := t.Context()
+	if err := f.db.InSystem(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, "UPDATE local_credentials SET failed_attempts = 30, locked_until = $2 WHERE user_id = $1",
+			f.alice.ID, f.clock.Add(time.Hour))
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.login(t, "alice", "another long password"); err != nil {
-		t.Fatalf("after reset: %v", err)
+	_, _ = f.login(t, "alice", "wrong password!!")
+	var until *time.Time
+	if err := f.db.InSystem(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, "SELECT locked_until FROM local_credentials WHERE user_id = $1", f.alice.ID).Scan(&until)
+	}); err != nil || until != nil {
+		t.Fatalf("old lock: %v, %v", until, err)
+	}
+	if _, err := f.login(t, "alice", alicePassword); err != nil {
+		t.Fatalf("right password: %v", err)
+	}
+}
+
+func TestSlowdown(t *testing.T) {
+	f := newFixture(t)
+	for range 12 {
+		_, _ = f.login(t, "alice", "wrong password!!")
+	}
+	for i, d := range f.slept {
+		if want := min(time.Duration(i+1)*f.svc.cfg.FailureDelay, f.svc.cfg.FailureDelayMax); d != want {
+			t.Fatalf("failure %d waited %v, want %v", i+1, d, want)
+		}
+	}
+	// An unknown username is slowed the same way: the delay tells nothing.
+	f.slept = nil
+	_, _ = f.login(t, "nobody", "wrong password!!")
+	_, _ = f.login(t, "nobody", "wrong password!!")
+	if len(f.slept) != 2 || f.slept[1] != 2*f.svc.cfg.FailureDelay {
+		t.Fatalf("unknown user: %v", f.slept)
+	}
+	// A successful login ends the slowdown; so does an hour without failure.
+	f.slept = nil
+	if _, err := f.login(t, "alice", alicePassword); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.login(t, "alice", "wrong password!!")
+	f.clock = f.clock.Add(slowdownForget)
+	_, _ = f.login(t, "nobody", "wrong password!!")
+	if len(f.slept) != 2 || f.slept[0] != f.svc.cfg.FailureDelay || f.slept[1] != f.svc.cfg.FailureDelay {
+		t.Fatalf("after success or an hour: %v", f.slept)
 	}
 }
 
@@ -637,9 +674,9 @@ func TestLoginThroughDirectory(t *testing.T) {
 	}
 }
 
-// A directory user has no local credential, yet wrong second-factor codes
-// still lock them out: the lock is checked before the directory is asked.
-func TestDirectoryUserSecondFactorLockout(t *testing.T) {
+// A directory user has no local credential: wrong second-factor codes are
+// counted in external_lockouts and slowed down, but never lock them out.
+func TestDirectoryUserSecondFactorNoLockout(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
 	dan, err := f.iam.CreateMember(ctx, store.SystemOrgID, iam.UserCreate{Username: "dan", DisplayName: "Dan"})
@@ -658,25 +695,24 @@ func TestDirectoryUserSecondFactorLockout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var locked bool
-	for i := range f.svc.cfg.LockoutThreshold {
-		if locked, err = f.svc.SecondFactorFailed(ctx, p, client); err != nil {
+	f.slept = nil
+	for range 40 {
+		if err := f.svc.SecondFactorFailed(ctx, p, client); err != nil {
 			t.Fatal(err)
 		}
-		if locked != (i == f.svc.cfg.LockoutThreshold-1) {
-			t.Fatalf("code %d: locked %v", i, locked)
-		}
+	}
+	if len(f.slept) != 40 || f.slept[39] != f.svc.cfg.FailureDelayMax {
+		t.Fatalf("code delays %v", f.slept)
+	}
+	var n int
+	if err := f.db.InSystem(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, "SELECT failed_attempts FROM external_lockouts WHERE user_id = $1", dan.ID).Scan(&n)
+	}); err != nil || n != 40 {
+		t.Fatalf("counted %d, %v", n, err)
 	}
 	asked = 0
-	if _, _, err := f.svc.Login(ctx, "dan", "directory password", client); !errors.Is(err, ErrInvalidCredentials) {
-		t.Fatalf("locked directory user: %v", err)
-	}
-	if asked != 0 {
-		t.Errorf("the directory was asked %d times during the lockout", asked)
-	}
-	f.clock = f.clock.Add(f.svc.cfg.LockoutDuration)
 	if _, _, err := f.svc.Login(ctx, "dan", "directory password", client); err != nil || asked != 1 {
-		t.Fatalf("after lockout: %v (asked %d)", err, asked)
+		t.Fatalf("after 40 wrong codes: %v (asked %d)", err, asked)
 	}
 }
 
@@ -822,5 +858,40 @@ func TestLimiterSaturatedGlobalLimit(t *testing.T) {
 	// Every counter ends with its window.
 	if _, ok := l.allow("192.0.2.1", later.Add(time.Minute)); !ok {
 		t.Error("limited past the window")
+	}
+}
+
+// Wrong codes never lock the account (recette of 2026-12-10), but each
+// one waits longer, and the count is kept by user (C2 of 2026-12-10): a
+// new session opened with the password goes on where the last one was.
+// The right code ends it.
+func TestSecondFactorSlowdown(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	// A code is asked at every sign-in (RADIUS, ADR-0102).
+	f.svc.RemoteFactor = func(context.Context) (bool, error) { return true, nil }
+	_, p, err := f.svc.Login(ctx, "alice", alicePassword, client)
+	if err != nil || p.MFA != MFAVerify {
+		t.Fatalf("%q, %v", p.MFA, err)
+	}
+	f.slept = nil
+	for range 3 {
+		if err := f.svc.SecondFactorFailed(ctx, p, client); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, p, err = f.svc.Login(ctx, "alice", alicePassword, client)
+	if err != nil || p.MFA != MFAVerify {
+		t.Fatalf("after 3 wrong codes: %q, %v", p.MFA, err)
+	}
+	if err := f.svc.SecondFactorFailed(ctx, p, client); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.slept) != 4 || f.slept[3] != 4*f.svc.cfg.FailureDelay {
+		t.Fatalf("code delays %v", f.slept)
+	}
+	// The password's own count is apart: the logins above were right.
+	if f.svc.slow.fail(passwordKey("alice"), f.clock, time.Second, time.Hour) != time.Second {
+		t.Fatal("a wrong code counted against the password")
 	}
 }

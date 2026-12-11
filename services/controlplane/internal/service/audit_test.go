@@ -102,7 +102,7 @@ func TestAuditTrail(t *testing.T) {
 				t.Errorf("failed login event: %+v", it.Envelope)
 			}
 			// A wrong password is recorded with the counter it changed.
-			if it.Envelope.Data["reason"] == "wrong_password" && (it.Envelope.Data["locked"] != false || it.Envelope.Actor.Display != "root") {
+			if it.Envelope.Data["reason"] == "wrong_password" && it.Envelope.Actor.Display != "root" {
 				t.Errorf("wrong password event: %+v", it.Envelope)
 			}
 		}

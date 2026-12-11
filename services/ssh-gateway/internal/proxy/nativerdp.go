@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/su2626/bastionos/libs/go/platform/drain"
+	"github.com/su2626/bastionos/libs/go/platform/preauth"
 	"github.com/su2626/bastionos/services/ssh-gateway/internal/guac"
 	"github.com/su2626/bastionos/services/ssh-gateway/internal/guacdisplay"
 	"github.com/su2626/bastionos/services/ssh-gateway/internal/keymap"
@@ -145,6 +146,9 @@ func (s *Server) nativeRDP(ctx context.Context, nc net.Conn) {
 		rc.Disconnect(rdpRefusal(code))
 		return
 	}
+	// Signed in: the connection no longer counts against its source's
+	// limit before sign-in (preauth.Listener in the service).
+	preauth.Done(nc)
 	log := s.Log.With("connection_id", g.ID, "channel", 1, "client", "native")
 	switch {
 	case g.Mode != "rdp" && g.Mode != "vnc":

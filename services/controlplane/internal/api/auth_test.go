@@ -83,8 +83,8 @@ func (f *fakeAuth) CompleteMFA(context.Context, auth.Principal, auth.Client, str
 	return "", auth.Principal{}, errors.New("not faked")
 }
 
-func (f *fakeAuth) SecondFactorFailed(context.Context, auth.Principal, auth.Client) (bool, error) {
-	return false, nil
+func (f *fakeAuth) SecondFactorFailed(context.Context, auth.Principal, auth.Client) error {
+	return nil
 }
 
 func (f *fakeAuth) OpenExternal(context.Context, iam.User, string, bool, map[string]any, auth.Client) (string, auth.Principal, error) {

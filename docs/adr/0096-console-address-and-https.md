@@ -52,7 +52,9 @@ the certificate must carry.
     an unattended trial install works without any external dependency.
   - `proxy`: the customer's reverse proxy carries the certificate, as
     before (ADR-0095): the console URL and port are asked, no front is
-    started.
+    started. The control plane trusts the same private ranges, so the
+    customer's proxy must overwrite `X-Forwarded-For` with the client's
+    address; `BASTION_TRUSTED_PROXIES` narrows them.
 - Certificates and the DNS credentials live in `.secrets/tls`, so the
   backup (ADR-0055) carries them; Let's Encrypt certificates are issued
   again after a restore. Traefik runs without any capability, as the

@@ -379,7 +379,7 @@ func (s *Server) session(ctx context.Context, conn net.Conn, cr *bufio.Reader, g
 		if errors.Is(err, errServerAuth) {
 			_ = writeError(conn, msgServerAuth)
 		} else {
-			_ = writeError(conn, msgUnavailable)
+			_ = writeError(conn, "ERR "+targetguard.MessageFor(err, strings.TrimPrefix(msgUnavailable, "ERR ")))
 		}
 		life.End(g, true, targetguard.Reason(err, "server_unreachable"))
 		return

@@ -243,7 +243,7 @@ func (s *Server) session(ctx context.Context, conn net.Conn, g Grant, params map
 		if errors.Is(err, errServerAuth) {
 			refuse(conn, stateAuthSpec, "BastionOS could not sign in to the database with this account.")
 		} else {
-			refuse(conn, stateUnavail, msgUnavailable)
+			refuse(conn, stateUnavail, targetguard.MessageFor(err, msgUnavailable))
 		}
 		s.end(g, true, targetguard.Reason(err, "server_unreachable"))
 		return

@@ -813,7 +813,8 @@ jobs:
     # private; making them public is done by hand in the package settings.
     name: publish images (ghcr.io)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Room for the signatures' retries below.
+    timeout-minutes: 60
     needs: [go, web, deploy-config, openbao, api-contract, images, release-check]
     # release-check runs on tags only: skipped on main, which must not stop
     # the publish of main.
@@ -984,14 +985,32 @@ jobs:
                 | python3 -c 'import json, sys; sys.stdout.write(json.load(sys.stdin)["value"])' 2>/dev/null > "$idtoken" )
             [ -s "$idtoken" ] || { echo "::error::no OIDC identity token for cosign"; return 1; }
           }
-          while read -r ref; do
-            fetch_idtoken
-            docker run --rm --user "$(id -u):$(id -g)" --tmpfs /tmp -e HOME=/tmp -e DOCKER_CONFIG=/docker -v "$DOCKER_CONFIG:/docker:ro" \
-              -v "$idtoken:/idtoken:ro" \
-              "$COSIGN_IMAGE" sign --yes --identity-token /idtoken "$ref"
+          verify() {
             docker run --rm --user "$(id -u):$(id -g)" --tmpfs /tmp -e HOME=/tmp -e DOCKER_CONFIG=/docker -v "$DOCKER_CONFIG:/docker:ro" \
               "$COSIGN_IMAGE" verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-              --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/ci.yml@$GITHUB_REF" "$ref" >/dev/null
+              --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/ci.yml@$GITHUB_REF" "$1" >/dev/null 2>&1
+          }
+          # Rekor sometimes refuses an entry for a while (2026-12-11: two
+          # runs in a row): an image already signed by this workflow and
+          # ref (a re-run) is skipped, and a failed signature is tried
+          # again with a growing wait, about 15 minutes in all, with a new
+          # identity token each time.
+          while read -r ref; do
+            if verify "$ref"; then echo "already signed: $ref"; continue; fi
+            signed=
+            for wait in 0 30 60 120 240 420; do
+              sleep "$wait"
+              fetch_idtoken
+              if docker run --rm --user "$(id -u):$(id -g)" --tmpfs /tmp -e HOME=/tmp -e DOCKER_CONFIG=/docker -v "$DOCKER_CONFIG:/docker:ro" \
+                -v "$idtoken:/idtoken:ro" \
+                "$COSIGN_IMAGE" sign --yes --identity-token /idtoken "$ref"; then
+                signed=1
+                break
+              fi
+              echo "::warning::signing $ref failed, trying again"
+            done
+            [ -n "$signed" ] || { echo "::error::could not sign $ref"; exit 1; }
+            verify "$ref" || { echo "::error::signature of $ref does not verify"; exit 1; }
           done < "$RUNNER_TEMP/pushed-$GITHUB_RUN_ID.txt"
           echo "Signed with cosign (keyless): \`https://github.com/$GITHUB_REPOSITORY/.github/workflows/ci.yml@$GITHUB_REF\`" >> "$GITHUB_STEP_SUMMARY"
       - name: clean up credentials and local tags

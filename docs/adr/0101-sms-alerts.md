@@ -97,6 +97,7 @@ The provider is a setting, not a dependency of the product:
 - `http`: a generic HTTPS gateway, for a Swiss or European operator
   (Swisscom Enterprise SMS, ASPSMS, Infomaniak, seven.io…) or the
   customer's own gateway: an `https://` URL (`http://` on loopback only),
+  never a service of the BastionOS stack (amended 2026-12-10, ADR-0050),
   JSON or form body built from a template with `{{to}}`, `{{from}}`,
   `{{message}}` (each escaped for the body's type), and the secret sent as
   `Authorization: Bearer`, as a named header, or as HTTP basic auth with a

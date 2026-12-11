@@ -7,7 +7,7 @@
 // control plane session opened for them through this API (password, then
 // second factor), whose token the gateway holds for the life of the SSH
 // connection and revokes at its end. Users and their failures go through
-// the same lockout, rate limits and audit trail as the web console.
+// the same slowdown, rate limits and audit trail as the web console.
 package gatewayapi
 
 import (
@@ -716,8 +716,8 @@ func (h *Handler) secondFactor(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case errors.Is(err, mfa.ErrInvalidCode):
-		// Counts towards the account lockout, like a wrong password.
-		if _, err := h.Auth.SecondFactorFailed(ctx, p, c); err != nil {
+		// Counted and slowed down, like a wrong password.
+		if err := h.Auth.SecondFactorFailed(ctx, p, c); err != nil {
 			h.internal(w, err)
 			return
 		}

@@ -60,7 +60,10 @@ func TestAdminSetPassword(t *testing.T) {
 		t.Error("unknown organization accepted")
 	}
 
-	svc, err := auth.New(ctx, db, auth.DefaultConfig(), log)
+	cfg := auth.DefaultConfig()
+	cfg.FailureDelay = 0 // the failures below, without waiting
+	cfg.AttemptsPerMinute = 100
+	svc, err := auth.New(ctx, db, cfg, log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,8 +106,8 @@ func TestAdminSetPassword(t *testing.T) {
 		t.Fatalf("session: %d %s", rec.Code, rec.Body)
 	}
 
-	// Lock and disable the account, then recover it with the command.
-	for range 10 {
+	// Fail and disable the account, then recover it with the command.
+	for range 30 {
 		login("wrong password!!")
 	}
 	user, err := dir.GetUserByUsername(ctx, "admin")

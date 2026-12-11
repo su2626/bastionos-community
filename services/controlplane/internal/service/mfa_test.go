@@ -185,23 +185,24 @@ func TestAdministratorsEnrolAndSignInWithTOTP(t *testing.T) {
 		t.Fatalf("status %v", st)
 	}
 
-	// Wrong codes count towards the lockout: the session ends with it, and
-	// so does any other session still waiting for its second factor.
+	// Wrong codes never lock the account (recette of 2026-12-10): they are
+	// counted and slowed down, and the right code still opens a session,
+	// in this one or another.
 	other := a.loginState(t, "root", "verify")
-	var last *httptest.ResponseRecorder
-	for range 12 {
+	for range 40 {
 		// Recovery-code shaped: refused when its use commits, which must
 		// still count against the user.
-		last = partial.do(http.MethodPost, "/api/v1/auth/mfa/verify", `{"code":"aaaa-bbbb-cccc-dddd"}`)
-		if last.Code != http.StatusUnauthorized || strings.Contains(last.Body.String(), "UNAUTHENTICATED") {
-			break
-		}
+		expect(t, partial.do(http.MethodPost, "/api/v1/auth/mfa/verify", `{"code":"aaaa-bbbb-cccc-dddd"}`), http.StatusUnauthorized, "INVALID_CODE")
 	}
-	expect(t, last, http.StatusUnauthorized, "UNAUTHENTICATED")
-	expect(t, other.do(http.MethodPost, "/api/v1/auth/mfa/verify", `{"code":"`+conf.Codes[1]+`"}`), http.StatusUnauthorized, "UNAUTHENTICATED")
+	var failed int
+	if err := a.db.InSystem(t.Context(), func(tx pgx.Tx) error {
+		return tx.QueryRow(t.Context(), "SELECT failed_attempts FROM local_credentials lc JOIN users u ON u.id = lc.user_id WHERE u.username = 'root'").Scan(&failed)
+	}); err != nil || failed < 40 {
+		t.Fatalf("wrong codes counted: %d, %v", failed, err)
+	}
+	expect(t, other.do(http.MethodPost, "/api/v1/auth/mfa/verify", `{"code":"`+conf.Codes[1]+`"}`), http.StatusOK, "")
 	expect(t, full.do(http.MethodGet, "/api/v1/orgs", ""), http.StatusOK, "")
-	rec = a.do(nil, http.MethodPost, "/api/v1/auth/login", `{"username":"root","password":"password of root"}`, nil)
-	expect(t, rec, http.StatusUnauthorized, "INVALID_CREDENTIALS")
+	expect(t, a.do(nil, http.MethodPost, "/api/v1/auth/login", `{"username":"root","password":"password of root"}`, nil), http.StatusOK, "")
 }
 
 func TestUsersManageTheirOwnTOTP(t *testing.T) {
