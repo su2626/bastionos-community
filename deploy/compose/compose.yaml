@@ -242,7 +242,7 @@ services:
   # plane's OpenBao identity.
   audit-retention:
     <<: *hardened
-    restart: on-failure
+    restart: unless-stopped
     image: ${BASTION_REGISTRY:-bastionos}/controlplane:${BASTION_VERSION:-dev}
     command: ["audit", "purge", "--older-than", "${BASTION_AUDIT_RETENTION:-400d}", "--apply", "--repeat", "24h"]
     environment:
@@ -269,7 +269,7 @@ services:
   # deletes recordings for good.
   recording-retention:
     <<: *hardened
-    restart: on-failure
+    restart: unless-stopped
     image: ${BASTION_REGISTRY:-bastionos}/controlplane:${BASTION_VERSION:-dev}
     command: ["recordings", "purge", "--older-than", "${BASTION_RECORDING_RETENTION:-off}", "--apply", "--repeat", "24h"]
     environment:

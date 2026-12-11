@@ -227,7 +227,7 @@ func (s *Server) handle(ctx context.Context, raw net.Conn) {
 		case "UNAUTHENTICATED":
 			_ = writePacket(conn, seq, errPacket(erAccessDenied, "28000", msgToken))
 		case "ACCESS_DENIED", "TARGET_NOT_FOUND":
-			_ = writePacket(conn, seq, errPacket(erAccessDenied, "28000", msgDenied))
+			_ = writePacket(conn, seq, errPacket(erAccessDenied, "28000", dbcore.Denied(err, msgDenied)))
 		default:
 			s.Log.Warn("mysql connection not decided", "client_address", client, "error", err.Error())
 			_ = writePacket(conn, seq, errPacket(erUnknown, "HY000", msgUnavailable))

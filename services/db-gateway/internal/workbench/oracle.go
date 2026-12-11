@@ -124,7 +124,7 @@ func (o *OracleServer) open(ctx, cctx context.Context, open message) (session, e
 		case "UNAUTHENTICATED":
 			return nil, &gatewayError{oraMsgToken}
 		case "ACCESS_DENIED", "TARGET_NOT_FOUND":
-			return nil, &gatewayError{oraMsgDenied}
+			return nil, &gatewayError{dbcore.Denied(err, oraMsgDenied)}
 		}
 		o.Log.Warn("oracle workbench session not decided", "error", err.Error())
 		return nil, &gatewayError{oraMsgUnavailable}

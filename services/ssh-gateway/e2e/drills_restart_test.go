@@ -48,7 +48,15 @@ func (d *drill) stackRestarted(t *testing.T) {
 	}
 	d.docker(append([]string{"kill"}, ids...)...)
 	killed := time.Now()
-	d.docker(append([]string{"start"}, ids...)...)
+	// guacd lives in its gateway's network namespace (network_mode:
+	// service:...): started before the gateway, it is refused. Docker
+	// starts it again on its own after a reboot (restart policy); here
+	// the ones refused are started again once the others run.
+	if out, err := exec.Command("docker", append([]string{"start"}, ids...)...).CombinedOutput(); err != nil { // #nosec G204 -- test of a local stack
+		d.measured("first start: %s", strings.TrimSpace(lastLine(string(out))))
+		time.Sleep(3 * time.Second)
+		d.docker(append([]string{"start"}, ids...)...)
+	}
 	d.measured("%d containers killed at once, then started together in no order", len(ids))
 
 	// Everything back, with every check ok (OpenBao unsealed on its own).
@@ -121,6 +129,12 @@ func (d *drill) output(args string) string {
 		d.t.Fatalf("%s: %v", args, err)
 	}
 	return string(out)
+}
+
+// lastLine is the last non-empty line of s.
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	return lines[len(lines)-1]
 }
 
 func (d *drill) docker(args ...string) {

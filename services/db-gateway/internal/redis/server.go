@@ -189,7 +189,11 @@ func (s *Server) handle(ctx context.Context, raw net.Conn) {
 		case "UNAUTHENTICATED":
 			_ = writeError(tc, msgToken)
 		case "ACCESS_DENIED", "TARGET_NOT_FOUND":
-			_ = writeError(tc, msgDenied)
+			msg := msgDenied
+			if dbcore.AssetFrozen(err) {
+				msg = "WRONGPASS " + dbcore.MsgAssetFrozen
+			}
+			_ = writeError(tc, msg)
 		default:
 			s.Log.Warn("redis connection not decided", "client_address", client, "error", err.Error())
 			_ = writeError(tc, msgUnavailable)

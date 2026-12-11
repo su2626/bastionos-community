@@ -166,6 +166,9 @@ func (s *Service) IssueDatabaseToken(ctx context.Context, user iam.User, session
 	if !slices.Contains(d.Actions, access.ActionConnect) {
 		return DatabaseToken{}, &DeniedError{Reason: "action_not_allowed"}
 	}
+	if err := s.assetFrozen(ctx, org, user.ID, t.Account); err != nil {
+		return DatabaseToken{}, err
+	}
 	// Results are masked in the SQL workbench only (ADR-0108): a token
 	// would open a client that sees them unmasked.
 	var masked bool

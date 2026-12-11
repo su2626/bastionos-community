@@ -241,7 +241,7 @@ func (s *Server) handle(ctx context.Context, raw net.Conn) {
 		case "UNAUTHENTICATED":
 			fail(codeAuthenticationFailed, msgToken)
 		case "ACCESS_DENIED", "TARGET_NOT_FOUND":
-			fail(codeAuthenticationFailed, msgDenied)
+			fail(codeAuthenticationFailed, dbcore.Denied(err, msgDenied))
 		default:
 			s.Log.Warn("mongodb connection not decided", "client_address", client, "error", err.Error())
 			fail(codeHostUnreachable, msgUnavailable)

@@ -200,6 +200,9 @@ func webRefusal(err error) (string, string) {
 	case "MFA_ENROLL_REQUIRED":
 		return c, msgEnroll
 	case "ACCESS_DENIED":
+		if AssetFrozen(err) {
+			return "ASSET_FROZEN", msgAssetFrozen
+		}
 		return c, msgDenied
 	case "TARGET_NOT_FOUND":
 		return c, msgNotFound

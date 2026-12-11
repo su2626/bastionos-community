@@ -128,6 +128,7 @@ export function pasteBytes(text: string, bracketed: boolean): string {
 /** Messages of the refusals the gateway or the control plane can give. */
 const REFUSALS: Record<string, Key> = {
   ACCESS_DENIED: 'term.err.denied',
+  ASSET_FROZEN: 'term.err.assetFrozen',
   TARGET_NOT_FOUND: 'term.err.notFound',
   NOT_FOUND: 'term.err.notFound',
   NO_SECRET: 'term.err.noSecret',

@@ -182,11 +182,17 @@ func TestPanicMode(t *testing.T) {
 		expect(t, gw.post("/connections/"+id.String()+"/start", gatewayapi.StateRequest{OrgID: acme.ID}), http.StatusNoContent, "")
 		return id
 	}
-	refused := func() {
+	// Only a freeze of the asset says why (the asset is suspect, not the
+	// user); other freezes give the plain refusal.
+	refused := func(reason ...string) {
 		t.Helper()
+		want := panicmode.ReasonFrozen
+		if len(reason) > 0 {
+			want = reason[0]
+		}
 		rec := connectAs(gwLogin())
 		expect(t, rec, http.StatusForbidden, "")
-		if !strings.Contains(rec.Body.String(), panicmode.ReasonFrozen) {
+		if e := decode[gatewayapi.Error](t, rec); e.Code != gatewayapi.CodeAccessDenied || e.Reason != want {
 			t.Fatalf("refusal: %s", rec.Body)
 		}
 	}
@@ -268,7 +274,10 @@ func TestPanicMode(t *testing.T) {
 	if !heartbeat(conn) {
 		t.Fatal("a connection to the frozen asset goes on")
 	}
-	refused()
+	refused(panicmode.ReasonAssetFrozen)
+	// The console says it at once, for a terminal and for a database token.
+	bobAgain := a.login("bob")
+	expect(t, bobAgain.do(http.MethodPost, base+"/terminal-tickets", `{"account":"root","asset":"web-01"}`), http.StatusForbidden, "ASSET_FROZEN")
 	expect(t, lift(alice, assetFreeze.ID, clock.code(t, aliceSecret)), http.StatusOK, "")
 
 	// --- The quorum ---

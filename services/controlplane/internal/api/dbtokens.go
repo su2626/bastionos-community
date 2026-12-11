@@ -12,6 +12,7 @@ import (
 
 	"github.com/su2626/bastionos/services/controlplane/internal/api/apigen"
 	"github.com/su2626/bastionos/services/controlplane/internal/connect"
+	"github.com/su2626/bastionos/services/controlplane/internal/panicmode"
 )
 
 func (s *Server) toAPIDatabaseToken(user string, t connect.DatabaseToken) apigen.DatabaseToken {
@@ -107,6 +108,9 @@ func (s *Server) CreateDatabaseToken(ctx context.Context, req apigen.CreateDatab
 		return apigen.CreateDatabaseToken400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse: badRequest("An Oracle token needs the service name of the database (oracle_service), for example FREEPDB1.")}, nil
 	case errors.Is(err, connect.ErrTokenValidity):
 		return apigen.CreateDatabaseToken400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse: badRequest("The validity must be 60 to 1440 minutes.")}, nil
+	case errors.As(err, &denied) && denied.Reason == panicmode.ReasonAssetFrozen:
+		return apigen.CreateDatabaseToken403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: apigen.ForbiddenApplicationProblemPlusJSONResponse(
+			newProblem(http.StatusForbidden, "ASSET_FROZEN", "Asset frozen", assetFrozenDetail))}, nil
 	case errors.As(err, &denied) && denied.Reason == connect.ReasonMaskedWorkbenchOnly:
 		return apigen.CreateDatabaseToken403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: apigen.ForbiddenApplicationProblemPlusJSONResponse(
 			newProblem(http.StatusForbidden, "MASKED_WORKBENCH_ONLY", "Masked account",

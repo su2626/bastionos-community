@@ -487,16 +487,16 @@ func (s *Service) Authorize(ctx context.Context, r Request) (Grant, error) {
 	}
 	// Panic mode (ADR-0046): checked before any secret is checked out, and
 	// again under the asset's lock below.
-	var frozen bool
+	var frozen string
 	if err := s.db.InOrg(ctx, org, func(tx pgx.Tx) error {
 		var err error
-		frozen, err = panicmode.FrozenAccountTx(ctx, tx, org, r.User.ID, account)
+		frozen, err = panicmode.FreezeReasonAccountTx(ctx, tx, org, r.User.ID, account)
 		return err
 	}); err != nil {
 		return Grant{}, err
 	}
-	if frozen {
-		return deny(panicmode.ReasonFrozen, &DeniedError{Reason: panicmode.ReasonFrozen})
+	if frozen != "" {
+		return deny(frozen, &DeniedError{Reason: frozen})
 	}
 	// Masking (ADR-0108): only the workbench's results are masked, by a
 	// gateway that says it masks them.
@@ -608,10 +608,10 @@ func (s *Service) Authorize(ctx context.Context, r Request) (Grant, error) {
 			}
 			g.ClientCertificate = &wc
 		}
-		if frozen, err := panicmode.FrozenTx(ctx, tx, org, r.User.ID, g.Asset); err != nil {
+		if frozen, err := panicmode.FreezeReasonTx(ctx, tx, org, r.User.ID, g.Asset); err != nil {
 			return err
-		} else if frozen {
-			return refuse(tx, panicmode.ReasonFrozen)
+		} else if frozen != "" {
+			return refuse(tx, frozen)
 		}
 		if zoned && g.Jump == nil && g.Connector == nil {
 			// Put in a zone since its zone was looked up: never reached

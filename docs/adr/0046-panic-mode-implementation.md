@@ -40,7 +40,12 @@ Every freeze, whatever its scope:
   one authorized in the instant before the freeze;
 - refuses, at the access decision, every new connection in scope (reason
   `frozen`), whatever the protocol, the gateway, the site connector or the
-  relay it comes through: they all go through that one decision;
+  relay it comes through: they all go through that one decision. The user
+  is told only "Access denied", so a suspect account is not warned that
+  it was spotted; a freeze of the asset alone is the exception (reason
+  `asset_frozen`, amended 2026-12-11): the asset is suspect, not the user,
+  so the console refuses the terminal ticket or the database token at once
+  (`ASSET_FROZEN`) and the gateways say that the asset is frozen;
 - refuses new live monitors and session-share joins in scope;
 - revokes the console sessions of the users in scope (the frozen user;
   every member of a frozen organization; everybody for the full freeze);

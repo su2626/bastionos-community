@@ -208,7 +208,7 @@ func (s *Server) handle(ctx context.Context, raw net.Conn) {
 		case "UNAUTHENTICATED":
 			refuse(conn, stateAuth, msgToken)
 		case "ACCESS_DENIED", "TARGET_NOT_FOUND":
-			refuse(conn, stateAuthSpec, msgDenied)
+			refuse(conn, stateAuthSpec, dbcore.Denied(err, msgDenied))
 		default:
 			s.Log.Warn("postgresql connection not decided", "client_address", client, "error", err.Error())
 			refuse(conn, stateUnavail, msgUnavailable)

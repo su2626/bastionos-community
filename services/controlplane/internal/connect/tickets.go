@@ -20,6 +20,7 @@ import (
 	"github.com/su2626/bastionos/services/controlplane/internal/access"
 	"github.com/su2626/bastionos/services/controlplane/internal/iam"
 	"github.com/su2626/bastionos/services/controlplane/internal/inventory"
+	"github.com/su2626/bastionos/services/controlplane/internal/panicmode"
 )
 
 // Terminal tickets (EP-SSH-02, ADR-0026). The web console asks for a
@@ -193,6 +194,9 @@ func (s *Service) issueTicket(ctx context.Context, user iam.User, session, org u
 		// upload.
 		return Ticket{}, &DeniedError{Reason: "action_not_allowed"}
 	}
+	if err := s.assetFrozen(ctx, org, user.ID, t.Account); err != nil {
+		return Ticket{}, err
+	}
 	secret := make([]byte, 32)
 	if _, err := rand.Read(secret); err != nil {
 		return Ticket{}, err
@@ -287,3 +291,22 @@ func modeAllowed(mode string, actions []string) bool {
 
 // SetNow replaces the service's clock (tests).
 func (s *Service) SetNow(now func() time.Time) { s.now = now }
+
+// assetFrozen refuses a ticket or a token for an account whose asset is
+// frozen by panic mode (ADR-0046), so the console says so at once. Other
+// freezes are left to the connection, which refuses them without saying
+// why: a frozen user is not warned that it was spotted.
+func (s *Service) assetFrozen(ctx context.Context, org, user, account uuid.UUID) error {
+	var reason string
+	if err := s.db.InOrg(ctx, org, func(tx pgx.Tx) error {
+		var err error
+		reason, err = panicmode.FreezeReasonAccountTx(ctx, tx, org, user, account)
+		return err
+	}); err != nil {
+		return err
+	}
+	if reason == panicmode.ReasonAssetFrozen {
+		return &DeniedError{Reason: reason}
+	}
+	return nil
+}

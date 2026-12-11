@@ -66,7 +66,9 @@ func strOf[T ~string](v *T) *string {
 
 const auditDestinationInvalid = "Invalid destination: an https:// base URL (http:// on loopback only) for Loki, Elasticsearch " +
 	"and OpenSearch, host:port for Syslog (over TLS, no credentials); basic needs a username; an index in lower case; " +
-	"a tenant for Loki only; trusted certificates in PEM; an existing organization."
+	"a tenant for Loki only; trusted certificates in PEM; an existing organization. The address may not be link-local, " +
+	"a cloud metadata address or a service of BastionOS itself (its database, OpenBao, cache, message bus, object storage, " +
+	"gateways, console, modules, or BASTION_TARGET_DENY)."
 
 // ListAuditDestinations implements GET /audit-destinations.
 func (s *Server) ListAuditDestinations(ctx context.Context, _ apigen.ListAuditDestinationsRequestObject) (apigen.ListAuditDestinationsResponseObject, error) {

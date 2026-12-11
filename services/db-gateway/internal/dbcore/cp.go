@@ -112,6 +112,29 @@ func Code(err error) string {
 	return ""
 }
 
+// ReasonAssetFrozen is the reason of a refusal because panic mode froze
+// the asset (ADR-0046). It is the only refusal that says why: the asset is
+// suspect, not the user.
+const ReasonAssetFrozen = "asset_frozen"
+
+// MsgAssetFrozen tells the user that the asset is frozen.
+const MsgAssetFrozen = "This asset is frozen by BastionOS panic mode: no new connection until an administrator lifts the freeze."
+
+// AssetFrozen reports whether err refuses a connection because panic mode
+// froze the asset.
+func AssetFrozen(err error) bool {
+	var e *APIError
+	return errors.As(err, &e) && e.Code == "ACCESS_DENIED" && e.Reason == ReasonAssetFrozen
+}
+
+// Denied is msg, or MsgAssetFrozen when err refuses a frozen asset.
+func Denied(err error, msg string) string {
+	if AssetFrozen(err) {
+		return MsgAssetFrozen
+	}
+	return msg
+}
+
 // HTTPControlPlane calls the gateway API over the internal mTLS client.
 type HTTPControlPlane struct {
 	Base   string // https://controlplane:8443

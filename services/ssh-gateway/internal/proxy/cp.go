@@ -177,6 +177,17 @@ func Code(err error) string {
 	return ""
 }
 
+// reasonAssetFrozen is the reason of a refusal because panic mode froze
+// the asset (ADR-0046): the only refusal the user is told the cause of.
+const reasonAssetFrozen = "asset_frozen"
+
+// AssetFrozen reports whether err refuses a connection because panic mode
+// froze the asset.
+func AssetFrozen(err error) bool {
+	var e *APIError
+	return errors.As(err, &e) && e.Code == "ACCESS_DENIED" && e.Reason == reasonAssetFrozen
+}
+
 // HTTPControlPlane calls the gateway API over the internal mTLS client.
 type HTTPControlPlane struct {
 	Base   string // https://controlplane:8443

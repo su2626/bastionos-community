@@ -100,10 +100,12 @@ type Server struct {
 	preauth       preauth.Limiter
 }
 
-// Messages shown to the user. They never say why access was refused.
+// Messages shown to the user. They never say why access was refused, but
+// for a frozen asset (ADR-0046): the asset is suspect, not the user.
 const (
 	msgUsage            = "Log in as <user>#<account>@<asset>, for example: ssh 'alice#root@web-01'@bastion"
 	msgDenied           = "Access denied."
+	msgAssetFrozen      = "This asset is frozen by BastionOS panic mode: no new connection until an administrator lifts the freeze."
 	msgRelay            = "This account cannot sign in from outside. Ask your administrator."
 	msgNotFound         = "No such account on that asset."
 	msgAmbiguous        = "This asset exists in several of your organizations: add #<organization> to the login name."
@@ -230,6 +232,9 @@ func (c *conn) refuse(challenge ssh.KeyboardInteractiveChallenge, step string, e
 		msg = msgEnroll
 	case "ACCESS_DENIED":
 		msg = msgDenied
+		if AssetFrozen(err) {
+			msg = msgAssetFrozen
+		}
 	case "RELAY_REFUSED":
 		msg = msgRelay
 	case "TARGET_NOT_FOUND":

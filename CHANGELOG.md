@@ -10,6 +10,30 @@ How to cut a version: [docs/deployment/RELEASING.md](docs/deployment/RELEASING.m
 
 ## [Unreleased]
 
+## [1.5.8] - 2026-12-11
+
+Fixes found by the full test of 1.5.7. No migration.
+
+### Changed
+- Panic mode: a connection to a frozen asset now says that the asset is
+  frozen, in the console (the terminal or the database token is refused at
+  once with `ASSET_FROZEN`) and at every gateway, instead of a plain
+  "Access denied". A frozen user, organization or installation still gets
+  "Access denied" only, so a suspect account is not warned (ADR-0046).
+- Enterprise: an audit export destination or an SMS gateway refused
+  because its address is a service of BastionOS itself (or link-local) now
+  says so in the error, instead of only listing the URL rules.
+
+### Fixed
+- Compose: the audit and recording retention services start again after
+  Docker or the host restarts. They were `restart: on-failure` and end
+  with status 0 when Docker stops them, so after a clean reboot the daily
+  purges stopped without a word until the next `bastionos apply`. They are
+  `unless-stopped`, like the other services.
+- Tests: the HA drill "machine restarted" starts the containers again when
+  the first start fails (guacd shares the network of its gateway), and the
+  end-to-end bench recreates its targets with fresh volumes.
+
 ## [1.5.7] - 2026-12-11
 
 The fixes of 1.5.6, published: 1.5.6 was tagged but never published,

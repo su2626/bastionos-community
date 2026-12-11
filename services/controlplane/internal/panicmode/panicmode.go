@@ -42,8 +42,14 @@ const (
 	sessionTerminated = "bastionos.audit.session.terminated/v1"
 )
 
-// ReasonFrozen is the refusal reason of a connection in a frozen scope.
-const ReasonFrozen = "frozen"
+// Refusal reasons of a connection in a frozen scope. A freeze of the
+// asset alone is told to the user (the asset is suspect, not them); a
+// freeze of the user, the organization or the installation is not, so a
+// suspect account is not warned that it was spotted.
+const (
+	ReasonFrozen      = "frozen"
+	ReasonAssetFrozen = "asset_frozen"
+)
 
 // Scope is what a freeze covers.
 type Scope string
@@ -182,6 +188,30 @@ func FrozenTx(ctx context.Context, tx pgx.Tx, org, user, asset uuid.UUID) (bool,
 	return frozen, err
 }
 
+// freezeReasonSQL is frozenSQL split in two: frozen by anything but the
+// asset, and frozen by the asset.
+const freezeReasonSQL = `SELECT EXISTS (SELECT 1 FROM panic_installation_freezes WHERE lifted_at IS NULL)
+	OR EXISTS (SELECT 1 FROM panic_freezes WHERE org_id = $1 AND lifted_at IS NULL
+		AND (scope = 'organization' OR (scope = 'user' AND user_id = $2))),
+	EXISTS (SELECT 1 FROM panic_freezes WHERE org_id = $1 AND lifted_at IS NULL AND scope = 'asset' AND asset_id = $3)`
+
+// FreezeReasonTx is FrozenTx with the refusal reason: "" when not frozen,
+// ReasonAssetFrozen when only a freeze of the asset applies, ReasonFrozen
+// otherwise.
+func FreezeReasonTx(ctx context.Context, tx pgx.Tx, org, user, asset uuid.UUID) (string, error) {
+	var other, onAsset bool
+	if err := tx.QueryRow(ctx, freezeReasonSQL, org, user, asset).Scan(&other, &onAsset); err != nil {
+		return "", err
+	}
+	switch {
+	case other:
+		return ReasonFrozen, nil
+	case onAsset:
+		return ReasonAssetFrozen, nil
+	}
+	return "", nil
+}
+
 // FrozenAccountTx is FrozenTx for a connection to an account: the asset is
 // the account's.
 func FrozenAccountTx(ctx context.Context, tx pgx.Tx, org, user, account uuid.UUID) (bool, error) {
@@ -191,6 +221,16 @@ func FrozenAccountTx(ctx context.Context, tx pgx.Tx, org, user, account uuid.UUI
 		return false, err
 	}
 	return FrozenTx(ctx, tx, org, user, asset)
+}
+
+// FreezeReasonAccountTx is FreezeReasonTx for a connection to an account.
+func FreezeReasonAccountTx(ctx context.Context, tx pgx.Tx, org, user, account uuid.UUID) (string, error) {
+	var asset uuid.UUID
+	err := tx.QueryRow(ctx, "SELECT asset_id FROM accounts WHERE org_id = $1 AND id = $2", org, account).Scan(&asset)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	return FreezeReasonTx(ctx, tx, org, user, asset)
 }
 
 // InstallationFrozen returns the active full freeze, nil when there is

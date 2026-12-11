@@ -21,7 +21,9 @@ import (
 
 const smsAlertsInvalid = "Invalid SMS alerts: a provider of kind twilio (account SID AC…, a sender) or http (an https:// URL, " +
 	"http:// on loopback only, a json or form template holding {{message}} and {{to}}, auth bearer, header with its name, basic " +
-	"with a username, or none); at most 20 recipients with distinct E.164 numbers; a label of printable characters."
+	"with a username, or none); at most 20 recipients with distinct E.164 numbers; a label of printable characters. The URL " +
+	"may not point at a link-local address or a service of BastionOS itself (its database, OpenBao, cache, message bus, " +
+	"object storage, gateways, console, modules, or BASTION_TARGET_DENY)."
 
 // smsCaller is (problem, nil) when the caller may not go on: no build,
 // or not the permission.

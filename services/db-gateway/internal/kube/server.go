@@ -417,7 +417,7 @@ func (s *Server) open(sess *session, token, target, client string) {
 		case "UNAUTHENTICATED":
 			s.refuse(sess, http.StatusUnauthorized, msgToken, true)
 		case "ACCESS_DENIED", "TARGET_NOT_FOUND":
-			s.refuse(sess, http.StatusForbidden, msgDenied, true)
+			s.refuse(sess, http.StatusForbidden, dbcore.Denied(err, msgDenied), true)
 		default:
 			s.Log.Warn("kubernetes connection not decided", "client_address", client, "error", err.Error())
 			s.refuse(sess, http.StatusServiceUnavailable, msgUnavailable, false)

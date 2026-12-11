@@ -118,6 +118,7 @@ export function ErrorLine({ error }: { error: unknown }) {
       IDENTITY_PROVIDER_NAME_TAKEN: 'error.providerTaken',
       IDENTITY_PROVIDER_ISSUER_LOCKED: 'error.providerIssuerLocked',
       ACCESS_DENIED: 'error.accessDenied',
+      ASSET_FROZEN: 'error.assetFrozen',
       NOT_A_DATABASE: 'error.notDatabase',
       FROZEN: 'error.frozen',
       ALREADY_FROZEN: 'error.alreadyFrozen',

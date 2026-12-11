@@ -3110,7 +3110,8 @@ export interface paths {
          *     minutes, given as the user name to the SSH gateway's RDP listener,
          *     whose address comes with it (`rdp_gateway`); the console puts both
          *     in a `.rdp` file. The access decision is
-         *     checked now (`403 ACCESS_DENIED`, nothing is audited), then made
+         *     checked now (`403 ACCESS_DENIED`, nothing is audited; `403
+         *     ASSET_FROZEN` when panic mode froze the asset, ADR-0046), then made
          *     again and audited when the gateway redeems the ticket, for the
          *     session that asked for it. The ticket is a secret: it is never
          *     logged, and only its hash is stored.
@@ -3239,7 +3240,8 @@ export interface paths {
          *     audited. The access decision is checked now (`403 ACCESS_DENIED`,
          *     the `connect` action is needed; `403 MASKED_WORKBENCH_ONLY` when
          *     masking policies apply to the account, whose results only the SQL
-         *     workbench masks, ADR-0108); an asset with no database protocol
+         *     workbench masks, ADR-0108; `403 ASSET_FROZEN` when panic mode froze
+         *     the asset, ADR-0046); an asset with no database protocol
          *     answers `409 NOT_A_DATABASE`. An Oracle token needs
          *     `oracle_service` (`400` without it) and is given with the service
          *     name its client connects to (ADR-0110). The token is a secret: it is shown

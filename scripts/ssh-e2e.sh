@@ -48,7 +48,7 @@ export E2E_KEY_TARGET_PUBLIC_KEY BASTION_E2E_KEY_TARGET_KEY
 cleanup() {
   local enterprise_services=()
   [ "$enterprise" != 1 ] || enterprise_services=(site-connector access-relay relay-entry)
-  "${compose[@]}" --profile connector --profile relay rm -sf ssh-target rotation-target key-target pg-target jump-host zone-target site-target \
+  "${compose[@]}" --profile connector --profile relay rm -sfv ssh-target rotation-target key-target pg-target jump-host zone-target site-target \
     "${enterprise_services[@]}" >/dev/null 2>&1 || true
   rm -f "$E2E_CONNECTOR_DIR/token"
   rmdir "$E2E_CONNECTOR_DIR" 2>/dev/null || true
@@ -72,7 +72,10 @@ if [ -n "${BASTION_E2E_CONTROLPLANE_IMAGE:-}" ]; then
   export BASTION_E2E_LICENSE
 fi
 
-"${compose[@]}" up -d --wait --wait-timeout 120 ssh-target rotation-target key-target pg-target jump-host zone-target site-target
+# Recreated with fresh anonymous volumes: targets left by a run that was
+# stopped before its cleanup keep their data otherwise (pg-target would
+# keep the password of that run).
+"${compose[@]}" up -d --force-recreate --renew-anon-volumes --wait --wait-timeout 120 ssh-target rotation-target key-target pg-target jump-host zone-target site-target
 # The relay entry (ADR-0043); the test starts the relay itself.
 if [ "$enterprise" = 1 ]; then
   "${compose[@]}" up -d --no-build --wait --wait-timeout 120 relay-entry

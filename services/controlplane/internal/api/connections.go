@@ -19,6 +19,7 @@ import (
 	"github.com/su2626/bastionos/services/controlplane/internal/api/apigen"
 	"github.com/su2626/bastionos/services/controlplane/internal/authz"
 	"github.com/su2626/bastionos/services/controlplane/internal/connect"
+	"github.com/su2626/bastionos/services/controlplane/internal/panicmode"
 )
 
 // connectionsCaller is accessCaller for the connection history and
@@ -360,6 +361,9 @@ func (s *Server) CreateTerminalTicket(ctx context.Context, req apigen.CreateTerm
 	case errors.Is(err, connect.ErrNotSQL):
 		return apigen.CreateTerminalTicket409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse: conflict("NOT_SQL",
 			"The asset offers no PostgreSQL, MySQL/MariaDB or SQL Server")}, nil
+	case errors.As(err, &denied) && denied.Reason == panicmode.ReasonAssetFrozen:
+		return apigen.CreateTerminalTicket403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: apigen.ForbiddenApplicationProblemPlusJSONResponse(
+			newProblem(http.StatusForbidden, "ASSET_FROZEN", "Asset frozen", assetFrozenDetail))}, nil
 	case errors.As(err, &denied):
 		return apigen.CreateTerminalTicket403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: apigen.ForbiddenApplicationProblemPlusJSONResponse(
 			newProblem(http.StatusForbidden, "ACCESS_DENIED", "Access denied", "No access policy allows this on this account: a shell, a desktop or the SQL workbench needs connect, files need download or upload."))}, nil
@@ -561,3 +565,6 @@ func (s *Server) CreateMonitorTicket(ctx context.Context, req apigen.CreateMonit
 	return apigen.CreateMonitorTicket201JSONResponse{Body: apigen.MonitorTicket{Ticket: t.Token, MonitorId: t.ID, ExpiresAt: t.ExpiresAt},
 		Headers: apigen.CreateMonitorTicket201ResponseHeaders{CacheControl: &noStore}}, nil
 }
+
+// assetFrozenDetail is told when panic mode froze the asset (ADR-0046).
+const assetFrozenDetail = "This asset is frozen by panic mode: no new connection is allowed until an administrator lifts the freeze."
