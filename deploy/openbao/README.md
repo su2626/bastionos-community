@@ -1,7 +1,8 @@
 # OpenBao policies
 
 `policies/<component>.hcl` are the policies for the **default mounts**
-(`bastionos-kv`, `bastionos-transit`). They are generated, never edited by
+(`bastionos-kv`, `bastionos-transit`, and the optional `bastionos-pki`
+and `bastionos-ssh`). They are generated, never edited by
 hand:
 
 ```sh

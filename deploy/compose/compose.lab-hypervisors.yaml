@@ -1,0 +1,43 @@
+# BastionOS - test lab of the hypervisor import (ADR-0121).
+#
+# Adds three simulated hypervisors on the Compose network, to try the
+# import of machines (Assets > import from Proxmox or VMware) without a
+# real Proxmox or vSphere. Development and tests only: never deploy it.
+#
+#   proxmox-sim  https://proxmox-sim:8006  Proxmox VE cluster "lab", two
+#                nodes, VMs and containers with addresses, a template
+#                (deploy/lab/hypervisors/proxmox-sim)
+#   vcenter-sim  https://vcenter-sim       vCenter of the govmomi simulator
+#                (vcsim): 1 datacenter, 1 cluster, VMs without VMware Tools
+#   esxi-sim     https://esxi-sim          a standalone ESXi host (vcsim -esx)
+#
+# Each presents a self-signed certificate: the console shows it and asks
+# to accept it, as with a fresh Proxmox or ESXi. scripts/lab-hypervisors.sh
+# starts them and prints the values to enter.
+
+services:
+  proxmox-sim:
+    build: ../lab/hypervisors/proxmox-sim
+    image: bastionos-lab/proxmox-sim:dev
+    hostname: proxmox-sim
+    environment:
+      PVE_SIM_TOKEN: ${BASTION_LAB_PVE_TOKEN:-bastionos@pve!import=lab-secret}
+      PVE_SIM_GUESTS: ${BASTION_LAB_PVE_GUESTS:-12}
+    ports:
+      - "127.0.0.1:${BASTION_LAB_PVE_PORT:-18006}:8006"
+
+  vcenter-sim:
+    image: vmware/vcsim@sha256:fd9c76af1d8188fb9b1aadd71ca3c5e6598d42cad3e8bbe76e21e9b88523431d
+    hostname: vcenter-sim
+    command: ["-l", "0.0.0.0:443", "-cluster", "1", "-host", "2", "-vm", "4",
+      "-username", "readonly", "-password", "${BASTION_LAB_VSPHERE_PASSWORD:-lab-secret}"]
+    ports:
+      - "127.0.0.1:${BASTION_LAB_VCENTER_PORT:-18443}:443"
+
+  esxi-sim:
+    image: vmware/vcsim@sha256:fd9c76af1d8188fb9b1aadd71ca3c5e6598d42cad3e8bbe76e21e9b88523431d
+    hostname: esxi-sim
+    command: ["-esx", "-l", "0.0.0.0:443", "-vm", "3",
+      "-username", "root", "-password", "${BASTION_LAB_VSPHERE_PASSWORD:-lab-secret}"]
+    ports:
+      - "127.0.0.1:${BASTION_LAB_ESXI_PORT:-18444}:443"

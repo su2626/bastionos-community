@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 Lefeuvre IT Systems
+# Test lab of web interfaces as assets (ADR-0125): a web administration
+# interface (HTTPS, self-signed certificate) with a sign-in form drawn by
+# JavaScript and a page behind HTTP authentication, beside the stack.
+# Development and tests only. Started by scripts/lab-web.sh.
+services:
+  lab-web:
+    build:
+      context: ../lab/webadmin
+    environment:
+      LAB_USER: ${BASTION_LAB_WEB_USER:-admin}
+      LAB_PASSWORD: ${BASTION_LAB_WEB_PASSWORD:-lab-password}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # For scripts/lab-web.sh only: the bastion reaches it as lab-web:8443.
+    ports:
+      - "127.0.0.1:${BASTION_LAB_WEB_PORT:-18843}:8443"

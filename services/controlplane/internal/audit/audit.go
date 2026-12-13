@@ -55,6 +55,9 @@ const (
 	ActorUser      = "user"
 	ActorAnonymous = "anonymous"
 	ActorSystem    = "system"
+	// ActorGuest is someone without an account who joined a shared
+	// session through a link (ADR-0123): ID is the invitation's.
+	ActorGuest = "guest"
 )
 
 // Actor is who caused an event.

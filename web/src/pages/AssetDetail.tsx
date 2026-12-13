@@ -10,6 +10,8 @@ import { SecretForm } from '../components/SecretForm';
 import { RotationPanel } from '../components/RotationPanel';
 import { ClientCAPanel } from '../components/ClientCAPanel';
 import { takesCertificates } from '../lib/clientca';
+import { SSHCAPanel } from '../components/SSHCAPanel';
+import { offersSSH } from '../lib/sshca';
 import { credentialKey, noSecret, secretBody, type SecretInput } from '../lib/secrets';
 import { TagChips, TagInput } from '../components/Tags';
 import { DeleteButton, ErrorLine, Loading, StatusLabel } from '../components/ui';
@@ -37,6 +39,7 @@ import {
 import { useSession } from '../lib/session';
 import { NO_ZONE, useZone } from '../lib/zones';
 import { ZoneCombo } from '../components/ZoneCombo';
+import { WebSettingsPanel } from '../components/WebSettingsPanel';
 
 /** The zone an asset is reached through, with its jump host (ADR-0040). */
 function ZoneLine({ org, id }: { org: string; id: string }) {
@@ -56,7 +59,7 @@ function ZoneLine({ org, id }: { org: string; id: string }) {
   );
 }
 
-function NewAccount({ org, asset, secrets, onDone }: { org: string; asset: string; secrets: boolean; onDone: () => void }) {
+function NewAccount({ org, asset, secrets, ssh, onDone }: { org: string; asset: string; secrets: boolean; ssh: boolean; onDone: () => void }) {
   const t = useT();
   const create = useNewAccount(org);
   const [username, setUsername] = useState('');
@@ -89,7 +92,7 @@ function NewAccount({ org, asset, secrets, onDone }: { org: string; asset: strin
         <option value="token">{t('accounts.token')}</option>
         <option value="certificate">{t('accounts.certificate')}</option>
       </select>
-      {secrets && <SecretFields id="acc" type={type} value={secret} onChange={setSecret} org={org} username={username} />}
+      {secrets && <SecretFields id="acc" type={type} value={secret} onChange={setSecret} org={org} username={username} ssh={ssh} />}
       <span />
       <label className="check">
         <input type="checkbox" checked={privileged} disabled={locked} onChange={(e) => { setPrivileged(e.target.checked); }} />
@@ -127,11 +130,21 @@ function NewAccount({ org, asset, secrets, onDone }: { org: string; asset: strin
  * key, the RDP certificate and the SQL Server certificate. Another one refuses the connection until an
  * administrator forgets the trusted one, after a reinstall or a renewal.
  */
-function TrustedKey({ org, asset, kind, canWrite }: { org: string; asset: Asset; kind: 'ssh' | 'rdp' | 'sqlserver'; canWrite: boolean }) {
+function TrustedKey({ org, asset, kind, canWrite }: { org: string; asset: Asset; kind: 'ssh' | 'rdp' | 'sqlserver' | 'web'; canWrite: boolean }) {
   const t = useT();
   const update = useUpdateAsset(org, asset.id);
-  const fp = { ssh: asset.ssh_host_key_fingerprint, rdp: asset.rdp_certificate_fingerprint, sqlserver: asset.sqlserver_certificate_fingerprint }[kind];
-  const forget = { ssh: { forget_ssh_host_key: true }, rdp: { forget_rdp_certificate: true }, sqlserver: { forget_sqlserver_certificate: true } }[kind];
+  const fp = {
+    ssh: asset.ssh_host_key_fingerprint,
+    rdp: asset.rdp_certificate_fingerprint,
+    sqlserver: asset.sqlserver_certificate_fingerprint,
+    web: asset.web_certificate_fingerprint,
+  }[kind];
+  const forget = {
+    ssh: { forget_ssh_host_key: true },
+    rdp: { forget_rdp_certificate: true },
+    sqlserver: { forget_sqlserver_certificate: true },
+    web: { forget_web_certificate: true },
+  }[kind];
   if (!fp) return <span className="f">{t('assets.trustNone')}</span>;
   return (
     <span>
@@ -525,7 +538,13 @@ export function AssetDetailPage() {
                 <TrustedKey org={orgId} asset={a} kind="sqlserver" canWrite={canWrite} />
               </>
             )}
-            {canWrite && (a.ssh_host_key_fingerprint || a.rdp_certificate_fingerprint || a.sqlserver_certificate_fingerprint) && (
+            {(a.web_certificate_fingerprint || a.protocols.some((p) => p.name === 'web')) && (
+              <>
+                <span>{t('assets.webCert')}</span>
+                <TrustedKey org={orgId} asset={a} kind="web" canWrite={canWrite} />
+              </>
+            )}
+            {canWrite && (a.ssh_host_key_fingerprint || a.rdp_certificate_fingerprint || a.sqlserver_certificate_fingerprint || a.web_certificate_fingerprint) && (
               <>
                 <span />
                 <span className="f">{t('assets.trustHint')}</span>
@@ -542,6 +561,14 @@ export function AssetDetailPage() {
           </div>
           )}
         </section>
+        {a.protocols.some((p) => p.name === 'web') && (
+          <section className="pn">
+            <div className="sec">
+              <b>{t('assets.web')}</b>
+            </div>
+            <WebSettingsPanel key={a.updated_at} org={orgId} asset={a} canWrite={canWrite} />
+          </section>
+        )}
         <section className="pn span2">
           <div className="sec">
             <b>{t('accounts.title')}</b> {accounts.data?.items.length ?? ''}
@@ -684,7 +711,7 @@ export function AssetDetailPage() {
           {canWriteAccounts && (
             <div className="pad-top">
               {adding ? (
-                <NewAccount org={orgId} asset={assetId} secrets={canWriteSecrets} onDone={() => { setAdding(false); }} />
+                <NewAccount org={orgId} asset={assetId} secrets={canWriteSecrets} ssh={offersSSH(a)} onDone={() => { setAdding(false); }} />
               ) : (
                 <button type="button" className="btn" onClick={() => { setAdding(true); }}>
                   + {t('accounts.new')}
@@ -695,6 +722,7 @@ export function AssetDetailPage() {
           <p className="f pad-top">{t('accounts.secretNote')}</p>
         </section>
         {takesCertificates(a) && <ClientCAPanel org={orgId} asset={a} accounts={accounts.data?.items} canWrite={canWrite} />}
+        {offersSSH(a) && <SSHCAPanel org={orgId} accounts={accounts.data?.items} canWrite={canWrite} />}
       </div>
     </>
   );

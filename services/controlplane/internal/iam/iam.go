@@ -156,7 +156,7 @@ func changed(ctx context.Context, tx pgx.Tx, org uuid.UUID, resource, action str
 // fieldNames lists the fields of an update that are set.
 func fieldNames(fields map[string]bool) []string {
 	out := []string{}
-	for _, k := range []string{"display_name", "email", "name", "description", "status", "session_watermark"} {
+	for _, k := range []string{"display_name", "email", "name", "description", "status", "session_watermark", "guest_shares"} {
 		if fields[k] {
 			out = append(out, k)
 		}

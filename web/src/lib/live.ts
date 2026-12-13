@@ -66,6 +66,7 @@ const REFUSALS: Record<string, Key> = {
   CONNECTION_LOST: 'live.err.lost',
   NOT_FOUND: 'live.err.ended',
   SHARE_ENDED: 'share.err.ended',
+  GUEST_NOT_ADMITTED: 'guest.notAdmitted',
 };
 
 /** Message of a refused live view. */

@@ -241,7 +241,7 @@ type LiveRecorder struct {
 // Begin implements Recorder.
 func (r *LiveRecorder) Begin(ctx context.Context, g Grant, channel int) (ChannelRecording, error) {
 	rec, err := r.Inner.Begin(ctx, g, channel)
-	if err != nil || g.Mode == "rdp" || g.Mode == "vnc" {
+	if err != nil || isDesktopMode(g.Mode) {
 		// A desktop is not a terminal: no live view of it (ADR-0067).
 		return rec, err
 	}

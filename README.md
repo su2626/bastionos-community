@@ -15,7 +15,8 @@ their own tools.**
 
 BastionOS sits between your people and your infrastructure. Users connect
 with OpenSSH, `psql`, `mysql`, `kubectl` or an RDP client, or from the web
-console. BastionOS checks who may reach what, injects the credentials from
+console, which also opens the web admin pages of Proxmox, iDRAC, vCenter
+or a firewall in an isolated browser. BastionOS checks who may reach what, injects the credentials from
 a vault so nobody sees them, blocks or flags dangerous commands, records
 the session and writes everything to a signed audit trail. It is an
 open source alternative to products such as JumpServer, Teleport or
@@ -42,12 +43,13 @@ This repository is **BastionOS Community**: free and open source, under the
 | Area | What works |
 |---|---|
 | Sign-in | local accounts, TOTP and passkeys (MFA for everyone), LDAP and Active Directory with user and group sync and high availability, predefined roles |
-| Inventory | unlimited assets in searchable trees, accounts whose secrets are write-only in OpenBao, manual and scheduled rotation, zones and jump hosts |
+| Inventory | unlimited assets in searchable trees, import of the VMs of Proxmox VE, vCenter or ESXi, accounts whose secrets are write-only in OpenBao, manual and scheduled rotation, zones and jump hosts |
 | Access | access rules (deny wins), command rules (alert, block, review), approval requests, ad hoc commands, panic mode |
-| SSH | gateway for OpenSSH clients and the web terminal, SFTP/SCP, Telnet devices, recordings, command records, session sharing |
+| SSH | gateway for OpenSSH clients and the web terminal, SFTP/SCP, Telnet devices, short-lived SSH certificates signed by OpenBao (no secret stored), recordings, command records, session sharing with users or with a guest by link |
 | Databases | native proxy for PostgreSQL, MySQL/MariaDB, ClickHouse, MongoDB, Redis/Valkey and Kubernetes; a SQL workbench in the browser with column masking and exports |
 | Desktops | RDP and VNC in the browser and from native RDP clients |
-| Audit | a signed audit chain kept locally, with search and retention |
+| Web interfaces | admin pages (Proxmox, iDRAC/iLO, vCenter, firewalls, NAS) opened in an isolated browser, credentials filled in for the user, recorded like a desktop |
+| Audit | a signed audit chain kept locally, with search and retention; full-text search in recorded sessions, replay from the moment found |
 | Deployment | Docker Compose, Helm, an air-gapped bundle, backup and restore |
 
 Community covers one organization on one node. The **Enterprise** editions
@@ -70,7 +72,7 @@ installation moves to Enterprise in place, without reinstalling
 |---|---|---|---|
 | License | AGPL v3 | GPL v3 | free only below 100 employees and $10M revenue |
 | Free in production | yes, unlimited assets | yes | within the limits above |
-| On the target servers | nothing: the gateway signs in with an existing account | nothing | a Teleport agent, or OpenSSH trusting its certificate authority |
+| On the target servers | nothing: the gateway signs in with an existing account, or with a 5-minute certificate once sshd trusts the bastion's authority | nothing | a Teleport agent, or OpenSSH trusting its certificate authority |
 | Shared accounts (root, sa, oracle) | secret kept in OpenBao, never shown to users | kept in JumpServer's database | no vault: each user gets a certificate |
 | Sign-in in the free edition | local accounts, LDAP and Active Directory, TOTP and passkeys | local accounts, LDAP | local accounts, GitHub |
 | Session recording | yes | yes | yes |

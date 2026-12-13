@@ -42,6 +42,7 @@ import (
 	"github.com/su2626/bastionos/services/controlplane/internal/commandpolicy"
 	"github.com/su2626/bastionos/services/controlplane/internal/connect"
 	"github.com/su2626/bastionos/services/controlplane/internal/directory"
+	"github.com/su2626/bastionos/services/controlplane/internal/hypervisor"
 	"github.com/su2626/bastionos/services/controlplane/internal/iam"
 	"github.com/su2626/bastionos/services/controlplane/internal/idempotency"
 	"github.com/su2626/bastionos/services/controlplane/internal/inventory"
@@ -90,7 +91,10 @@ type Server struct {
 	// AuditCheckpointEvery is how often checkpoints are signed.
 	AuditCheckpointEvery time.Duration
 	Inventory            *inventory.Store
-	Access               *access.Store
+	// Hypervisors reads Proxmox VE and VMware vSphere for the Community
+	// import (ADR-0121); nil is a reader through the target guard.
+	Hypervisors *hypervisor.Reader
+	Access      *access.Store
 	// CommandPolicies serves the command policies (EP-CMD-01).
 	CommandPolicies *commandpolicy.Store
 	// MaskingPolicies serves the masking policies (ADR-0108).
@@ -130,6 +134,9 @@ type Server struct {
 	// DatabaseCAs keeps the authority of each database's client
 	// certificates (ADR-0091); nil without OpenBao or its PKI mount.
 	DatabaseCAs DatabaseCAs
+	// SSHCAs keeps the SSH certificate authority of each organization
+	// (ADR-0120); nil without OpenBao.
+	SSHCAs SSHCAs
 	// OpenBaoSealRefusal, when not empty, is why this installation must
 	// not seal OpenBao: sealing would lock everyone out (second factors
 	// kept in OpenBao).

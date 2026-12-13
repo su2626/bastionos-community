@@ -470,6 +470,7 @@ var internalKeys = []struct{ key, what string }{
 	{"VALKEY_URL", "the BastionOS cache"},
 	{"REDIS_URL", "the BastionOS cache"},
 	{"SSH_GUACD_ADDR", "the BastionOS desktop service"},
+	{"SSH_BROWSER_ADDR", "the BastionOS browser service"},
 	{"GATEWAY_PEER_URL", "a BastionOS gateway"},
 }
 
@@ -479,7 +480,7 @@ var internalKeys = []struct{ key, what string }{
 //   - what the gateway is configured to reach of its own stack is refused
 //     as a target: the hosts of BASTION_CONTROLPLANE_URL,
 //     BASTION_CONTROLPLANE_INTERNAL_URL, BASTION_OPENBAO_ADDR,
-//     BASTION_S3_ENDPOINT, BASTION_SSH_GUACD_ADDR, BASTION_GATEWAY_PEER_URL
+//     BASTION_S3_ENDPOINT, BASTION_SSH_GUACD_ADDR, BASTION_SSH_BROWSER_ADDR, BASTION_GATEWAY_PEER_URL
 //     and of each BASTION_DEPENDENCIES entry (and BASTION_DATABASE_URL,
 //     BASTION_NATS_URL, BASTION_VALKEY_URL, BASTION_REDIS_URL when set);
 //   - BASTION_TARGET_DENY: more to refuse, a comma-separated list of IP

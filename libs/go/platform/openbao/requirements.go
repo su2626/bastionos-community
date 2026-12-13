@@ -100,6 +100,21 @@ func Requirements(component string, c *Config) ([]Requirement, error) {
 					Probe: c.PKIMount + "/key/asset-preflight",
 					Why:   "remove a database's authority key with the database (ADR-0091)"})
 		}
+		if c.SSHMount != "" {
+			reqs = append(reqs,
+				Requirement{Path: c.SSHMount + "/issue/+", Capabilities: []string{"update"}, Optional: true,
+					Probe: c.SSHMount + "/issue/org-preflight",
+					Why:   "issue the key and SSH certificate of one connection from its organization's authority, response-wrapped for the gateway (ADR-0120)"},
+				Requirement{Path: c.SSHMount + "/issuers/import/+", Capabilities: []string{"update"}, Optional: true,
+					Probe: c.SSHMount + "/issuers/import/org-preflight",
+					Why:   "create an organization's SSH certificate authority when an administrator sets it up (ADR-0120)"},
+				Requirement{Path: c.SSHMount + "/issuer/+", Capabilities: []string{"read"}, Optional: true,
+					Probe: c.SSHMount + "/issuer/org-preflight",
+					Why:   "read the public key of an organization's SSH certificate authority (ADR-0120)"},
+				Requirement{Path: c.SSHMount + "/roles/+", Capabilities: []string{"create", "update"}, Optional: true,
+					Probe: c.SSHMount + "/roles/org-preflight",
+					Why:   "set the role that signs with an organization's SSH certificate authority (ADR-0120)"})
+		}
 		if c.AllowSeal {
 			reqs = append(reqs, Requirement{Path: SealPath, Capabilities: []string{"update", "sudo"},
 				Why: "seal OpenBao during a full freeze (\"Freeze BastionOS and OpenBao\", ADR-0047); only for an OpenBao dedicated to BastionOS"})
@@ -137,6 +152,9 @@ func RenderPolicy(component string, c *Config) (string, error) {
 		fmt.Fprintf(&b, "# KV v2 mount: %s, Transit mount: %s.\n", c.KVMount, c.TransitMount)
 		if c.PKIMount != "" {
 			fmt.Fprintf(&b, "# PKI mount: %s, role: %s (database client certificates, optional).\n", c.PKIMount, c.PKIRole)
+		}
+		if c.SSHMount != "" {
+			fmt.Fprintf(&b, "# SSH mount: %s (SSH certificates, optional).\n", c.SSHMount)
 		}
 	}
 	if c.Namespace != "" {

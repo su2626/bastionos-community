@@ -75,6 +75,12 @@ type Handler struct {
 	Version      string
 	Health       Health
 	LicenseState LicenseState
+	// Secrets keeps module secrets in OpenBao (premium ADR-0010); nil
+	// without OpenBao.
+	Secrets ModuleSecrets
+	// PublicURL is the console's address (BASTION_PUBLIC_URL), "" when
+	// unset.
+	PublicURL string
 }
 
 // Freezes reads the installation's freeze (panicmode.Store).
@@ -126,6 +132,9 @@ var routes = map[string][]string{
 	"evidence":   {modules.ComplianceCenter},
 	"operations": {modules.OperationsHA},
 	"security":   {modules.SecurityIntelligence},
+	"members":    {modules.AccessWorkflow},
+	"secrets":    {modules.AccessWorkflow},
+	"console":    {modules.AccessWorkflow},
 }
 
 // Register mounts the routes on mux.
@@ -146,10 +155,17 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+org+"/entitlements/revoke", h.guard("recertify", h.revoke))
 	mux.HandleFunc("GET "+org+"/evidence", h.guard("evidence", h.evidence))
 	mux.HandleFunc("GET "+org+"/evidence/members", h.guard("evidence", h.evidenceMembers))
+	mux.HandleFunc("GET "+org+"/evidence/access", h.guard("evidence", h.evidenceAccess))
+	mux.HandleFunc("GET "+org+"/evidence/connections", h.guard("evidence", h.evidenceConnections))
 	mux.HandleFunc("GET "+org+"/operations/state", h.guard("operations", h.operationsState))
 	mux.HandleFunc("GET "+org+"/security/organizations", h.guard("security", h.securityOrganizations))
 	mux.HandleFunc("GET "+org+"/security/activity", h.guard("security", h.securityActivity))
 	mux.HandleFunc("GET "+org+"/security/accounts", h.guard("security", h.securityAccounts))
+	mux.HandleFunc("POST "+org+"/members/resolve", h.guard("members", h.resolveMembers))
+	mux.HandleFunc("GET "+org+"/secrets/{name}", h.guard("secrets", h.getSecret))
+	mux.HandleFunc("PUT "+org+"/secrets/{name}", h.guard("secrets", h.putSecret))
+	mux.HandleFunc("DELETE "+org+"/secrets/{name}", h.guard("secrets", h.deleteSecret))
+	mux.HandleFunc("GET "+org+"/console", h.guard("console", h.console))
 }
 
 // Error is the body of a refusal.
@@ -344,6 +360,7 @@ type User struct {
 	ID          uuid.UUID   `json:"id"`
 	Username    string      `json:"username"`
 	DisplayName string      `json:"display_name"`
+	Email       string      `json:"email,omitempty"`
 	Active      bool        `json:"active"`
 	Groups      []uuid.UUID `json:"groups"`
 }
@@ -357,8 +374,8 @@ func (h *Handler) user(w http.ResponseWriter, r *http.Request, c call) {
 	var u User
 	err = h.DB.InOrg(r.Context(), c.org, func(tx pgx.Tx) error {
 		var status string
-		if err := tx.QueryRow(r.Context(), `SELECT u.id, u.username, u.display_name, u.status FROM org_members m JOIN users u ON u.id = m.user_id
-			WHERE m.org_id = $1 AND m.user_id = $2`, c.org, id).Scan(&u.ID, &u.Username, &u.DisplayName, &status); err != nil {
+		if err := tx.QueryRow(r.Context(), `SELECT u.id, u.username, u.display_name, coalesce(u.email, ''), u.status FROM org_members m JOIN users u ON u.id = m.user_id
+			WHERE m.org_id = $1 AND m.user_id = $2`, c.org, id).Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &status); err != nil {
 			return err
 		}
 		var orgStatus string

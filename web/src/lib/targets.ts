@@ -46,6 +46,7 @@ export function protocolOf(asset: MyTargetAsset, mode: Mode | 'native'): string 
     case 'telnet':
     case 'rdp':
     case 'vnc':
+    case 'web':
       return mode;
     case 'sql':
       return firstOf(asset, SQL_PROTOCOLS);
@@ -81,7 +82,7 @@ export function accountsFor(asset: MyTargetAsset, mode: Mode | 'native'): MyTarg
  * Each needs an account that allows it.
  */
 export function modesOf(asset: MyTargetAsset): Mode[] {
-  const all: Mode[] = ['ssh', 'sftp', 'telnet', 'rdp', 'vnc', 'sql'];
+  const all: Mode[] = ['ssh', 'sftp', 'telnet', 'rdp', 'vnc', 'web', 'sql'];
   return all.filter((m) => accountsFor(asset, m).some((c) => allows(c, m)));
 }
 
@@ -157,7 +158,7 @@ export function notMember(error: unknown): boolean {
  * How a session is opened: a shell, files, a shell by Telnet (ADR-0074),
  * a remote desktop (ADR-0067) or the SQL workbench (ADR-0073).
  */
-export type Mode = 'ssh' | 'sftp' | 'telnet' | 'rdp' | 'vnc' | 'sql';
+export type Mode = 'ssh' | 'sftp' | 'telnet' | 'rdp' | 'vnc' | 'web' | 'sql';
 
 /** Whether an account allows mode: a shell needs connect, files download or upload. */
 export function allows(account: MyTargetAccount, mode: Mode | 'native'): boolean {

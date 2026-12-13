@@ -33,6 +33,7 @@ internalTLS:
     sshGateway: bastionos-ssh-gateway-tls
     dbGateway: bastionos-db-gateway-tls
     relayEntry: bastionos-relay-entry-tls
+    webBrowser: bastionos-web-browser-tls
 observability:
   metrics:
     serviceMonitor:
@@ -104,3 +105,5 @@ premiumModules:
     enabled: true
     database: {name: security_intelligence, user: security_intelligence, passwordSecret: {name: bastionos-db-security-intelligence, key: password}}
     tlsSecret: bastionos-security-intelligence-tls
+webBrowser:
+  enabled: true

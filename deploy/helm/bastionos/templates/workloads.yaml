@@ -274,6 +274,8 @@ spec:
             - name: BASTION_TRUSTED_PROXIES
               value: {{ join "," . | quote }}
             {{- end }}
+            - name: BASTION_RECORDING_SEARCH
+              value: {{ ternary "on" "off" (ne $v.recordingSearch false) | quote }}
             {{- with $v.updateCheck }}
             - name: BASTION_UPDATE_CHECK
               value: {{ .enabled | quote }}
@@ -355,6 +357,8 @@ spec:
               value: {{ .pkiMount | quote }}
             - name: BASTION_OPENBAO_PKI_ROLE
               value: {{ .pkiRole | quote }}
+            - name: BASTION_OPENBAO_SSH_MOUNT
+              value: {{ .sshMount | default "" | quote }}
             {{- end }}
             {{- end }}
             {{- if $.Values.internalTLS.enabled }}
@@ -393,6 +397,11 @@ spec:
             # loopback.
             - name: BASTION_SSH_GUACD_ADDR
               value: "127.0.0.1:4822"
+            {{- if $.Values.webBrowser.enabled }}
+            # Web interfaces as assets (ADR-0125).
+            - name: BASTION_SSH_BROWSER_ADDR
+              value: {{ printf "%s-web-browser:4823" $fullname | quote }}
+            {{- end }}
             {{- if $v.service.rdpPort }}
             # Native RDP clients (ADR-0109).
             - name: BASTION_SSH_RDP_ADDR

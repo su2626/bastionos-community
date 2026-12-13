@@ -558,7 +558,7 @@ openbao_questions() {
 
   say ""
   say "$(t "Your OpenBao team creates, with the policies in" "Votre équipe OpenBao crée, avec les politiques de") $BASTION_HOME/deploy/openbao/policies/ :"
-  say "  - $(t "the mounts" "les montages") bastionos-kv (kv v2), bastionos-transit (transit), bastionos-pki (pki)"
+  say "  - $(t "the mounts" "les montages") bastionos-kv (kv v2), bastionos-transit (transit), bastionos-pki (pki), bastionos-ssh (ssh)"
   say "  - $(t "one AppRole per component" "un AppRole par composant") : bastionos-controlplane, bastionos-ssh-gateway, bastionos-db-gateway"
   say "  $(t "Details" "Détails") : $BASTION_HOME/docs/OPENBAO.md"
   ask BASTION_OPENBAO_ADDR "$(t "OpenBao address (https://...)" "Adresse d'OpenBao (https://...)")" ""
@@ -571,6 +571,8 @@ openbao_questions() {
   ask BASTION_OPENBAO_TRANSIT_MOUNT "$(t "Transit mount" "Montage Transit")" bastionos-transit
   ask BASTION_OPENBAO_PKI_MOUNT "$(t "PKI mount (database client certificates; - for none)" "Montage PKI (certificats clients des bases ; - pour aucun)")" bastionos-pki
   [ "$BASTION_OPENBAO_PKI_MOUNT" != - ] || BASTION_OPENBAO_PKI_MOUNT=
+  ask BASTION_OPENBAO_SSH_MOUNT "$(t "SSH mount (SSH certificates; - for none)" "Montage SSH (certificats SSH ; - pour aucun)")" bastionos-ssh
+  [ "$BASTION_OPENBAO_SSH_MOUNT" != - ] || BASTION_OPENBAO_SSH_MOUNT=
 
   # The authority that signs OpenBao's certificate.
   mkdir -p "$SECRETS"
@@ -673,6 +675,7 @@ write_env() {
       echo "BASTION_OPENBAO_KV_MOUNT=$BASTION_OPENBAO_KV_MOUNT"
       echo "BASTION_OPENBAO_TRANSIT_MOUNT=$BASTION_OPENBAO_TRANSIT_MOUNT"
       echo "BASTION_OPENBAO_PKI_MOUNT=$BASTION_OPENBAO_PKI_MOUNT"
+      echo "BASTION_OPENBAO_SSH_MOUNT=$BASTION_OPENBAO_SSH_MOUNT"
     fi
   } >"$tmp"
   chmod 600 "$tmp"

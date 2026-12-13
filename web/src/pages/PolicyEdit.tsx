@@ -40,13 +40,14 @@ import { useSession } from '../lib/session';
  */
 
 /** The protocols a policy may name, as the gateways speak them. */
-const POLICY_PROTOCOLS = ['ssh', 'telnet', 'rdp', 'vnc', 'postgresql', 'mysql', 'redis', 'mongodb', 'sqlserver', 'oracle', 'kubernetes'] as const;
+const POLICY_PROTOCOLS = ['ssh', 'telnet', 'rdp', 'vnc', 'web', 'postgresql', 'mysql', 'redis', 'mongodb', 'sqlserver', 'oracle', 'kubernetes'] as const;
 
 const PROTOCOL_NAMES: Record<string, string> = {
   ssh: 'SSH / SFTP',
   telnet: 'Telnet',
   rdp: 'RDP',
   vnc: 'VNC',
+  web: 'Web',
   postgresql: 'PostgreSQL',
   mysql: 'MySQL / MariaDB',
   redis: 'Redis',

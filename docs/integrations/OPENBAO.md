@@ -19,6 +19,7 @@ are stale.
 | controlplane | `<transit>/keys/audit-checkpoints`, `…/sign/…`, `…/verify/…` | Signed audit chain checkpoints |
 | controlplane | `<transit>/keys/mfa-seeds` read, update; `…/encrypt/mfa-seeds`, `…/decrypt/mfa-seeds` update | TOTP seeds sealed at rest with `BASTION_MFA_SEAL=openbao`, and seeds sealed before the switch to the default local key ([MFA](../features/MFA.md)); the key is created on first use |
 | controlplane (optional) | `<pki>/issuer/+/issue/<role>` and `<pki>/issuers/generate/root/internal` update; `<pki>/issuer/+` read, delete; `<pki>/issuer/+/json` read; `<pki>/key/+` delete | Client certificates of database connections on certificate accounts, issued with response wrapping by each database's own authority, which the control plane creates when an administrator sets it up and removes with the asset ([ADR-0090](../adr/0090-database-client-certificates.md), [ADR-0091](../adr/0091-one-authority-per-database.md)). Missing: a warning at preflight, and certificate accounts are refused |
+| controlplane (optional) | `<ssh>/issue/+` and `<ssh>/issuers/import/+` update; `<ssh>/issuer/+` read; `<ssh>/roles/+` create, update | Ephemeral SSH certificates for SSH accounts of type certificate: one issuer and one role `org-<id>` per organization, created when an administrator sets up the organization's authority; each connection gets a fresh key and a 5-minute certificate, with response wrapping ([ADR-0120](../adr/0120-ephemeral-ssh-certificates.md)). Missing: a warning at preflight, and those accounts are refused |
 | ssh-gateway, db-gateway | `sys/wrapping/lookup`, `sys/wrapping/unwrap` update | Check what a delivered credential wraps, then unwrap it once ([ACCOUNT-SECRETS](../features/ACCOUNT-SECRETS.md) §5, ADR-0005). Gateways have **no** KV access |
 | ssh-gateway, db-gateway | `<transit>/datakey/plaintext/recordings` update | A fresh data key for each recording; gateways cannot decrypt recordings ([ADR-0023](../adr/0023-session-recordings.md)) |
 | all | `auth/token/lookup-self`, `renew-self`, `revoke-self`, `sys/capabilities-self` | Token lifecycle and preflight, so roles may use `token_no_default_policy` |
@@ -36,6 +37,8 @@ and pass the same values to BastionOS (`BASTION_OPENBAO_*`, Helm
 export BAO_NAMESPACE=security/pam
 bao secrets enable -path=bastionos-kv -version=2 kv
 bao secrets enable -path=bastionos-transit transit
+# Optional: SSH certificates (ADR-0120); BASTION_OPENBAO_SSH_MOUNT="" turns them off.
+bao secrets enable -path=bastionos-ssh -max-lease-ttl=15m ssh
 
 # Render and review the policies for your mount layout, then apply them.
 for c in controlplane ssh-gateway db-gateway; do
@@ -80,6 +83,15 @@ control plane generates when an administrator sets up mTLS on the asset
 ([ADR-0091](../adr/0091-one-authority-per-database.md)). Do not use the
 mount for anything else: the control plane may read and delete its
 issuers named `asset-…`.
+
+**SSH certificates** (optional, [ADR-0120](../adr/0120-ephemeral-ssh-certificates.md)).
+An SSH secrets engine dedicated to BastionOS (`BASTION_OPENBAO_SSH_MOUNT`,
+default `bastionos-ssh`; Helm `externalServices.openbao.sshMount`; empty
+turns SSH certificates off), with a maximum lease TTL of 15 minutes. Each
+organization gets its own issuer and role, `org-<organization ID>`, created
+when an administrator sets up the organization's SSH authority. Do not use
+the mount for anything else: the control plane rewrites its roles named
+`org-…`. Servers are prepared as [SSH-CERTIFICATES](../features/SSH-CERTIFICATES.md) says.
 
 ```sh
 bao secrets enable -path=bastionos-pki -max-lease-ttl=87600h pki

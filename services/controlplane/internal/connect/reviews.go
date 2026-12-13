@@ -168,13 +168,9 @@ func (s *Service) RequestReview(ctx context.Context, org, id uuid.UUID, gateway 
 			return ErrState
 		}
 		if len(req.TypedBy) > 0 {
-			// Only invitees of this connection can have typed in it.
-			var n int
-			if err := tx.QueryRow(ctx, `SELECT count(DISTINCT user_id) FROM connection_shares
-				WHERE org_id = $1 AND connection_id = $2 AND user_id = ANY($3)`, org, id, req.TypedBy).Scan(&n); err != nil {
+			if ok, err := invitees(ctx, tx, org, id, req.TypedBy); err != nil {
 				return err
-			}
-			if n != len(req.TypedBy) {
+			} else if !ok {
 				return ErrCommandInvalid
 			}
 		}

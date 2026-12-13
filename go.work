@@ -6,4 +6,5 @@ use (
 	./services/controlplane
 	./services/db-gateway
 	./services/ssh-gateway
+	./services/web-browser
 )

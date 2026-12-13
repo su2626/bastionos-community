@@ -1,0 +1,168 @@
+{{- /*
+Web interfaces as assets (ADR-0125): the isolated browsers of web sessions.
+The SSH gateway is their only caller (mTLS) and their only way out: its
+per-session proxy opens the asset's origin and nothing else.
+*/ -}}
+{{- if .Values.webBrowser.enabled }}
+{{- $fullname := include "bastionos.fullname" . -}}
+{{- $v := .Values.webBrowser -}}
+{{- if not (and .Values.internalTLS.enabled .Values.internalTLS.secrets.webBrowser) }}
+{{- fail "webBrowser.enabled needs internalTLS.enabled and internalTLS.secrets.webBrowser (spiffe://<trustDomain>/web-browser)" }}
+{{- end }}
+{{- if not (and .Values.sshGateway.hostKeySecret.name .Values.sshGateway.desktops.enabled) }}
+{{- fail "webBrowser.enabled needs sshGateway.hostKeySecret.name and sshGateway.desktops.enabled: guacd draws the web sessions" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-web-browser
+  labels:
+    {{- include "bastionos.labels" . | nindent 4 }}
+    {{- include "bastionos.selector" (list . "web-browser") | nindent 4 }}
+spec:
+  replicas: {{ $v.replicas }}
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      {{- include "bastionos.selector" (list . "web-browser") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "bastionos.labels" . | nindent 8 }}
+        {{- include "bastionos.selector" (list . "web-browser") | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "bastionos.componentServiceAccount" (list . "web-browser") }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 15
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- with $v.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $v.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: web-browser
+          image: {{ include "bastionos.image" (list . $v.image) | quote }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          ports:
+            - name: browser
+              containerPort: 4823
+              protocol: TCP
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: BASTION_INTERNAL_TLS_CERT_FILE
+              value: /etc/bastionos/internal-tls/tls.crt
+            - name: BASTION_INTERNAL_TLS_KEY_FILE
+              value: /etc/bastionos/internal-tls/tls.key
+            - name: BASTION_INTERNAL_TLS_CA_FILE
+              value: /etc/bastionos/internal-tls/ca.crt
+            - name: BASTION_INTERNAL_TLS_TRUST_DOMAIN
+              value: {{ .Values.internalTLS.trustDomain | quote }}
+            - name: BASTION_BROWSER_ADDR
+              value: ":4823"
+            - name: BASTION_BROWSER_MAX_SESSIONS
+              value: {{ $v.maxSessions | quote }}
+            {{- with $v.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          resources:
+            {{- toYaml $v.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: shm
+              mountPath: /dev/shm
+            - name: internal-tls
+              mountPath: /etc/bastionos/internal-tls
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: {{ $v.tmpSizeLimit }}
+        # Chromium's shared memory: the default 64 MB crashes its tabs.
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 512Mi
+        - name: internal-tls
+          secret:
+            secretName: {{ .Values.internalTLS.secrets.webBrowser }}
+            defaultMode: 0440
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-web-browser
+  labels:
+    {{- include "bastionos.labels" . | nindent 4 }}
+    {{- include "bastionos.selector" (list . "web-browser") | nindent 4 }}
+spec:
+  # Headless: the gateway reaches a pod by its own address, which is the
+  # one the pod's browser connects back from to the session proxy.
+  clusterIP: None
+  selector:
+    {{- include "bastionos.selector" (list . "web-browser") | nindent 4 }}
+  ports:
+    - name: browser
+      port: 4823
+      targetPort: browser
+{{- if .Values.networkPolicy.enabled }}
+---
+# The browsers: the SSH gateway calls them, and they reach the gateway's
+# per-session proxies and nothing else (no DNS, no other pod, no Internet).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullname }}-web-browser
+  labels:
+    {{- include "bastionos.metaLabels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "bastionos.selector" (list . "web-browser") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "bastionos.selector" (list . "ssh-gateway") | nindent 14 }}
+      ports:
+        - port: browser
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name }}
+              app.kubernetes.io/part-of: bastionos
+      ports:
+        - port: http
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "bastionos.selector" (list . "ssh-gateway") | nindent 14 }}
+{{- end }}
+{{- end }}

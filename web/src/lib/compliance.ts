@@ -12,7 +12,9 @@ import { useSession } from './session';
  * roles, group memberships and policy subjects members hold; reviewers
  * keep or revoke each one, never their own. Evidence packs are a document
  * of the access controls at one instant, whose SHA-256 the audit chain
- * records. The pages show only when the installation reaches the module;
+ * records. Monthly reports are a PDF of one month (premium ADR-0011):
+ * who can access what, unused access, sessions outside working hours.
+ * The pages show only when the installation reaches the module;
  * once the license no longer entitles it, everything stays readable.
  */
 
@@ -26,6 +28,26 @@ export type DecisionResult = Schemas['RecertificationDecisionResult']['results']
 export type Review = Schemas['RecertificationReviewList']['items'][number];
 export type EvidencePack = Schemas['EvidencePack'];
 export type EvidenceSchedule = Schemas['EvidenceSchedule'];
+export type ComplianceReport = Schemas['ComplianceReport'];
+export type ReportSettings = Schemas['ComplianceReportSettings'];
+export type ReportSettingsInput = Schemas['ComplianceReportSettingsInput'];
+export type ReportLanguage = ReportSettingsInput['language'];
+
+/** Languages a report is written in. */
+export const REPORT_LANGUAGES: readonly ReportLanguage[] = ['en', 'fr', 'de', 'it', 'es', 'pt'];
+
+/** What an organization that set nothing gets. */
+export const REPORT_DEFAULTS: ReportSettingsInput = {
+  monthly: false,
+  language: 'en',
+  time_zone: 'UTC',
+  work_days: [1, 2, 3, 4, 5],
+  work_start: '07:00',
+  work_end: '20:00',
+  unused_days: 90,
+  recipients: [],
+  attach_pdf: true,
+};
 
 export const KINDS: readonly RecertificationKind[] = ['role', 'group', 'policy'];
 export const CAMPAIGN_STATUSES: readonly CampaignStatus[] = ['open', 'collecting', 'closed', 'failed'];
@@ -147,6 +169,60 @@ export function packContentURL(org: string, id: string): string {
   return `/api/v1/orgs/${org}/evidence-packs/${id}/content`;
 }
 
+/** The monthly compliance reports (premium ADR-0011), newest first. */
+export function useReports(org: string, enabled = true) {
+  return useInfiniteQuery({
+    queryKey: ['compliance', org, 'reports'],
+    queryFn: ({ signal, pageParam }) =>
+      api<Schemas['ComplianceReportPage']>('GET', `/orgs/${org}/compliance-reports${query({ limit: 24, cursor: pageParam })}`, undefined, signal),
+    initialPageParam: '',
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
+    enabled: enabled && org !== '',
+    refetchInterval: (q) =>
+      q.state.data?.pages.some((p) => p.items.some((x) => busy(x.status) || x.delivery === 'pending')) ? 3_000 : 60_000,
+  });
+}
+
+/** The report settings; null when none are set (the defaults apply). */
+export function useReportSettings(org: string, enabled = true) {
+  return useQuery({
+    queryKey: ['compliance', org, 'report-settings'],
+    queryFn: async ({ signal }) => {
+      try {
+        return await api<ReportSettings>('GET', `/orgs/${org}/compliance-report-settings`, undefined, signal);
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 404 && e.code === 'NOT_FOUND') return null;
+        throw e;
+      }
+    },
+    enabled: enabled && org !== '',
+  });
+}
+
+/** Where a report's PDF is downloaded from. */
+export function reportContentURL(org: string, id: string): string {
+  return `/api/v1/orgs/${org}/compliance-reports/${id}/content`;
+}
+
+/** The month before the current one, as YYYY-MM. */
+export function lastMonth(now = new Date()): string {
+  const d = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  return `${String(d.getFullYear())}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+/** Checks a list of recipients typed one per line or comma separated. */
+export function parseRecipients(text: string): { list: string[]; bad: string[] } {
+  const list: string[] = [];
+  const bad: string[] = [];
+  for (const raw of text.split(/[\s,;]+/)) {
+    const a = raw.trim();
+    if (!a) continue;
+    if (!/^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$/.test(a)) bad.push(a);
+    else if (!list.includes(a)) list.push(a);
+  }
+  return { list, bad };
+}
+
 /** What the decisions of one call did, added up across the calls. */
 export interface DecideTotal {
   decided: number;
@@ -196,6 +272,18 @@ export function useComplianceActions(org: string) {
     }),
     stopSchedule: useMutation({
       mutationFn: () => api<undefined>('DELETE', `/orgs/${org}/evidence-schedule`),
+      onSettled,
+    }),
+    makeReport: useMutation({
+      mutationFn: (body: { month: string; send: boolean }) => api<ComplianceReport>('POST', `/orgs/${org}/compliance-reports`, body),
+      onSettled,
+    }),
+    saveReportSettings: useMutation({
+      mutationFn: (body: ReportSettingsInput) => api<ReportSettings>('PUT', `/orgs/${org}/compliance-report-settings`, body),
+      onSettled,
+    }),
+    removeReportSettings: useMutation({
+      mutationFn: () => api<undefined>('DELETE', `/orgs/${org}/compliance-report-settings`),
       onSettled,
     }),
   };

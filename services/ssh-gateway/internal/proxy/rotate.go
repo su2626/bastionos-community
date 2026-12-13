@@ -224,7 +224,7 @@ func (s *Server) jumpAuth(ctx context.Context, g Grant) ([]ssh.AuthMethod, error
 	if j == nil {
 		return nil, nil
 	}
-	return s.authMethods(ctx, j.CredentialType, j.Credential, secretPath(g.OrgID, j.AccountID, j.CredentialTemplate))
+	return s.authMethods(ctx, j.CredentialType, j.Credential, secretPath(g.OrgID, j.AccountID, j.CredentialTemplate), j.SSHCertificate, j.Username)
 }
 
 // verifyGrant is g to sign in again, through the same way and against

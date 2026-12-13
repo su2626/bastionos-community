@@ -5,7 +5,7 @@ import { Terminal } from '@xterm/headless';
 import { Watermark } from './Watermark';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useT } from '../lib/i18n';
-import { capIdle, eventsUntil, parseSize, type Cast } from '../lib/recordings';
+import { capIdle, cappedPosition, eventsUntil, parseSize, type Cast } from '../lib/recordings';
 import { snapshot, themeVars, type ScreenRows } from '../lib/screen';
 import type { TerminalThemeInfo } from '../lib/themes';
 
@@ -30,10 +30,21 @@ function writeAsync(tm: Terminal, data: string): Promise<void> {
  * The terminal is emulated without input (nothing typed reaches anything)
  * and drawn as text.
  */
-export function Player({ cast: original, theme, label }: { cast: Cast; theme: TerminalThemeInfo; label: string }) {
+export function Player({
+  cast: original,
+  theme,
+  label,
+  start,
+}: {
+  cast: Cast;
+  theme: TerminalThemeInfo;
+  label: string;
+  /** Opens the replay at this moment of the recording, in seconds (a search hit, ADR-0122). */
+  start?: number | undefined;
+}) {
   const t = useT();
   const [cast] = useState(() => capIdle(original, IDLE_LIMIT));
-  const [pos, setPos] = useState(0);
+  const [pos, setPos] = useState(() => (start ? cappedPosition(original, cast, start) : 0));
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState<(typeof SPEEDS)[number]>(1);
   const [rows, setRows] = useState<ScreenRows>([]);

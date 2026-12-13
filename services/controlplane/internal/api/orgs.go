@@ -31,7 +31,8 @@ var (
 func toAPIOrg(o iam.Organization) apigen.Organization {
 	return apigen.Organization{
 		Id: o.ID, Slug: o.Slug, DisplayName: o.DisplayName, IsSystem: o.IsSystem,
-		Status: apigen.OrganizationStatus(o.Status), SessionWatermark: o.SessionWatermark, CreatedAt: o.CreatedAt, UpdatedAt: o.UpdatedAt,
+		Status: apigen.OrganizationStatus(o.Status), SessionWatermark: o.SessionWatermark,
+		GuestShares: apigen.GuestShares(o.GuestShares), CreatedAt: o.CreatedAt, UpdatedAt: o.UpdatedAt,
 	}
 }
 
@@ -254,6 +255,10 @@ func (s *Server) UpdateOrganization(ctx context.Context, req apigen.UpdateOrgani
 		return apigen.UpdateOrganization403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: apigen.ForbiddenApplicationProblemPlusJSONResponse(errForbidden)}, nil
 	}
 	up := iam.OrganizationUpdate{DisplayName: req.Body.DisplayName, SessionWatermark: req.Body.SessionWatermark}
+	if g := req.Body.GuestShares; g != nil {
+		v := string(*g)
+		up.GuestShares = &v
+	}
 	if req.Body.Status != nil {
 		st := string(*req.Body.Status)
 		up.Status = &st

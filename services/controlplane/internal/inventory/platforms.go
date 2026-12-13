@@ -17,6 +17,8 @@ const (
 	CategoryNetwork  = "network"
 	CategoryDatabase = "database"
 	CategoryCluster  = "cluster"
+	// CategoryWeb is a web interface of administration (ADR-0125).
+	CategoryWeb = "web"
 )
 
 // Protocol is a protocol an asset is reached with, on one port.
@@ -39,11 +41,14 @@ type Platform struct {
 }
 
 var platforms = []Platform{
-	{ID: "linux", DisplayName: "Linux", Category: CategoryHost, Protocols: []Protocol{{"ssh", 22}, {"vnc", 5900}}, Defaults: 1},
-	{ID: "unix", DisplayName: "Unix", Category: CategoryHost, Protocols: []Protocol{{"ssh", 22}, {"telnet", 23}, {"vnc", 5900}}, Defaults: 1},
+	{ID: "linux", DisplayName: "Linux", Category: CategoryHost, Protocols: []Protocol{{"ssh", 22}, {"vnc", 5900}, {ProtocolWeb, 443}}, Defaults: 1},
+	{ID: "unix", DisplayName: "Unix", Category: CategoryHost, Protocols: []Protocol{{"ssh", 22}, {"telnet", 23}, {"vnc", 5900}, {ProtocolWeb, 443}}, Defaults: 1},
 	{ID: "macos", DisplayName: "macOS", Category: CategoryHost, Protocols: []Protocol{{"ssh", 22}, {"vnc", 5900}}, Defaults: 1},
-	{ID: "windows", DisplayName: "Windows", Category: CategoryHost, Protocols: []Protocol{{"rdp", 3389}, {"ssh", 22}}, Defaults: 1},
-	{ID: "network", DisplayName: "Network device", Category: CategoryNetwork, Protocols: []Protocol{{"ssh", 22}, {"telnet", 23}}, Defaults: 1},
+	{ID: "windows", DisplayName: "Windows", Category: CategoryHost, Protocols: []Protocol{{"rdp", 3389}, {"ssh", 22}, {ProtocolWeb, 443}}, Defaults: 1},
+	{ID: "network", DisplayName: "Network device", Category: CategoryNetwork, Protocols: []Protocol{{"ssh", 22}, {"telnet", 23}, {ProtocolWeb, 443}}, Defaults: 1},
+	// A web interface of administration only (ADR-0125): a hypervisor's,
+	// a server's management controller (iDRAC, iLO), a firewall's, a NAS's.
+	{ID: "web", DisplayName: "Web interface", Category: CategoryWeb, Protocols: []Protocol{{ProtocolWeb, 443}}, Defaults: 1},
 	{ID: "postgresql", DisplayName: "PostgreSQL", Category: CategoryDatabase, Protocols: []Protocol{{"postgresql", 5432}}, Defaults: 1},
 	{ID: "mysql", DisplayName: "MySQL", Category: CategoryDatabase, Protocols: []Protocol{{"mysql", 3306}}, Defaults: 1},
 	{ID: "mariadb", DisplayName: "MariaDB", Category: CategoryDatabase, Protocols: []Protocol{{"mysql", 3306}}, Defaults: 1},

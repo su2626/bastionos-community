@@ -67,6 +67,9 @@ type Config struct {
 	// gateway presents to servers (ADR-0090).
 	PKIMount string
 	PKIRole  string
+	// SSHMount signs the ephemeral SSH user certificates of certificate
+	// accounts (ADR-0120): one issuer and role per organization.
+	SSHMount string
 
 	JWTFile        string
 	RoleIDFile     string
@@ -124,6 +127,8 @@ func Load(l *config.Loader) *Config {
 		// Empty turns database client certificates off (StringOrEmpty).
 		PKIMount: strings.Trim(l.StringOrEmpty("OPENBAO_PKI_MOUNT", DefaultPKIMount), "/"),
 		PKIRole:  l.String("OPENBAO_PKI_ROLE", DefaultPKIRole),
+		// Empty turns SSH certificates off (StringOrEmpty).
+		SSHMount: strings.Trim(l.StringOrEmpty("OPENBAO_SSH_MOUNT", DefaultSSHMount), "/"),
 	}
 	c.AuthMount = strings.Trim(l.String("OPENBAO_AUTH_MOUNT", c.AuthMethod), "/")
 	jwtDefault := ""
@@ -164,7 +169,7 @@ func Load(l *config.Loader) *Config {
 			l.Fail("BASTION_OPENBAO_%s: required with BASTION_OPENBAO_AUTH_METHOD=%s", need[0], c.AuthMethod)
 		}
 	}
-	for key, v := range map[string]string{"NAMESPACE": c.Namespace, "AUTH_MOUNT": c.AuthMount, "KV_MOUNT": c.KVMount, "TRANSIT_MOUNT": c.TransitMount, "PKI_MOUNT": c.PKIMount} {
+	for key, v := range map[string]string{"NAMESPACE": c.Namespace, "AUTH_MOUNT": c.AuthMount, "KV_MOUNT": c.KVMount, "TRANSIT_MOUNT": c.TransitMount, "PKI_MOUNT": c.PKIMount, "SSH_MOUNT": c.SSHMount} {
 		if v != "" && !validPath(v) {
 			l.Fail("BASTION_OPENBAO_%s: invalid path", key)
 		}

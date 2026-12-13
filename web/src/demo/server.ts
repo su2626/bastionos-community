@@ -191,6 +191,29 @@ const routes: [string, RegExp, Handler][] = [
     const items = q ? D.commands.filter((c) => c.command.toLowerCase().includes(q)) : D.commands;
     return { items, total: items.length, total_exact: true };
   }],
+  ['GET', new RegExp(`^/orgs/${ORG}/recording-search$`), (r) => {
+    const q = (r.params.get('q') ?? '').toLowerCase();
+    const items = state.connections.flatMap((c) => {
+      const started = new Date(c.started_at ?? c.authorized_at).getTime();
+      const recorded = c._script && c.status === 'closed';
+      const hits = [
+        ...(recorded ? D.castLines(c) : [])
+          .filter((l) => l.text.toLowerCase().includes(q))
+          .map((l) => ({ kind: 'output', channel: 1, at: D.iso(started + l.at), offset_ms: l.at, text: l.text })),
+        ...D.commands
+          .filter((x) => x.connection_id === c.id && x.command.toLowerCase().includes(q))
+          .map((x) => {
+            const offset = new Date(x.started_at).getTime() - started;
+            return { kind: 'command', channel: 1, at: x.started_at, ...(recorded ? { offset_ms: offset } : {}), text: x.command };
+          }),
+      ].sort((a, b) => a.at.localeCompare(b.at));
+      if (hits.length === 0) return [];
+      const p = D.publicConnection(c) as Record<string, unknown>;
+      return [{ connection_id: c.id, user_id: c.user_id, username: c.username, asset_name: c.asset_name, account_username: c.account_username,
+        protocol: c.protocol, authorized_at: c.authorized_at, started_at: p.started_at, ended_at: p.ended_at, hits: hits.length, items: hits.slice(0, 20) }];
+    });
+    return { items, total: items.length, total_exact: true, pending: 0 };
+  }],
   ['POST', new RegExp(`^/orgs/${ORG}/connections/([^/]+)/monitor-tickets$`), (r) => ({ ticket: `live|${r.m[1] ?? ''}`, monitor_id: uuid(), expires_at: D.iso(Date.now() + 60_000) })],
   ['GET', new RegExp(`^/orgs/${ORG}/connections/([^/]+)/recordings$`), (r) => {
     const c = state.connections.find((x) => x.id === r.m[1]);
@@ -247,6 +270,7 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', new RegExp(`^/orgs/${ORG}/access-requests/([^/]+)$`), (r) => E.accessRequests.find((x) => x.id === r.m[1]) ?? problem(404, 'NOT_FOUND', 'Not found')],
   ['GET', new RegExp(`^/orgs/${ORG}/access-request-targets$`), (r) => page(state.accounts.filter((a) => a.privileged).map((a) => ({ id: a.id, username: a.username, asset_id: a.asset_id, asset_name: a.asset_name, protocols: ['ssh'] })), r, (a, q) => a.asset_name.includes(q) || a.username.toLowerCase().includes(q))],
   ['GET', new RegExp(`^/orgs/${ORG}/approval-workflows$`), () => ({ items: [E.workflow] })],
+  ['GET', new RegExp(`^/orgs/${ORG}/access-notification-channels$`), () => ({ items: E.notificationChannels })],
   ['GET', new RegExp(`^/orgs/${ORG}/rotation-schedules$`), () => ({ items: E.rotationSchedules })],
   ['GET', new RegExp(`^/orgs/${ORG}/rotation-runs$`), () => ({ items: E.rotationRuns })],
   ['GET', new RegExp(`^/orgs/${ORG}/discovery-sources$`), () => ({ items: E.discoverySources })],
@@ -262,6 +286,8 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', new RegExp(`^/orgs/${ORG}/recertification-campaigns$`), () => ({ items: E.campaigns })],
   ['GET', new RegExp(`^/orgs/${ORG}/recertification-campaigns/([^/]+)$`), (r) => E.campaigns.find((x) => x.id === r.m[1]) ?? problem(404, 'NOT_FOUND', 'Not found')],
   ['GET', new RegExp(`^/orgs/${ORG}/evidence-packs$`), () => ({ items: E.evidencePacks })],
+  ['GET', new RegExp(`^/orgs/${ORG}/compliance-reports$`), () => ({ items: E.complianceReports })],
+  ['GET', new RegExp(`^/orgs/${ORG}/compliance-report-settings$`), () => E.complianceReportSettings],
   ['GET', new RegExp(`^/orgs/${ORG}/security/summary$`), () => E.securitySummary()],
   ['GET', new RegExp(`^/orgs/${ORG}/security/findings$`), (r) => {
     const st = r.params.get('status');

@@ -174,4 +174,100 @@ describe('session sharing', () => {
     await user.click(screen.getByRole('button', { name: 'révoquer l’invitation de carol' }));
     expect(await screen.findByText('Aucune invitation en cours.')).toBeInTheDocument();
   });
+
+  it('invites a guest by link, shows the link once, lets them in and cuts them off', async () => {
+    let shares: Record<string, unknown>[] = [];
+    const calls = server([
+      on('GET', `${base}/my-shares`, () => ({ status: 200, body: { items: [] } })),
+      on('GET', `${base}/my-connections`, () => ({ status: 200, body: { items: [conn] } })),
+      on('GET', `${base}/connections/k-2/shares`, () => ({ status: 200, body: { items: shares } })),
+      on('POST', `${base}/connections/k-2/guest-shares`, (c) => {
+        const b = c.body as { name: string; mode: string };
+        shares = [{ ...share, id: 'sh-g', user_id: 'sh-g', connection_id: 'k-2', owner_username: 'me', username: b.name, mode: b.mode, guest: true,
+          expires_at: new Date(now + 1800_000).toISOString() }];
+        return { status: 201, body: { share: shares[0], token: 'tok-123' } };
+      }),
+      on('POST', `${base}/shares/sh-g/admit`, () => {
+        shares = [{ ...shares[0], guest_admitted_at: new Date().toISOString() }];
+        return { status: 200, body: shares[0] };
+      }),
+      on('POST', `${base}/shares/sh-g/revoke`, () => {
+        shares = [{ ...shares[0], in_force: false, revoked_at: new Date().toISOString() }];
+        return { status: 200, body: shares[0] };
+      }),
+    ]);
+    const user = userEvent.setup();
+    renderApp('/shares');
+    await user.click(await screen.findByRole('button', { name: 'partager la session deploy@db-01' }));
+    await user.click(screen.getByRole('button', { name: 'un invité sans compte' }));
+    const form = screen.getByRole('form', { name: 'Inviter par lien' });
+    expect(within(form).getByRole('spinbutton')).toHaveValue(30);
+    await user.type(within(form).getByLabelText('Nom de l’invité'), 'Jean, support Acme');
+    await user.click(within(form).getByRole('button', { name: 'créer le lien' }));
+    await waitFor(() => {
+      expect(calls.find((c) => c.method === 'POST' && c.path === `${base}/connections/k-2/guest-shares`)?.body).toEqual({
+        name: 'Jean, support Acme',
+        mode: 'observe',
+        expires_in_minutes: 30,
+      });
+    });
+    expect(await screen.findByText(`${window.location.origin}/guest#tok-123`)).toBeInTheDocument();
+    const list = await screen.findByRole('list', { name: 'invitations en cours' });
+    expect(await within(list).findByText('lien pas encore ouvert')).toBeInTheDocument();
+
+    // The guest opened the link: the user sees from where, and lets them in.
+    shares = [{ ...shares[0], guest_opened_at: new Date().toISOString(), guest_address: '198.51.100.7' }];
+    expect(await within(list).findByText('attend d’être admis', undefined, { timeout: 7000 })).toBeInTheDocument();
+    expect(within(list).getByText(/depuis 198\.51\.100\.7/)).toBeInTheDocument();
+    await user.click(within(list).getByRole('button', { name: 'admettre Jean, support Acme' }));
+    expect(await within(list).findByText('admis')).toBeInTheDocument();
+    await user.click(within(list).getByRole('button', { name: 'révoquer l’invitation de Jean, support Acme' }));
+    expect(await screen.findByText('Aucune invitation en cours.')).toBeInTheDocument();
+  }, 15000);
+});
+
+describe('guest page', () => {
+  afterEach(() => { sessionStorage.clear(); });
+
+  const state = (status: string, extra: Record<string, unknown> = {}) => ({
+    status, mode: 'observe', owner_username: 'bob', asset_name: 'web-01', account_username: 'root', guest_name: 'Jean',
+    expires_at: new Date(now + 1800_000).toISOString(), watermark: true, ...extra,
+  });
+
+  it('claims the link, waits to be let in, then watches with the guest watermark', async () => {
+    let current = state('waiting');
+    const calls = fakeServer([
+      on('GET', '/auth/session', () => ({ status: 401, body: { type: 'x', title: 'no', status: 401, code: 'UNAUTHENTICATED' } })),
+      on('POST', '/guest/claim', () => ({ status: 200, body: { claim: 'cl-1', state: current } })),
+      on('POST', '/guest/state', () => ({ status: 200, body: current })),
+      on('POST', '/guest/tickets', () => ({ status: 201, body: { ticket: 'g-1', expires_at: new Date().toISOString() } })),
+    ]);
+    window.history.replaceState(null, '', '/guest#tok-123');
+    renderApp('/guest');
+    expect(await screen.findByText(/bob a été prévenu/)).toBeInTheDocument();
+    // The secret left the address bar for the tab's storage.
+    expect(window.location.hash).toBe('');
+    expect(JSON.parse(sessionStorage.getItem('bastionos.guest') ?? '{}')).toEqual({ token: 'tok-123', claim: 'cl-1' });
+    expect(calls.find((c) => c.path === '/guest/claim')?.body).toEqual({ token: 'tok-123' });
+
+    current = state('admitted');
+    await waitFor(() => { expect(FakeSocket.all[0]?.sent[0]).toBe(JSON.stringify({ type: 'join', ticket: 'g-1' })); }, { timeout: 5000 });
+    expect(calls.find((c) => c.path === '/guest/tickets')?.body).toEqual({ token: 'tok-123', claim: 'cl-1' });
+    const ws = FakeSocket.all[0] as FakeSocket;
+    ws.control({ type: 'ready', mode: 'join', access: 'observe', channel: 1, cols: 80, rows: 24 });
+    ws.binary('$ uptime\r\n');
+    expect(await screen.findByText('$ uptime')).toBeInTheDocument();
+    expect(screen.getByText('vous observez')).toBeInTheDocument();
+    expect(screen.getByTestId('watermark').textContent).toContain('Jean (invité)');
+  }, 10000);
+
+  it('says so when the link was opened in another browser', async () => {
+    fakeServer([
+      on('GET', '/auth/session', () => ({ status: 401, body: { type: 'x', title: 'no', status: 401, code: 'UNAUTHENTICATED' } })),
+      on('POST', '/guest/claim', () => ({ status: 409, body: { type: 'x', title: 'used', status: 409, code: 'GUEST_LINK_USED' } })),
+    ]);
+    window.history.replaceState(null, '', '/guest#tok-9');
+    renderApp('/guest');
+    expect(await screen.findByText(/déjà été ouvert dans un autre navigateur/)).toBeInTheDocument();
+  });
 });

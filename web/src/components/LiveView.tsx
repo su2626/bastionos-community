@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lefeuvre IT Systems
 
 import { Terminal } from '@xterm/headless';
-import { Watermark } from './Watermark';
+import { Watermark, WatermarkTiles } from './Watermark';
 import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type SyntheticEvent, type WheelEvent } from 'react';
 import { useT } from '../lib/i18n';
 import { liveDim, parseLiveControl } from '../lib/live';
@@ -37,6 +37,7 @@ export function LiveView({
   theme,
   label,
   inputLabel,
+  guest,
   onState,
 }: {
   /** A single-use ticket; a new one opens a new view. */
@@ -46,6 +47,8 @@ export function LiveView({
   label: string;
   /** Name of the keyboard input of an invitee with control. */
   inputLabel?: string;
+  /** A guest without a console session (ADR-0123): the watermark carries their name. */
+  guest?: { name: string; watermark: boolean };
   onState: (s: LiveState) => void;
 }) {
   const t = useT();
@@ -249,7 +252,7 @@ export function LiveView({
           </span>
         ))}
       </pre>
-        <Watermark detail={label} />
+      {guest ? <WatermarkTiles on={guest.watermark} viewer={guest.name} detail={label} /> : <Watermark detail={label} />}
       {!control && <span className="sr-only">{t('live.readOnly')}</span>}
     </div>
   );

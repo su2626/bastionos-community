@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Lefeuvre IT Systems
 
-import { useState, type SyntheticEvent } from 'react';
+import { useEffect, useState, type SyntheticEvent } from 'react';
+import { useSearchParams } from 'react-router';
 import { Combo } from '../components/Combo';
 import { ErrorLine, Loading } from '../components/ui';
 import {
   MAX_REQUEST_MINUTES,
   REQUEST_STATUSES,
   formatMinutes,
+  useAccessRequest,
   useAccessRequests,
   useAccessWorkflow,
   useRequestActions,
@@ -49,6 +51,8 @@ function useMinutes() {
 
 type Unit = 'min' | 'h' | 'd';
 const UNIT_MINUTES: Record<Unit, number> = { min: 1, h: 60, d: 1440 };
+/** The durations asked most: « root on srv-web for 2 hours ». */
+const QUICK: readonly [number, Unit][] = [[1, 'h'], [2, 'h'], [4, 'h'], [8, 'h'], [1, 'd']];
 
 /** Asks for access to one account: the server searches what may be asked. */
 function NewRequest({ org, onDone }: { org: string; onDone: (r?: AccessRequest) => void }) {
@@ -120,7 +124,20 @@ function NewRequest({ org, onDone }: { org: string; onDone: (r?: AccessRequest) 
           <option value="min">{t('areq.unit.minutes')}</option>
           <option value="h">{t('areq.unit.hours')}</option>
           <option value="d">{t('areq.unit.days')}</option>
-        </select>
+        </select>{' '}
+        <span role="group" aria-label={t('areq.quick')}>
+          {QUICK.map(([n, u]) => (
+            <button
+              key={`${String(n)}${u}`}
+              type="button"
+              className={`btn${amount === String(n) && unit === u ? ' on' : ''}`}
+              aria-pressed={amount === String(n) && unit === u}
+              onClick={() => { setAmount(String(n)); setUnit(u); }}
+            >
+              {n} {t(`areq.unit.${u}`)}
+            </button>
+          ))}
+        </span>
       </span>
       {!durationOK && (
         <p className="full callout bad" role="alert">
@@ -296,21 +313,37 @@ export function AccessRequestsPage() {
   const t = useT();
   const fmt = useDateFormat();
   const minutes = useMinutes();
-  const { org, permissions } = useSession();
+  const { org, orgs, setOrg, permissions } = useSession();
   const orgId = org?.id ?? '';
+  // A link from Slack, Teams or an e-mail (premium ADR-0010):
+  // /requests?org=…&request=… opens the request in its organization.
+  const [params, setParams] = useSearchParams();
+  const linkedOrg = params.get('org');
+  const linked = params.get('request');
   const module = useAccessWorkflow();
   const entitled = module?.entitled ?? false;
   const readsAll = permissions.has('access_requests:read');
   const [view, setView] = useState<RequestView>('mine');
   const [status, setStatus] = useState<AccessRequestStatus | ''>('');
   const [asking, setAsking] = useState(false);
-  const [open, setOpen] = useState<string | null>(null);
+  const [picked, setOpen] = useState<string | null>(null);
+  const open = picked ?? linked;
+  const switching = linkedOrg !== null && linkedOrg !== orgId && orgs.some((o) => o.id === linkedOrg);
+  useEffect(() => {
+    if (switching) setOrg(linkedOrg);
+  }, [switching, linkedOrg, setOrg]);
+  const close = () => {
+    setOpen(null);
+    if (linked) setParams({}, { replace: true });
+  };
   const list = useAccessRequests(orgId, view, status, module !== undefined);
   const waiting = useAccessRequests(orgId, 'to_approve', '', module !== undefined);
   const items = list.data?.pages.flatMap((p) => p.items) ?? [];
   const toApprove = waiting.data?.pages.flatMap((p) => p.items).length ?? 0;
   // The open request comes from the list, so a decision shows at once.
-  const shown = open ? items.find((r) => r.id === open) : undefined;
+  const listed = open ? items.find((r) => r.id === open) : undefined;
+  const one = useAccessRequest(orgId, open ?? '', open !== null && !listed && !switching && module !== undefined && !list.isPending);
+  const shown = listed ?? (one.data?.id === open ? one.data : undefined);
   const views: { id: RequestView; label: string }[] = [
     { id: 'mine', label: t('areq.view.mine') },
     { id: 'to_approve', label: `${t('areq.view.toApprove')}${toApprove ? ` ${String(toApprove)}${waiting.hasNextPage ? '+' : ''}` : ''}` },
@@ -364,7 +397,12 @@ export function AccessRequestsPage() {
       )}
       {shown && (
         <div className="pn">
-          <RequestDetail key={shown.id} org={orgId} request={shown} entitled={entitled} onClose={() => { setOpen(null); }} />
+          <RequestDetail key={shown.id} org={orgId} request={shown} entitled={entitled} onClose={close} />
+        </div>
+      )}
+      {open && !shown && one.isError && (
+        <div className="pad">
+          <p className="callout bad" role="alert">{t('areq.notFound')}</p>
         </div>
       )}
       <div className="filter">

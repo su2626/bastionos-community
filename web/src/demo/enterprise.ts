@@ -194,6 +194,43 @@ export const campaigns = [
 ];
 export const evidencePacks = [{ id: uuid(), org_id: D.ORG, trigger: 'schedule', requested_by: party(sarah), status: 'ready', created_at: at(-3 * DAY), ready_at: at(-3 * DAY + 90_000), sha256: 'b7f0c0d6a3e1f2a9c4d58e7b1a0f6c3d2e9b8a7f6e5d4c3b2a1f0e9d8c7b6a59', size_bytes: 1_843_211 }];
 
+const reportMonth = (back: number) => {
+  const d = new Date(now);
+  const m = new Date(d.getFullYear(), d.getMonth() - back, 1);
+  return `${String(m.getFullYear())}-${String(m.getMonth() + 1).padStart(2, '0')}`;
+};
+export const complianceReports = [1, 2, 3].map((back, i) => ({
+  id: uuid(),
+  org_id: D.ORG,
+  trigger: 'schedule',
+  requested_by: party(sarah),
+  month: reportMonth(back),
+  language: 'en',
+  status: 'ready',
+  created_at: at(-(i * 30 + 11) * DAY),
+  ready_at: at(-(i * 30 + 11) * DAY + 40_000),
+  sha256: `${String(back)}c1ef3d2a1c0b9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4`,
+  size_bytes: 69_004 + i * 1_311,
+  delivery: 'sent',
+  sent_at: at(-(i * 30 + 11) * DAY + 60_000),
+  highlights: { unused_accesses: 7 + i * 3, off_hours_sessions: 3 + ((i * 2) % 3), members_without_mfa: 1 + Math.min(i, 1) },
+}));
+export const complianceReportSettings = {
+  monthly: true,
+  language: 'en',
+  time_zone: 'Europe/Paris',
+  work_days: [1, 2, 3, 4, 5],
+  work_start: '07:00',
+  work_end: '20:00',
+  unused_days: 90,
+  recipients: ['ciso@example.com', 'audit@example.com'],
+  attach_pdf: true,
+  owner: party(sarah),
+  next_at: at(20 * DAY),
+  updated_at: at(-40 * DAY),
+  mail_configured: true,
+};
+
 const finding = (rule: string, severity: string, status: string, who: typeof D.me | null, detail: Record<string, unknown>, ago: number, extra: Record<string, unknown> = {}) => ({
   id: uuid(),
   rule,
@@ -325,3 +362,19 @@ export const zone = { ...base, id: uuid(), name: 'site-geneva', description: 'Ge
 export const connector = { ...base, id: zone.connector_id, name: 'site-geneva', description: 'Outbound connector at the Geneva plant', status: 'active', connected: true, host_key_fingerprint: 'SHA256:q3Zt0c9P2b8u5mX1dJ7kVwYf4nR6sLaE0hGiT2oCpU', seen_at: at(-9000), seen_address: '198.51.100.7', seen_instance: 'cn-1', zones: 1 };
 export const relay = { ...base, id: uuid(), name: 'relay-dmz', description: 'Access relay in the DMZ for remote staff', status: 'active', address: 'relay.demo.invalid:7443', host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDemoDemoDemoDemoDemoDemoDemoDemoDemoDemo', public_name: 'access.demo.invalid', connected: true, connections: 1, links: [{ instance: 'cp-a', seen_at: at(-7000), connections: 1 }, { instance: 'cp-b', seen_at: at(-6500), connections: 0 }] };
 
+
+/** Where access requests are told (premium ADR-0010). */
+export const notificationChannels = [
+  {
+    ...base, id: uuid(), name: 'ops-approvals', kind: 'slack', status: 'active', language: 'en',
+    events: ['pending', 'granted', 'denied'], workflows: [], include_reason: true, config: { host: 'hooks.slack.com' }, has_secret: true,
+    last_sent_at: at(-42 * 60_000),
+  },
+  {
+    ...base, id: uuid(), name: 'security-team', kind: 'email', status: 'active', language: 'en',
+    events: ['pending', 'granted', 'denied', 'revoked', 'ended'], workflows: [], include_reason: true,
+    config: { smtp_host: 'smtp.example.com', smtp_port: 587, smtp_security: 'starttls', smtp_username: '', from: 'bastion@example.com',
+      recipients: ['security@example.com'], to_approvers: true, to_requester: true }, has_secret: false,
+    last_sent_at: at(-42 * 60_000),
+  },
+];

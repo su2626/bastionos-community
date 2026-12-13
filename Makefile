@@ -1,5 +1,5 @@
 # BastionOS developer entry points. Every target is also run by CI.
-GO_MODULES := libs/go/platform services/controlplane services/ssh-gateway services/db-gateway
+GO_MODULES := libs/go/platform services/controlplane services/ssh-gateway services/db-gateway services/web-browser
 GO_SERVICES := controlplane ssh-gateway db-gateway
 VERSION ?= 0.0.0-dev
 COMPOSE := docker compose -f deploy/compose/compose.yaml
@@ -26,6 +26,7 @@ web: ## Build the web UI
 images: ## Build all OCI images
 	@for s in $(GO_SERVICES); do docker build -f build/docker/go-service.Dockerfile --build-arg SERVICE=$$s --build-arg VERSION=$(VERSION) -t bastionos/$$s:dev . || exit 1; done
 	docker build -f build/docker/web.Dockerfile -t bastionos/web:dev .
+	docker build -f build/docker/web-browser.Dockerfile --build-arg VERSION=$(VERSION) -t bastionos/web-browser:dev .
 
 dev-license-image: ## Build a control plane image that accepts the development license (ADR-0081); never for an installation
 	docker build -f build/docker/go-service.Dockerfile --build-arg SERVICE=controlplane --build-arg VERSION=$(VERSION) --build-arg GO_TAGS=devlicense -t bastionos/controlplane:dev .

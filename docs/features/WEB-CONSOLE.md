@@ -690,6 +690,13 @@ session's commands and recording. The foot shows the number of matches,
 the page size (25 to 200) and the pages; **export as CSV** downloads
 the matches of the current filters. Keys: `/` search, `[` `]` pages.
 
+`/admin/recording-search` (**Search recordings**, shown with
+`recordings:read` or `installation:audit:read`) finds the sessions whose
+terminal displayed a text or whose commands hold it, with each hit and
+**replay from here** ([RECORDING-SEARCH](RECORDING-SEARCH.md) §4). The
+replay page takes `?channel=N&at=SECONDS` and opens that channel at that
+moment.
+
 ## 12. Later items
 
 - Sign-in with WebAuthn (passkeys).

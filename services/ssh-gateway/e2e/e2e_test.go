@@ -517,6 +517,44 @@ func TestSSHThroughTheGateway(t *testing.T) {
 		t.Fatalf("replay: %q", cast)
 	}
 
+	// Its text is searchable (ADR-0122): the control plane indexes the
+	// recording once reported, and the hit says where the replay shows it.
+	type searchHit struct {
+		Kind     string `json:"kind"`
+		Channel  int    `json:"channel"`
+		OffsetMS *int64 `json:"offset_ms"`
+		Text     string `json:"text"`
+	}
+	var found struct {
+		Items []struct {
+			ConnectionID string      `json:"connection_id"`
+			Items        []searchHit `json:"items"`
+		} `json:"items"`
+		Pending int `json:"pending"`
+	}
+	deadline = time.Now().Add(60 * time.Second)
+	for {
+		c.call(http.MethodGet, base+"/recording-search?q="+marker, nil, http.StatusOK, &found)
+		if len(found.Items) == 1 && len(found.Items[0].Items) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("recording search: %+v", found)
+		}
+		time.Sleep(time.Second)
+	}
+	// The command of the channel is a hit too; the line it displayed is
+	// the one with the output.
+	var hit *searchHit
+	for i, h := range found.Items[0].Items {
+		if h.Kind == "output" {
+			hit = &found.Items[0].Items[i]
+		}
+	}
+	if found.Items[0].ConnectionID != id || hit == nil || hit.Channel != 1 || hit.OffsetMS == nil || hit.Text != marker {
+		t.Fatalf("recording search hits: %+v", found.Items[0])
+	}
+
 	// SFTP (EP-SSH-03): with download and upload granted, files go both
 	// ways and each operation is listed; a deny of uploads then refuses
 	// sending a file, and the refusal is listed too.
@@ -1328,7 +1366,8 @@ func liveView(t *testing.T, c *console, web, base, account, asset, suffix string
 // shareSession opens a web terminal on account@asset, invites a second
 // member of the organization with control, and checks that the invitee
 // sees it, gets control only once their own access allows it, types a
-// line attributed to them, and is cut off when the invitation is revoked.
+// line attributed to them, and is cut off when the invitation is revoked;
+// then does the same with a guest link (ADR-0123).
 func shareSession(t *testing.T, e env, c *console, base, orgSlug, assetID, account, asset, suffix string) {
 	t.Helper()
 	web := e.web
@@ -1497,6 +1536,59 @@ func shareSession(t *testing.T, e env, c *console, base, orgSlug, assetID, accou
 		t.Fatalf("join end: %v", m)
 	}
 	g.call(http.MethodPost, base+"/shares/"+sh.ID+"/tickets", nil, http.StatusConflict, nil)
+
+	// A guest link (ADR-0123): someone without an account opens it, waits
+	// until the user lets them in, joins, types with control, and is cut
+	// off when the user revokes.
+	var gl struct {
+		Share struct {
+			ID string `json:"id"`
+		} `json:"share"`
+		Token string `json:"token"`
+	}
+	c.call(http.MethodPost, base+"/connections/"+id+"/guest-shares", map[string]any{"name": "e2e guest " + suffix, "mode": "control"},
+		http.StatusCreated, &gl)
+	anon := &console{t: t, base: c.base, client: c.client}
+	var claimed struct {
+		Claim string `json:"claim"`
+		State struct {
+			Status string `json:"status"`
+		} `json:"state"`
+	}
+	anon.call(http.MethodPost, "/guest/claim", map[string]string{"token": gl.Token}, http.StatusOK, &claimed)
+	if claimed.Claim == "" || claimed.State.Status != "waiting" {
+		t.Fatalf("guest claim: %+v", claimed)
+	}
+	anon.call(http.MethodPost, "/guest/claim", map[string]string{"token": gl.Token}, http.StatusConflict, nil)
+	link := map[string]string{"token": gl.Token, "claim": claimed.Claim}
+	anon.call(http.MethodPost, "/guest/tickets", link, http.StatusConflict, nil)
+	c.call(http.MethodPost, base+"/shares/"+gl.Share.ID+"/admit", nil, http.StatusOK, nil)
+	var gt struct {
+		Ticket string `json:"ticket"`
+	}
+	anon.call(http.MethodPost, "/guest/tickets", link, http.StatusCreated, &gt)
+	visitor := dialWS(map[string]any{"type": "join", "ticket": gt.Ticket})
+	defer func() { _ = visitor.CloseNow() }()
+	var vseen strings.Builder
+	if m := read(visitor, &vseen, ""); m["type"] != "ready" || m["mode"] != "join" || m["access"] != "control" {
+		t.Fatalf("guest ready: %v", m)
+	}
+	visitorLine := "visitor-" + suffix
+	typeLine(visitor, "echo "+visitorLine)
+	for strings.Count(shown.String(), visitorLine) < 2 {
+		if m := read(user, &shown, ""); m != nil {
+			t.Fatalf("sharing, user: %v", m)
+		}
+	}
+	c.call(http.MethodPost, base+"/shares/"+gl.Share.ID+"/revoke", nil, http.StatusOK, nil)
+	m = read(visitor, &vseen, "")
+	for m == nil || m["type"] != "exit" {
+		m = read(visitor, &vseen, "")
+	}
+	if m["reason"] != "share_revoked" {
+		t.Fatalf("guest end: %v", m)
+	}
+	anon.call(http.MethodPost, "/guest/tickets", link, http.StatusConflict, nil)
 	typeLine(user, "exit")
 	for m := read(user, &shown, ""); m == nil || m["type"] != "exit"; m = read(user, &shown, "") {
 	}
@@ -1519,12 +1611,12 @@ func shareSession(t *testing.T, e env, c *console, base, orgSlug, assetID, accou
 		for _, it := range cmds.Items {
 			got = append(got, it.Command+":"+strings.Join(it.TypedBy, "+"))
 		}
-		if len(got) >= 3 || time.Now().After(deadline) {
+		if len(got) >= 4 || time.Now().After(deadline) {
 			break
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	if want := "echo " + before + ":,echo " + guestLine + ":" + gs.User.ID + ",exit:"; strings.Join(got, ",") != want {
+	if want := "echo " + before + ":,echo " + guestLine + ":" + gs.User.ID + ",echo " + visitorLine + ":" + gl.Share.ID + ",exit:"; strings.Join(got, ",") != want {
 		t.Fatalf("shared commands\n got %s\nwant %s", strings.Join(got, ","), want)
 	}
 }

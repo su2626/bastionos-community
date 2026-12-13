@@ -78,6 +78,8 @@ tags:
     description: "Premium Access Workflow (ADR-0075): access requests and approval chains, served by the module through the control plane."
   - name: secrets-autopilot
     description: "Premium Secrets Autopilot (ADR-0075, ADR-0077): rotation schedules and their runs, served by the module through the control plane."
+  - name: hypervisor-import
+    description: "Community import of the virtual machines and containers of Proxmox VE or VMware vSphere (vCenter, ESXi) as assets, read once with a credential that is not kept (ADR-0121)."
   - name: infrastructure-discovery
     description: "Premium Infrastructure Discovery (ADR-0075, ADR-0078): NetBox, Proxmox VE and vCenter sources, what they list, and its import as assets, served by the module through the control plane."
   - name: compliance-center
@@ -3338,6 +3340,85 @@ paths:
         "409": {$ref: "#/components/responses/Conflict"}
         "503": {$ref: "#/components/responses/Unavailable"}
 
+  /orgs/{orgId}/ssh-ca:
+    parameters:
+      - $ref: "#/components/parameters/OrgId"
+    get:
+      tags: [inventory]
+      operationId: getSSHCertificateAuthority
+      summary: The authority that signs the organization's SSH certificates
+      description: |
+        Each organization has its own SSH certificate authority (ADR-0120),
+        an issuer of OpenBao's SSH mount whose key never leaves OpenBao. It
+        signs the key the gateway signs in with, for one connection and a
+        few minutes, on the SSH accounts of credential type `certificate`.
+        A server trusts it with `TrustedUserCAKeys`; `setup_script` does
+        that on a Linux server. Needs `assets:read`, or
+        `installation:organizations:read`. `404 NOT_FOUND` when the
+        organization has no authority yet, `503 UNAVAILABLE` without
+        OpenBao or its SSH mount.
+      x-bastionos-status: implemented
+      responses:
+        "200":
+          description: The authority.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SSHCertificateAuthority"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+    post:
+      tags: [inventory]
+      operationId: setUpSSHCertificateAuthority
+      summary: Set up the organization's SSH certificate authority
+      description: |
+        Creates the organization's authority if it has none, and returns it
+        either way (`created` tells which; audited when created). Its role
+        in OpenBao is written again either way. Needs `assets:write`, or
+        `installation:organizations:write`. `503 UNAVAILABLE` without
+        OpenBao or its SSH mount.
+      x-bastionos-status: implemented
+      responses:
+        "200":
+          description: The authority.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SSHCertificateAuthority"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
+  /ssh-ca/{orgId}/setup.sh:
+    parameters:
+      - $ref: "#/components/parameters/OrgId"
+    get:
+      tags: [inventory]
+      operationId: getSSHCertificateAuthoritySetup
+      summary: The script that makes a server trust the organization's SSH certificates
+      description: |
+        The `setup_script` of `GET /orgs/{orgId}/ssh-ca`, as a shell script,
+        for `curl -fsSL …/setup.sh | sudo sh` on a server (ADR-0120). It
+        holds the authority's public key only, which is no secret: it
+        answers without a session. `404 NOT_FOUND` when the organization
+        has no authority, or does not exist.
+      security: []
+      x-bastionos-status: implemented
+      responses:
+        "200":
+          description: The script.
+          headers:
+            Cache-Control: {$ref: "#/components/headers/NoStore"}
+          content:
+            text/plain:
+              schema: {type: string}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
   /orgs/{orgId}/assets/{assetId}/client-ca:
     parameters:
       - $ref: "#/components/parameters/OrgId"
@@ -4497,14 +4578,15 @@ paths:
         `protocol=kubernetes`, the accounts of Kubernetes clusters
         (ADR-0072); with
         `protocol=rdp` or `protocol=vnc`, the accounts of remote desktops
-        (ADR-0067), and with `protocol=telnet` the accounts of Telnet
-        targets (ADR-0074): `ssh_port` is then the port of that protocol.
+        (ADR-0067), with `protocol=telnet` the accounts of Telnet
+        targets (ADR-0074), and with `protocol=web` the accounts of web
+        interfaces (ADR-0125): `ssh_port` is then the port of that protocol.
       x-bastionos-status: implemented
       parameters:
         - name: protocol
           in: query
           required: false
-          schema: {type: string, enum: [ssh, postgresql, mysql, redis, mongodb, sqlserver, oracle, kubernetes, rdp, vnc, telnet], default: ssh}
+          schema: {type: string, enum: [ssh, postgresql, mysql, redis, mongodb, sqlserver, oracle, kubernetes, rdp, vnc, telnet, web], default: ssh}
       responses:
         "200":
           description: The targets.
@@ -5042,6 +5124,165 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
 
+  /orgs/{orgId}/connections/{connectionId}/guest-shares:
+    parameters:
+      - $ref: "#/components/parameters/OrgId"
+      - $ref: "#/components/parameters/ConnectionId"
+    post:
+      tags: [connections]
+      operationId: createGuestShare
+      summary: Invite someone without an account by link
+      description: |
+        Only the connection's user, on an active SSH or Telnet connection
+        (ADR-0123). `name` says who the guest is. `observe` (the default)
+        shows the session; `control` also lets the guest type, when the
+        organization's `guest_shares` is `control`. Valid
+        `expires_in_minutes` (5 to 120, default 30), at most until the
+        connection expires. The link's token is given once. The first
+        browser that opens the link holds it; the user then admits the
+        guest. At most 5 guest invitations in force per connection
+        (`409 GUEST_LIMIT`). `403 GUEST_LINKS_OFF` or `GUEST_CONTROL_OFF`
+        when the organization refuses. Audited (`session.share.guest_invited`).
+      x-bastionos-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/GuestShareCreate"}
+      responses:
+        "201":
+          description: The invitation and its link's token.
+          headers:
+            Cache-Control: {$ref: "#/components/headers/NoStore"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GuestShareCreated"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
+
+  /orgs/{orgId}/shares/{shareId}/admit:
+    parameters:
+      - $ref: "#/components/parameters/OrgId"
+      - $ref: "#/components/parameters/ShareId"
+    post:
+      tags: [connections]
+      operationId: admitGuest
+      summary: Let a guest in
+      description: |
+        Only the connection's user, once the guest link was opened
+        (`409 GUEST_NOT_OPENED` before). The guest may then join. Refusing
+        a guest is revoking the invitation. Audited
+        (`session.share.guest_admitted`); admitting again changes nothing.
+      x-bastionos-status: implemented
+      responses:
+        "200":
+          description: The invitation.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Share"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+
+  /guest/claim:
+    post:
+      tags: [connections]
+      operationId: claimGuestLink
+      summary: Open a guest link
+      description: |
+        Public (ADR-0123). The first browser that opens a link claims it
+        and receives `claim`, which it presents on every later call; the
+        same browser presents its claim to come back. Any other is refused
+        with `409 GUEST_LINK_USED`, and audited. An unknown link, or one no
+        longer in force, is `404`. Counts against the client address's
+        sign-in limit, given back on success.
+      security: []
+      x-bastionos-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/GuestRequest"}
+      responses:
+        "200":
+          description: Where the guest stands.
+          headers:
+            Cache-Control: {$ref: "#/components/headers/NoStore"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GuestClaim"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
+
+  /guest/state:
+    post:
+      tags: [connections]
+      operationId: getGuestState
+      summary: Where a guest stands
+      description: |
+        Public (ADR-0123), with the link's token and this browser's claim:
+        waiting to be admitted, admitted, or ended (and why). `404` for
+        anything else. Limited as `/guest/claim`.
+      security: []
+      x-bastionos-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/GuestRequest"}
+      responses:
+        "200":
+          description: Where the guest stands.
+          headers:
+            Cache-Control: {$ref: "#/components/headers/NoStore"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GuestState"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
+
+  /guest/tickets:
+    post:
+      tags: [connections]
+      operationId: createGuestTicket
+      summary: Join as a guest
+      description: |
+        Public (ADR-0123), with the link's token and this browser's claim,
+        once the user admitted the guest (`409 GUEST_NOT_ADMITTED` before,
+        `409 SHARE_ENDED` after). A single-use ticket, valid 30 seconds,
+        sent as the first message of the SSH gateway's WebSocket
+        (`{"type":"join","ticket":…}`), as a member invitee's. Limited as
+        `/guest/claim`.
+      security: []
+      x-bastionos-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/GuestRequest"}
+      responses:
+        "201":
+          description: The ticket.
+          headers:
+            Cache-Control: {$ref: "#/components/headers/NoStore"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ShareTicket"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
+
   /orgs/{orgId}/my-shares:
     parameters:
       - $ref: "#/components/parameters/OrgId"
@@ -5287,6 +5528,68 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
+
+  /orgs/{orgId}/recording-search:
+    parameters:
+      - $ref: "#/components/parameters/OrgId"
+    get:
+      tags: [connections]
+      operationId: searchRecordings
+      summary: Search in session recordings
+      description: |
+        Needs `recordings:read` (`org_admin`, `org_auditor`,
+        `org_supervisor`), or `installation:audit:read` (ADR-0122). The
+        sessions (connections) of the organization whose recorded
+        terminal lines or command records (SQL statements, Redis and
+        MongoDB commands, lines entered at a terminal) contain `q`,
+        ignoring case, newest first, within the caller's supervision
+        scope (ADR-0069). Each session gives its number of hits and its
+        first 20 hits in time order; a hit on a channel with a stored
+        recording has `offset_ms`, where its replay shows it. Every
+        search is audited (`recording.searched`). `pending` counts the
+        stored recordings whose text is not indexed yet. `409
+        RECORDING_SEARCH_OFF` when search is turned off
+        (`BASTION_RECORDING_SEARCH=off`) or recordings cannot be read
+        (no object storage or OpenBao).
+      x-bastionos-status: implemented
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: Text to find, 3 to 200 characters, ignoring case.
+          schema: {type: string, minLength: 3, maxLength: 200}
+        - name: limit
+          in: query
+          description: Sessions per page, 20 by default, at most 100.
+          schema: {type: integer, minimum: 1, maximum: 100}
+        - $ref: "#/components/parameters/Cursor"
+        - name: user
+          in: query
+          description: Part of the username or display name of the session's user.
+          schema: {type: string, maxLength: 200}
+        - $ref: "#/components/parameters/CommandAsset"
+        - $ref: "#/components/parameters/CommandProtocol"
+        - name: from
+          in: query
+          description: Sessions authorized at or after this time.
+          schema: {type: string, format: date-time}
+        - name: until
+          in: query
+          description: Sessions authorized before this time.
+          schema: {type: string, format: date-time}
+      responses:
+        "200":
+          description: One page of sessions.
+          headers:
+            Cache-Control: {$ref: "#/components/headers/NoStore"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RecordingSearchPage"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
 
   /orgs/{orgId}/commands/export:
     parameters:
@@ -6410,6 +6713,142 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "503": {$ref: "#/components/responses/Unavailable"}
 
+  /orgs/{orgId}/access-notification-channels:
+    parameters:
+      - $ref: "#/components/parameters/OrgId"
+    get:
+      tags: [access-workflow]
+      operationId: listAccessNotificationChannels
+      summary: List the notification channels of access requests
+      description: |
+        Needs `access_requests:read` or `access_requests:configure`. By
+        name. Secrets are never shown (premium ADR-0010).
+      x-bastionos-status: implemented
+      responses:
+        "200":
+          description: The channels.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AccessNotificationChannelList"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+    post:
+      tags: [access-workflow]
+      operationId: createAccessNotificationChannel
+      summary: Create a notification channel
+      description: |
+        Needs `access_requests:configure`. A Slack or Teams webhook, an
+        e-mail relay or a signed JSON webhook told of the access requests
+        of the organization: requests to approve, access granted, denied,
+        expired, revoked, ended or withdrawn. Messages link to the request
+        in the console, where it is approved; they never approve by
+        themselves. At most 20 channels; the secret is kept in OpenBao.
+      x-bastionos-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/AccessNotificationChannelInput"}
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AccessNotificationChannel"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
+  /orgs/{orgId}/access-notification-channels/{channelId}:
+    parameters:
+      - $ref: "#/components/parameters/OrgId"
+      - $ref: "#/components/parameters/AccessNotificationChannelId"
+    get:
+      tags: [access-workflow]
+      operationId: getAccessNotificationChannel
+      summary: Get a notification channel
+      description: Needs `access_requests:read` or `access_requests:configure`.
+      x-bastionos-status: implemented
+      responses:
+        "200":
+          description: The channel.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AccessNotificationChannel"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+    put:
+      tags: [access-workflow]
+      operationId: replaceAccessNotificationChannel
+      summary: Replace a notification channel
+      description: |
+        Needs `access_requests:configure`. Without `secret` the stored one
+        is kept; an empty `secret` removes an optional one. The kind never
+        changes.
+      x-bastionos-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/AccessNotificationChannelInput"}
+      responses:
+        "200":
+          description: The channel.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AccessNotificationChannel"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+    delete:
+      tags: [access-workflow]
+      operationId: deleteAccessNotificationChannel
+      summary: Delete a notification channel
+      description: Needs `access_requests:configure`. Its secret is destroyed and its pending messages dropped.
+      x-bastionos-status: implemented
+      responses:
+        "204": {description: Deleted.}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
+  /orgs/{orgId}/access-notification-channels/{channelId}/test:
+    parameters:
+      - $ref: "#/components/parameters/OrgId"
+      - $ref: "#/components/parameters/AccessNotificationChannelId"
+    post:
+      tags: [access-workflow]
+      operationId: testAccessNotificationChannel
+      summary: Send a test message
+      description: |
+        Needs `access_requests:configure`. Sends a test message now and
+        says how it went. An e-mail channel without fixed recipients writes
+        to the caller.
+      x-bastionos-status: implemented
+      responses:
+        "200":
+          description: How the test went.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AccessNotificationTest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
   /orgs/{orgId}/rotation-schedules:
     parameters:
       - $ref: "#/components/parameters/OrgId"
@@ -6777,6 +7216,72 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
         "503": {$ref: "#/components/responses/Unavailable"}
+
+  /orgs/{orgId}/hypervisor-imports/preview:
+    parameters:
+      - $ref: "#/components/parameters/OrgId"
+    post:
+      tags: [hypervisor-import]
+      operationId: previewHypervisorImport
+      summary: Read the machines of a hypervisor
+      description: |
+        Needs `assets:write`. The control plane reads the virtual machines
+        and containers of the Proxmox VE cluster or of the vCenter or ESXi
+        host once, with the credential given, which is not kept
+        (ADR-0121). Templates are left out. Each machine tells whether it
+        was imported before and whether its name is taken. A hypervisor
+        that cannot be read answers 200 with `error`; a certificate not
+        trusted comes with what it is, to be checked and accepted
+        (`fingerprint`). Audited, without the credential.
+      x-bastionos-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/HypervisorConnection"}
+      responses:
+        "200":
+          description: The machines, or why the hypervisor could not be read.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/HypervisorPreview"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+
+  /orgs/{orgId}/hypervisor-imports:
+    parameters:
+      - $ref: "#/components/parameters/OrgId"
+    post:
+      tags: [hypervisor-import]
+      operationId: importHypervisorMachines
+      summary: Import machines of a hypervisor as assets
+      description: |
+        Needs `assets:write`. Creates an asset for each machine, or, for a
+        machine imported before, sets its asset's name, address and
+        description to those given (ADR-0121). Up to 500 machines, each in
+        its own transaction: one refused (`ASSET_NAME_TAKEN`,
+        `VALIDATION_FAILED`, `NOT_FOUND` for a node or zone gone) does not
+        stop the others; the edition's asset cap
+        (`ASSET_LIMIT_REACHED`) stops the import, the machines not tried
+        answering `NOT_TRIED`.
+      x-bastionos-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/HypervisorImportRequest"}
+      responses:
+        "200":
+          description: The outcome of each machine.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/HypervisorImportResult"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
 
   /orgs/{orgId}/discovery-items/import:
     parameters:
@@ -7212,6 +7717,167 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "503": {$ref: "#/components/responses/Unavailable"}
 
+  /orgs/{orgId}/compliance-reports:
+    parameters:
+      - $ref: "#/components/parameters/OrgId"
+    get:
+      tags: [compliance-center]
+      operationId: listComplianceReports
+      summary: List the compliance reports
+      description: Needs `compliance:read` or `compliance:manage`. Newest first.
+      x-bastionos-status: implemented
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: One page of reports.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ComplianceReportPage"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+    post:
+      tags: [compliance-center]
+      operationId: createComplianceReport
+      summary: Make a compliance report now
+      description: |
+        Needs `compliance:manage`. A PDF of one calendar month (the last
+        one by default), with the organization's report settings, or the
+        defaults when none are set. One at a time per organization (`409`
+        `REPORT_RUNNING`). The report is kept once its SHA-256 is recorded
+        in the audit chain; follow its status. It is sent to the settings'
+        recipients only when `send` is true.
+      x-bastionos-status: implemented
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ComplianceReportInput"}
+      responses:
+        "202":
+          description: The report, running.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ComplianceReport"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
+  /orgs/{orgId}/compliance-reports/{reportId}:
+    parameters:
+      - $ref: "#/components/parameters/OrgId"
+      - $ref: "#/components/parameters/ComplianceReportId"
+    get:
+      tags: [compliance-center]
+      operationId: getComplianceReport
+      summary: Get a compliance report, without its content
+      description: Needs `compliance:read` or `compliance:manage`.
+      x-bastionos-status: implemented
+      responses:
+        "200":
+          description: The report.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ComplianceReport"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
+  /orgs/{orgId}/compliance-reports/{reportId}/content:
+    parameters:
+      - $ref: "#/components/parameters/OrgId"
+      - $ref: "#/components/parameters/ComplianceReportId"
+    get:
+      tags: [compliance-center]
+      operationId: getComplianceReportContent
+      summary: Download a compliance report (PDF)
+      description: |
+        Needs `compliance:read` or `compliance:manage`. The exact bytes whose
+        SHA-256 the `compliance_report.generated` audit event records;
+        `X-Content-SHA256` is the digest of the bytes sent. Each download
+        is recorded.
+      x-bastionos-status: implemented
+      responses:
+        "200":
+          description: The report.
+          headers:
+            X-Content-SHA256:
+              schema: {type: string, pattern: "^[0-9a-f]{64}$"}
+          content:
+            application/pdf:
+              schema: {type: string, format: binary}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
+  /orgs/{orgId}/compliance-report-settings:
+    parameters:
+      - $ref: "#/components/parameters/OrgId"
+    get:
+      tags: [compliance-center]
+      operationId: getComplianceReportSettings
+      summary: Get the report settings
+      description: Needs `compliance:read` or `compliance:manage`. `404` when none are set (the defaults apply).
+      x-bastionos-status: implemented
+      responses:
+        "200":
+          description: The settings.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ComplianceReportSettings"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+    put:
+      tags: [compliance-center]
+      operationId: setComplianceReportSettings
+      summary: Set the report settings and the monthly report
+      description: |
+        Needs `compliance:manage`. With `monthly`, a report of the past
+        month is made on its first day at 06:00 in `time_zone`, as the
+        caller, and sent to `recipients`.
+      x-bastionos-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ComplianceReportSettingsInput"}
+      responses:
+        "200":
+          description: The settings.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ComplianceReportSettings"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+    delete:
+      tags: [compliance-center]
+      operationId: deleteComplianceReportSettings
+      summary: Remove the settings and stop the monthly report
+      description: Needs `compliance:manage`. Reports already made stay.
+      x-bastionos-status: implemented
+      responses:
+        "204": {description: Removed.}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
   /system/operations/overview:
     get:
       tags: [operations-ha]
@@ -7535,6 +8201,11 @@ components:
       in: path
       required: true
       schema: {$ref: "#/components/schemas/UUID"}
+    AccessNotificationChannelId:
+      name: channelId
+      in: path
+      required: true
+      schema: {$ref: "#/components/schemas/UUID"}
     RotationScheduleId:
       name: scheduleId
       in: path
@@ -7557,6 +8228,11 @@ components:
       schema: {$ref: "#/components/schemas/UUID"}
     EvidencePackId:
       name: packId
+      in: path
+      required: true
+      schema: {$ref: "#/components/schemas/UUID"}
+    ComplianceReportId:
+      name: reportId
       in: path
       required: true
       schema: {$ref: "#/components/schemas/UUID"}
@@ -8549,7 +9225,7 @@ components:
               type: object
               required: [type]
               properties:
-                type: {type: string, enum: [user, anonymous, system]}
+                type: {type: string, enum: [user, anonymous, system, guest]}
                 id: {type: string}
                 display: {type: string}
             target:
@@ -8701,7 +9377,7 @@ components:
       properties:
         id: {$ref: "#/components/schemas/PlatformId"}
         display_name: {type: string}
-        category: {type: string, enum: [host, network, database, cluster]}
+        category: {type: string, enum: [host, network, database, cluster, web]}
         protocols:
           type: array
           description: Accepted protocols with their default ports.
@@ -8856,6 +9532,16 @@ components:
             SHA-256 fingerprint of the SQL Server's certificate trusted on the first connection (ADR-0105), in the
             form of `rdp_certificate_fingerprint`; absent before it, and never kept when the gateway verifies
             certificates (`BASTION_DB_SERVER_TLS=verify-full`). Another certificate refuses the connection.
+        web:
+          $ref: "#/components/schemas/WebSettings"
+          description: How the asset's web interface is opened (ADR-0125); present when the asset offers the protocol `web`.
+        web_certificate_fingerprint:
+          type: string
+          readOnly: true
+          description: >-
+            SHA-256 of the public key (SPKI) of the web interface's certificate trusted on the first web session
+            (ADR-0125), as `SHA256:` then hex pairs separated by colons; absent before it, and never kept for a
+            certificate a system authority vouches for. Another key refuses the session.
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
 
@@ -8877,6 +9563,9 @@ components:
         zone_id:
           $ref: "#/components/schemas/UUID"
           description: Reach the asset through this zone's jump host. An asset that is a zone's jump host cannot be in a zone.
+        web:
+          $ref: "#/components/schemas/WebSettings"
+          description: How the web interface is opened (ADR-0125), for an asset offering the protocol `web`; the defaults (`https`, `/`, `form`) when absent. Refused for an asset without it.
 
     AssetUpdate:
       type: object
@@ -8911,6 +9600,42 @@ components:
         forget_sqlserver_certificate:
           type: boolean
           description: Clears the trusted SQL Server certificate, after it was renewed; the next connection trusts the certificate the server presents (ADR-0105).
+        web:
+          $ref: "#/components/schemas/WebSettings"
+          description: Replaces how the web interface is opened (ADR-0125); the asset must offer the protocol `web`.
+        forget_web_certificate:
+          type: boolean
+          description: Clears the trusted public key of the web interface's certificate, after its key changed; the next web session trusts the one the interface presents (ADR-0125).
+
+    WebSettings:
+      type: object
+      additionalProperties: false
+      description: >-
+        How a web asset is opened in the isolated browser (ADR-0125). The browser starts on `scheme`, the asset's
+        address, the port of its protocol `web`, and `path`; it reaches that origin only. With `login_mode` `form`
+        it types the account's user name and password into the page's sign-in form and submits it; with `basic`
+        it answers HTTP authentication; with `none` it fills nothing. The user never sees the password.
+      properties:
+        scheme: {type: string, enum: [https, http], default: https}
+        path:
+          type: string
+          maxLength: 1024
+          pattern: "^/[^\\s#\\\\]*$"
+          default: /
+          description: The page opened first, from `/`, with its query if any; no fragment.
+        login_mode: {type: string, enum: [form, basic, none], default: form}
+        username_selector:
+          type: string
+          maxLength: 512
+          description: CSS selector of the user name field; absent, the text field before the password field.
+        password_selector:
+          type: string
+          maxLength: 512
+          description: CSS selector of the password field; absent, the first visible password field.
+        submit_selector:
+          type: string
+          maxLength: 512
+          description: CSS selector of the button that signs in; absent, Enter in the password field.
 
     AssetPage:
       type: object
@@ -9431,6 +10156,26 @@ components:
         server, whose common name is the account's user name. Its secret,
         optional, holds only a password the gateway also signs in with
         (Redis always needs one). Not for reusable accounts.
+        On an SSH asset (ADR-0120), the gateway signs in with a key and an
+        SSH certificate the organization's authority
+        (`/orgs/{orgId}/ssh-ca`) signs for that one connection, valid five
+        minutes, for the account's user name; the optional password is
+        offered after it.
+
+    SSHCertificateAuthority:
+      type: object
+      required: [public_key, sha256, setup_script]
+      properties:
+        public_key: {type: string, description: "Public key of the authority, in the authorized_keys form: what TrustedUserCAKeys lists."}
+        sha256: {type: string, description: "Fingerprint of the public key as ssh-keygen -l shows it (SHA256:...)."}
+        setup_script:
+          type: string
+          description: |
+            A POSIX shell script, run as root on a Linux server, that adds
+            the public key to the file sshd's TrustedUserCAKeys names
+            (/etc/ssh/bastionos_ca.pub when none is set), checks the
+            configuration with sshd -t and reloads sshd. It can run again.
+        created: {type: boolean, description: "On a set-up: true when the authority was created by this call."}
 
     DatabaseClientCA:
       type: object
@@ -10107,7 +10852,7 @@ components:
 
     Organization:
       type: object
-      required: [id, slug, display_name, is_system, status, session_watermark, created_at, updated_at]
+      required: [id, slug, display_name, is_system, status, session_watermark, guest_shares, created_at, updated_at]
       properties:
         id: {$ref: "#/components/schemas/UUID"}
         slug: {$ref: "#/components/schemas/Slug"}
@@ -10122,8 +10867,18 @@ components:
             The console draws the viewer's name and the time over the
             organization's terminals, file browsers, desktops, live views and
             replays (ADR-0071). On by default.
+        guest_shares: {$ref: "#/components/schemas/GuestShares"}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
+
+    GuestShares:
+      type: string
+      enum: ["off", observe, control]
+      description: |
+        Guest links to a shared session (ADR-0123): `off` refuses them,
+        `observe` lets guests only watch, `control` (the default) lets the
+        user of the session hand a guest control. Lowering it ends what it
+        no longer allows within seconds.
 
     OrganizationCreate:
       type: object
@@ -10169,6 +10924,9 @@ components:
         display_name: {type: string, minLength: 1, maxLength: 200}
         status: {$ref: "#/components/schemas/OrganizationStatus"}
         session_watermark: {type: boolean, description: "Needs `org:update`, or `installation:organizations:write`. Audited."}
+        guest_shares:
+          allOf: [{$ref: "#/components/schemas/GuestShares"}]
+          description: "Needs `org:update`, or `installation:organizations:write`. Audited."
 
     OrganizationPage:
       type: object
@@ -10654,6 +11412,109 @@ components:
           type: string
           description: Absent on the last page.
 
+    AccessNotificationEvent:
+      type: string
+      enum: [pending, granted, denied, expired, revoked, ended, cancelled]
+      description: |
+        `pending`: a request waits for a stage. `ended`: access reached its
+        end and was withdrawn.
+
+    AccessNotificationConfig:
+      type: object
+      additionalProperties: false
+      description: |
+        What a channel says that is not secret. `host`: the Slack or Teams
+        webhook's host (read-only). `url`: a generic webhook's address.
+        The `smtp_*` fields, `from` and the recipients: an e-mail channel.
+      properties:
+        host: {type: string, readOnly: true}
+        url: {type: string, maxLength: 2048}
+        smtp_host: {type: string, maxLength: 253}
+        smtp_port: {type: integer, minimum: 1, maximum: 65535, description: Default 587.}
+        smtp_security: {type: string, enum: [starttls, tls], description: Default starttls; plain SMTP is refused.}
+        smtp_username: {type: string, maxLength: 256}
+        from: {type: string, maxLength: 254}
+        recipients:
+          type: array
+          maxItems: 50
+          items: {type: string, maxLength: 254}
+        to_approvers: {type: boolean, description: Pending requests are also written to the approvers of the waiting stage.}
+        to_requester: {type: boolean, description: Every other event is also written to the requester.}
+
+    AccessNotificationChannelInput:
+      type: object
+      additionalProperties: false
+      required: [name, kind]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 128}
+        kind: {type: string, enum: [slack, teams, email, webhook]}
+        status: {$ref: "#/components/schemas/OrganizationStatus"}
+        language: {type: string, enum: [en, fr], description: Default en.}
+        events:
+          type: array
+          maxItems: 7
+          uniqueItems: true
+          description: Default `[pending, granted, denied]`.
+          items: {$ref: "#/components/schemas/AccessNotificationEvent"}
+        workflows:
+          type: array
+          maxItems: 50
+          uniqueItems: true
+          description: Only the requests of these workflows; empty means all.
+          items: {$ref: "#/components/schemas/UUID"}
+        include_reason: {type: boolean, description: "Quote the request's reason (default true; at most 300 characters)."}
+        config: {$ref: "#/components/schemas/AccessNotificationConfig"}
+        secret:
+          type: string
+          writeOnly: true
+          maxLength: 2048
+          description: |
+            Write-only. The Slack or Teams webhook address, the SMTP
+            password, or the key that signs a webhook (HMAC-SHA256).
+
+    AccessNotificationChannel:
+      type: object
+      additionalProperties: false
+      required: [id, org_id, name, kind, status, language, events, workflows, include_reason, config, has_secret, created_at, updated_at]
+      properties:
+        id: {$ref: "#/components/schemas/UUID"}
+        org_id: {$ref: "#/components/schemas/UUID"}
+        name: {type: string}
+        kind: {type: string, enum: [slack, teams, email, webhook]}
+        status: {$ref: "#/components/schemas/OrganizationStatus"}
+        language: {type: string, enum: [en, fr]}
+        events:
+          type: array
+          items: {$ref: "#/components/schemas/AccessNotificationEvent"}
+        workflows:
+          type: array
+          items: {$ref: "#/components/schemas/UUID"}
+        include_reason: {type: boolean}
+        config: {$ref: "#/components/schemas/AccessNotificationConfig"}
+        has_secret: {type: boolean}
+        last_sent_at: {type: string, format: date-time}
+        last_error: {type: string}
+        last_error_at: {type: string, format: date-time}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+
+    AccessNotificationChannelList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/AccessNotificationChannel"}
+
+    AccessNotificationTest:
+      type: object
+      additionalProperties: false
+      required: [ok]
+      properties:
+        ok: {type: boolean}
+        error: {type: string}
+
     RotationScope:
       type: object
       additionalProperties: false
@@ -10999,6 +11860,150 @@ components:
         next_cursor:
           type: string
           description: Absent on the last page.
+
+    HypervisorKind:
+      type: string
+      enum: [proxmox, vmware]
+      description: "`proxmox`: Proxmox VE (API token). `vmware`: vCenter or a standalone ESXi host (user and password)."
+
+    HypervisorConnection:
+      type: object
+      additionalProperties: false
+      required: [kind, url, username, secret]
+      properties:
+        kind: {$ref: "#/components/schemas/HypervisorKind"}
+        url:
+          type: string
+          maxLength: 500
+          description: "https://host[:port]: Proxmox VE's API (port 8006), vCenter or ESXi."
+          examples: ["https://pve.example.com:8006", "https://vcenter.example.com"]
+        username:
+          type: string
+          minLength: 1
+          maxLength: 300
+          description: "Proxmox: the API token ID (user@realm!name). vSphere: the user."
+        secret:
+          type: string
+          minLength: 1
+          maxLength: 1000
+          writeOnly: true
+          description: "Proxmox: the token's secret. vSphere: the password. Used for this request only, never stored."
+        ca_pem:
+          type: string
+          maxLength: 65536
+          description: PEM certificates trusted for this hypervisor, beside the system's.
+        fingerprint:
+          type: string
+          maxLength: 100
+          description: SHA-256 of the one certificate accepted (hex, colons allowed); chain and name are then not checked.
+
+    HypervisorCertificate:
+      type: object
+      additionalProperties: false
+      required: [fingerprint, subject, issuer, not_after, names]
+      properties:
+        fingerprint: {type: string, description: "SHA-256, upper-case hex pairs joined by colons."}
+        subject: {type: string}
+        issuer: {type: string}
+        not_after: {type: string, format: date-time}
+        names:
+          type: array
+          items: {type: string}
+
+    HypervisorMachine:
+      type: object
+      additionalProperties: false
+      required: [key, name, address, platform, type, power, host, description]
+      properties:
+        key: {type: string, description: "Identifies the machine for good (proxmox/cluster/lab/qemu/101, vmware/<instance>/<uuid>)."}
+        name: {type: string}
+        address: {type: string, description: Empty when the hypervisor knows none.}
+        platform: {$ref: "#/components/schemas/PlatformId"}
+        type:
+          type: string
+          enum: [vm, container]
+        power: {type: string, description: "As the hypervisor says: running, stopped, poweredOn..."}
+        host: {type: string, description: The Proxmox node; empty for vSphere.}
+        description: {type: string}
+        asset:
+          type: object
+          additionalProperties: false
+          description: The asset imported from it before, if it still exists.
+          required: [id, name]
+          properties:
+            id: {$ref: "#/components/schemas/UUID"}
+            name: {type: string}
+        name_taken:
+          type: boolean
+          description: Another asset already carries this name.
+
+    HypervisorPreview:
+      type: object
+      additionalProperties: false
+      required: [machines]
+      properties:
+        machines:
+          type: array
+          items: {$ref: "#/components/schemas/HypervisorMachine"}
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              type: string
+              description: HYPERVISOR_UNREACHABLE, HYPERVISOR_TLS_FAILED, HYPERVISOR_UNAUTHORIZED, HYPERVISOR_BAD_RESPONSE, HYPERVISOR_TOO_MANY_MACHINES, HYPERVISOR_ADDRESS_FORBIDDEN, HYPERVISOR_INVALID.
+            certificate: {$ref: "#/components/schemas/HypervisorCertificate"}
+
+    HypervisorImportRequest:
+      type: object
+      additionalProperties: false
+      required: [kind, machines]
+      properties:
+        kind: {$ref: "#/components/schemas/HypervisorKind"}
+        url:
+          type: string
+          maxLength: 500
+          description: The hypervisor read, recorded in the audit (its host only).
+        machines:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items:
+            type: object
+            additionalProperties: false
+            required: [key, name, address, platform]
+            properties:
+              key: {type: string, minLength: 1, maxLength: 300}
+              name: {type: string, minLength: 1, maxLength: 200}
+              address: {type: string, minLength: 1, maxLength: 253}
+              platform: {$ref: "#/components/schemas/PlatformId"}
+              description: {type: string, maxLength: 1000}
+        node_id: {$ref: "#/components/schemas/UUID"}
+        zone_id: {$ref: "#/components/schemas/UUID"}
+        tags:
+          type: array
+          maxItems: 20
+          items: {type: string, minLength: 1, maxLength: 70}
+
+    HypervisorImportResult:
+      type: object
+      additionalProperties: false
+      required: [results]
+      properties:
+        results:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [key, outcome]
+            properties:
+              key: {type: string}
+              outcome:
+                type: string
+                enum: [created, updated, failed]
+              code: {type: string, description: "ASSET_NAME_TAKEN, VALIDATION_FAILED, NOT_FOUND, ASSET_LIMIT_REACHED, NOT_TRIED."}
+              asset_id: {$ref: "#/components/schemas/UUID"}
 
     DiscoveryImportRequest:
       type: object
@@ -11352,6 +12357,104 @@ components:
         owner: {$ref: "#/components/schemas/ComplianceMember"}
         next_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
+
+    ComplianceReportInput:
+      type: object
+      additionalProperties: false
+      properties:
+        month:
+          type: string
+          pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$"
+          description: The month reported (`2026-11`), in the settings' time zone; the last one by default. Not in the future.
+        send: {type: boolean, description: "Send it to the settings' recipients once ready (default false)."}
+
+    ComplianceReport:
+      type: object
+      additionalProperties: false
+      required: [id, org_id, trigger, requested_by, month, language, status, created_at, size_bytes, delivery]
+      properties:
+        id: {$ref: "#/components/schemas/UUID"}
+        org_id: {$ref: "#/components/schemas/UUID"}
+        trigger:
+          type: string
+          enum: [manual, schedule]
+        requested_by: {$ref: "#/components/schemas/ComplianceMember"}
+        month: {type: string}
+        language: {type: string}
+        status:
+          type: string
+          enum: [running, ready, failed]
+        error:
+          type: string
+          description: Why it failed (TOO_LARGE, MODULE_NOT_ENTITLED, CORE_UNREACHABLE, INTERRUPTED...).
+        created_at: {type: string, format: date-time}
+        ready_at: {type: string, format: date-time}
+        sha256: {type: string, pattern: "^[0-9a-f]{64}$"}
+        size_bytes: {type: integer}
+        delivery:
+          type: string
+          enum: [none, pending, sent, failed]
+          description: Sending to the recipients.
+        delivery_error: {type: string}
+        sent_at: {type: string, format: date-time}
+        highlights:
+          type: object
+          description: The report's main figures, once ready.
+          additionalProperties: {type: integer}
+
+    ComplianceReportPage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/ComplianceReport"}
+        next_cursor:
+          type: string
+          description: Absent on the last page.
+
+    ComplianceReportSettingsInput:
+      type: object
+      additionalProperties: false
+      required: [monthly, language, time_zone, work_days, work_start, work_end, unused_days, recipients, attach_pdf]
+      properties:
+        monthly: {type: boolean, description: "Make and send a report of the past month on each month's first day."}
+        language:
+          type: string
+          enum: [en, fr, de, it, es, pt]
+        time_zone: {type: string, maxLength: 64, description: IANA time zone of the month and the working hours.}
+        work_days:
+          type: array
+          description: Working days, 1 (Monday) to 7 (Sunday).
+          minItems: 1
+          maxItems: 7
+          uniqueItems: true
+          items: {type: integer, minimum: 1, maximum: 7}
+        work_start: {type: string, pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$", description: "Start of working hours (`07:00`)."}
+        work_end: {type: string, pattern: "^([01][0-9]|2[0-4]):[0-5][0-9]$", description: "End of working hours (`20:00`), after the start."}
+        unused_days:
+          type: integer
+          minimum: 30
+          maximum: 365
+          description: An access not opened for this many days is reported as unused.
+        recipients:
+          type: array
+          maxItems: 10
+          uniqueItems: true
+          items: {type: string, format: email, maxLength: 254}
+        attach_pdf: {type: boolean, description: "Attach the PDF to the e-mail; otherwise the e-mail says where to download it."}
+
+    ComplianceReportSettings:
+      allOf:
+        - $ref: "#/components/schemas/ComplianceReportSettingsInput"
+        - type: object
+          required: [owner, updated_at]
+          properties:
+            owner: {$ref: "#/components/schemas/ComplianceMember"}
+            next_at: {type: string, format: date-time, description: "The next monthly report, when `monthly`."}
+            updated_at: {type: string, format: date-time}
+            mail_configured: {type: boolean, description: "Whether the installation can send e-mail."}
 
     OperationsMember:
       type: object
@@ -11953,7 +13056,7 @@ components:
 
     TerminalMode:
       type: string
-      enum: [ssh, sftp, rdp, vnc, sql, telnet]
+      enum: [ssh, sftp, rdp, vnc, sql, telnet, web]
       default: ssh
       description: |
         `ssh`: a shell, which needs the `connect` action. `sftp`: a file
@@ -11968,6 +13071,11 @@ components:
         on a target reached by Telnet (ADR-0074), decided for the protocol
         telnet and needing `connect`; the gateway signs in with the
         account's password, then records and checks it as an SSH shell.
+        `web`: the asset's web interface in an isolated browser at the
+        browser service (ADR-0125), drawn as a desktop, decided for the
+        protocol web and needing `connect`; the browser signs in with the
+        account's credential, which the user never sees, and reaches the
+        asset's origin only; recorded as a desktop.
 
     MyTargets:
       type: object
@@ -12242,8 +13350,10 @@ components:
         connection_id: {$ref: "#/components/schemas/UUID"}
         owner_id: {$ref: "#/components/schemas/UUID"}
         owner_username: {type: string}
-        user_id: {$ref: "#/components/schemas/UUID"}
-        username: {type: string}
+        user_id:
+          allOf: [{$ref: "#/components/schemas/UUID"}]
+          description: The invitee; for a guest, the invitation's own ID, which stands for them (ADR-0123).
+        username: {type: string, description: "The invitee's username; for a guest, the name the user gave."}
         mode: {$ref: "#/components/schemas/ShareMode"}
         created_at: {type: string, format: date-time}
         expires_at: {type: string, format: date-time}
@@ -12252,6 +13362,62 @@ components:
         asset_name: {type: string}
         account_username: {type: string}
         joined_at: {type: string, format: date-time, description: "When the invitee's current join started; absent when they are not watching."}
+        guest: {type: boolean, description: "An invitation by link to someone without an account (ADR-0123)."}
+        guest_opened_at: {type: string, format: date-time, description: "When the guest link was opened, by the one browser that may use it."}
+        guest_address: {type: string, description: "The address the guest link was opened from."}
+        guest_admitted_at: {type: string, format: date-time, description: "When the user let the guest in."}
+
+    GuestShareCreate:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 64, description: "Who the guest is, as the user and the audit will see it."}
+        mode: {$ref: "#/components/schemas/ShareMode"}
+        expires_in_minutes: {type: integer, minimum: 5, maximum: 120, description: "Default 30."}
+
+    GuestShareCreated:
+      type: object
+      additionalProperties: false
+      required: [share, token]
+      properties:
+        share: {$ref: "#/components/schemas/Share"}
+        token:
+          type: string
+          description: |
+            The link's secret, given once and never stored: the link is
+            `<console>/guest#<token>`, the token in the fragment.
+
+    GuestRequest:
+      type: object
+      additionalProperties: false
+      required: [token]
+      properties:
+        token: {type: string, minLength: 1, maxLength: 128}
+        claim: {type: string, maxLength: 128, description: "The claim this browser received when it opened the link."}
+
+    GuestState:
+      type: object
+      additionalProperties: false
+      required: [status, mode, owner_username, asset_name, account_username, guest_name, expires_at, watermark]
+      properties:
+        status: {type: string, enum: [waiting, admitted, ended]}
+        reason: {type: string, enum: [share_revoked, share_expired, connection_ended, guests_off]}
+        mode: {$ref: "#/components/schemas/ShareMode"}
+        owner_username: {type: string}
+        asset_name: {type: string}
+        account_username: {type: string}
+        guest_name: {type: string}
+        expires_at: {type: string, format: date-time}
+        watermark: {type: boolean, description: "The organization draws a watermark over its sessions (ADR-0071)."}
+
+    GuestClaim:
+      type: object
+      additionalProperties: false
+      required: [state]
+      properties:
+        claim: {type: string, description: "Given when this browser just claimed the link; keep it in the tab."}
+        state: {$ref: "#/components/schemas/GuestState"}
 
     SharePage:
       type: object
@@ -12403,7 +13569,7 @@ components:
         ignore_case: {type: boolean, description: "Default true."}
         protocols:
           type: array
-          description: Protocols it applies to (`ssh`, `postgresql`, `mysql`, `redis`, `mongodb`, `sqlserver`, `oracle`, `kubernetes`, `telnet` read as a shell line as for `ssh`, ADR-0074); empty or absent for all.
+          description: Protocols it applies to (`ssh`, `postgresql`, `mysql`, `redis`, `mongodb`, `sqlserver`, `oracle`, `kubernetes`, `telnet` read as a shell line as for `ssh`, ADR-0074, `web`, ADR-0125); empty or absent for all.
           maxItems: 20
           uniqueItems: true
           items: {type: string, pattern: "^[a-z][a-z0-9]{0,19}$"}
@@ -12760,6 +13926,58 @@ components:
           description: Absent on the last page.
         total: {type: integer, minimum: 0, maximum: 10000, description: "Matches of the filters, counted up to 10,000."}
         total_exact: {type: boolean, description: "`false` when there are more than `total` matches."}
+
+    RecordingSearchHit:
+      type: object
+      required: [kind, channel, at, text]
+      properties:
+        kind:
+          type: string
+          enum: [output, command]
+          description: "`output`: a line the terminal displayed; `command`: a command record."
+        channel: {type: integer, minimum: 1}
+        at: {type: string, format: date-time}
+        offset_ms:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Milliseconds from the start of the channel's recording; absent when the channel has no stored recording.
+        text: {type: string, description: "The line or command, secrets redacted."}
+
+    RecordingSearchSession:
+      type: object
+      required: [connection_id, user_id, username, asset_name, account_username, protocol, authorized_at, hits, items]
+      properties:
+        connection_id: {type: string, format: uuid}
+        user_id: {type: string, format: uuid}
+        username: {type: string}
+        user_display_name: {type: string}
+        asset_name: {type: string}
+        asset_address: {type: string}
+        account_username: {type: string}
+        protocol: {type: string}
+        authorized_at: {type: string, format: date-time}
+        started_at: {type: string, format: date-time}
+        ended_at: {type: string, format: date-time}
+        hits: {type: integer, minimum: 1, description: Every match of the session.}
+        items:
+          type: array
+          maxItems: 20
+          items: {$ref: "#/components/schemas/RecordingSearchHit"}
+
+    RecordingSearchPage:
+      type: object
+      required: [items, total, total_exact, pending]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/RecordingSearchSession"}
+        next_cursor:
+          type: string
+          description: Absent on the last page.
+        total: {type: integer, minimum: 0, maximum: 1000, description: "Sessions found, counted up to 1,000."}
+        total_exact: {type: boolean}
+        pending: {type: integer, minimum: 0, description: Stored recordings whose text is not indexed yet.}
 
     TotpCode:
       type: string

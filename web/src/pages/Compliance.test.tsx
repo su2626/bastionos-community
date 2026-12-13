@@ -179,6 +179,72 @@ describe('compliance', () => {
     expect(status).toHaveTextContent('BastionOS injoignable, nouvel essai au prochain passage (CORE_UNREACHABLE) × 2');
   });
 
+  it('makes a monthly report, sends it and sets the monthly report', async () => {
+    const report = (over: Record<string, unknown> = {}) => ({
+      id: 'r-1',
+      org_id: ORG.id,
+      trigger: 'schedule',
+      requested_by: { id: 'u-dave', name: 'dave' },
+      month: '2026-10',
+      language: 'fr',
+      status: 'ready',
+      created_at: at,
+      ready_at: at,
+      sha256: 'b'.repeat(64),
+      size_bytes: 70000,
+      delivery: 'sent',
+      sent_at: at,
+      highlights: { unused_accesses: 12, off_hours_sessions: 4, members_without_mfa: 2 },
+      ...over,
+    });
+    const settings = {
+      monthly: false,
+      language: 'fr',
+      time_zone: 'Europe/Paris',
+      work_days: [1, 2, 3, 4, 5],
+      work_start: '07:00',
+      work_end: '20:00',
+      unused_days: 90,
+      recipients: ['rssi@example.com'],
+      attach_pdf: true,
+      owner: { id: 'u-dave', name: 'dave' },
+      updated_at: at,
+      mail_configured: true,
+    };
+    const calls = server(['compliance:manage', 'compliance:read'], true, [
+      on('GET', new RegExp(`^${base}/recertification-campaigns\\?`), () => ({ status: 200, body: { items: [] } })),
+      on('GET', new RegExp(`^${base}/compliance-reports\\?`), () => ({ status: 200, body: { items: [report()] } })),
+      on('GET', `${base}/compliance-report-settings`, () => ({ status: 200, body: settings })),
+      on('POST', `${base}/compliance-reports`, () => ({ status: 202, body: report({ id: 'r-2', status: 'running', delivery: 'pending' }) })),
+      on('PUT', `${base}/compliance-report-settings`, () => ({ status: 200, body: { ...settings, monthly: true, next_at: due } })),
+    ]);
+    const u = userEvent.setup();
+    renderApp('/admin/compliance');
+    await u.click(await screen.findByRole('tab', { name: 'Rapports mensuels' }));
+    const link = await screen.findByRole('link', { name: 'télécharger' });
+    expect(link).toHaveAttribute('href', `/api/v1${base}/compliance-reports/r-1/content`);
+    expect(screen.getByText('12 accès inutilisés · 4 sessions hors horaires · 2 sans MFA')).toBeInTheDocument();
+    expect(screen.getByText('envoyé')).toBeInTheDocument();
+
+    await u.click(screen.getByRole('checkbox', { name: 'envoyer aux destinataires' }));
+    await u.click(screen.getByRole('button', { name: 'Générer le rapport' }));
+    await waitFor(() => { expect(posted(calls, `${base}/compliance-reports`)).toHaveLength(1); });
+    expect(posted(calls, `${base}/compliance-reports`)[0]?.body).toMatchObject({ send: true });
+
+    await u.click(screen.getByRole('checkbox', { name: /Générer et envoyer chaque mois/ }));
+    await u.click(screen.getByRole('checkbox', { name: 'sam' }));
+    await u.click(screen.getByRole('button', { name: 'enregistrer' }));
+    await waitFor(() => {
+      expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(1);
+    });
+    expect(calls.find((c) => c.method === 'PUT')?.body).toMatchObject({
+      monthly: true,
+      work_days: [1, 2, 3, 4, 5, 6],
+      recipients: ['rssi@example.com'],
+      time_zone: 'Europe/Paris',
+    });
+  });
+
   it('says the module is missing when the installation does not reach it', async () => {
     fakeServer([
       on('GET', '/auth/session', () => ({ status: 200, body: sessionInfo() })),

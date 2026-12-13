@@ -76,6 +76,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+Prefix+"/connections", h.authorize)
 	mux.HandleFunc("POST "+Prefix+"/connections/{id}/host-key", h.hostKey)
 	mux.HandleFunc("POST "+Prefix+"/connections/{id}/rdp-certificate", h.rdpCertificate)
+	mux.HandleFunc("POST "+Prefix+"/connections/{id}/web-certificate", h.webCertificate)
 	mux.HandleFunc("POST "+Prefix+"/connections/{id}/sqlserver-certificate", h.sqlserverCertificate)
 	mux.HandleFunc("POST "+Prefix+"/connections/{id}/start", h.start)
 	mux.HandleFunc("POST "+Prefix+"/connections/{id}/end", h.end)
@@ -183,6 +184,9 @@ type ConnectionRequest struct {
 	// Telnet: the gateway reaches Telnet targets (ADR-0074). An asset
 	// that offers Telnet and not SSH is then reached by Telnet.
 	Telnet bool `json:"telnet,omitempty"`
+	// SSHCertificates: the gateway signs in certificate accounts with the
+	// SSH certificate issued for the connection (ADR-0120).
+	SSHCertificates bool `json:"ssh_certificates,omitempty"`
 }
 
 // Jump is the jump host a grant goes through (ADR-0040).
@@ -196,7 +200,10 @@ type Jump struct {
 	CredentialType     string                `json:"credential_type"`
 	Credential         openbao.WrappedSecret `json:"credential"`
 	CredentialTemplate *uuid.UUID            `json:"credential_template_id,omitempty"`
-	HostKey            string                `json:"host_key,omitempty"`
+	// SSHCertificate is the jump account's SSH certificate for this
+	// connection when its credential type is certificate (ADR-0120).
+	SSHCertificate *openbao.WrappedSSHCertificate `json:"ssh_certificate,omitempty"`
+	HostKey        string                         `json:"host_key,omitempty"`
 }
 
 // Grant is an allowed connection.
@@ -215,6 +222,10 @@ type Grant struct {
 	// connection on a certificate account (ADR-0090); Credential is then
 	// empty without a password.
 	ClientCertificate *openbao.WrappedCertificate `json:"client_certificate,omitempty"`
+	// SSHCertificate is the key and SSH certificate issued for an SSH
+	// connection on a certificate account (ADR-0120), wrapped; Credential
+	// is then empty without a password.
+	SSHCertificate *openbao.WrappedSSHCertificate `json:"ssh_certificate,omitempty"`
 	// CredentialTemplate names the reusable account whose shared secret
 	// the credential is; absent when it is the account's own (ADR-0028).
 	CredentialTemplate *uuid.UUID `json:"credential_template_id,omitempty"`
@@ -244,8 +255,30 @@ type Grant struct {
 	Connector *ConnectorRef `json:"connector,omitempty"`
 	// Rotation is set for a grant of mode rotate (ADR-0070): the password
 	// to set on the target, at the account's own secret path.
-	Rotation  *RotationGrant `json:"rotation,omitempty"`
-	ExpiresAt time.Time      `json:"expires_at"`
+	Rotation *RotationGrant `json:"rotation,omitempty"`
+	// Web is set for a grant of mode web (ADR-0125): how the browser opens
+	// the asset.
+	Web       *WebTarget `json:"web,omitempty"`
+	ExpiresAt time.Time  `json:"expires_at"`
+}
+
+// WebTarget is what a grant of mode web opens (ADR-0125).
+type WebTarget struct {
+	Scheme string `json:"scheme"`
+	Path   string `json:"path"`
+	// Certificate is the public key of the asset's certificate trusted on
+	// first use, absent before.
+	Certificate string   `json:"certificate,omitempty"`
+	Login       WebLogin `json:"login"`
+}
+
+// WebLogin is how the browser signs in: form, basic or none, with the
+// form's selectors.
+type WebLogin struct {
+	Mode             string `json:"mode"`
+	UsernameSelector string `json:"username_selector,omitempty"`
+	PasswordSelector string `json:"password_selector,omitempty"`
+	SubmitSelector   string `json:"submit_selector,omitempty"`
 }
 
 // RotationGrant is the rotation a grant of mode rotate makes.
@@ -293,6 +326,8 @@ type RotationClaimRequest struct {
 	// AccountPush: the gateway pushes secrets through a privileged
 	// account (ADR-0086); without it, pushes are left for another gateway.
 	AccountPush bool `json:"account_push,omitempty"`
+	// SSHCertificates: as for ConnectionRequest (ADR-0120).
+	SSHCertificates bool `json:"ssh_certificates,omitempty"`
 }
 
 // MaxRotationWait is the longest one claim waits; the gateway asks again.
@@ -408,6 +443,9 @@ type TerminalRequest struct {
 	// Desktops: the gateway opens remote desktops (modes rdp and vnc,
 	// ADR-0067). A desktop ticket is refused to a gateway that does not.
 	Desktops bool `json:"desktops,omitempty"`
+	// WebSessions: the gateway opens web assets in isolated browsers (mode
+	// web, ADR-0125). A web ticket is refused to a gateway that does not.
+	WebSessions bool `json:"web_sessions,omitempty"`
 	// Rotations: the gateway changes passwords (mode rotate, ADR-0070). A
 	// rotation ticket is refused to a gateway that does not.
 	Rotations bool `json:"rotations,omitempty"`
@@ -421,6 +459,8 @@ type TerminalRequest struct {
 	// Telnet: the gateway opens shells on Telnet targets (mode telnet,
 	// ADR-0074). A Telnet ticket is refused to a gateway that does not.
 	Telnet bool `json:"telnet,omitempty"`
+	// SSHCertificates: as for ConnectionRequest (ADR-0120).
+	SSHCertificates bool `json:"ssh_certificates,omitempty"`
 	// Jumps and Connectors: as for ConnectionRequest.
 	Jumps      bool `json:"jumps,omitempty"`
 	Connectors bool `json:"connectors,omitempty"`
@@ -791,7 +831,7 @@ func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) {
 	g, err := h.Connect.Authorize(ctx, connect.Request{User: p.User, Session: p.Session.ID,
 		Target:   connect.Target{Account: req.Account, Asset: req.Asset, Org: req.Org},
 		Protocol: req.Protocol, Gateway: gw, Client: addr, EnforcesActions: req.EnforcesActions, Jumps: req.Jumps,
-		Connectors: req.Connectors, Instance: inst, Peer: peer, Relay: relay, Telnet: req.Telnet})
+		Connectors: req.Connectors, Instance: inst, Peer: peer, Relay: relay, Telnet: req.Telnet, SSHCertificates: req.SSHCertificates})
 	h.grantResult(w, gw, p.User.ID, g, err, "")
 }
 
@@ -852,7 +892,7 @@ func (h *Handler) claimRotation(w http.ResponseWriter, r *http.Request) {
 	for {
 		c, found, err := h.Connect.ClaimRotation(ctx, connect.Request{Gateway: gw, Instance: inst, Peer: peer,
 			EnforcesActions: req.EnforcesActions, Jumps: req.Jumps, Connectors: req.Connectors, KeyRotations: req.KeyRotations,
-			AccountPush: req.AccountPush})
+			AccountPush: req.AccountPush, SSHCertificates: req.SSHCertificates})
 		if err != nil {
 			h.internal(w, err)
 			return
@@ -942,6 +982,7 @@ func (h *Handler) terminal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if (!req.Modes && c.Mode != connect.ModeSSH) || (!req.Exec && c.Mode == connect.ModeExec) || (!req.Desktops && connect.IsDesktop(c.Mode)) ||
+		(!req.WebSessions && c.Mode == connect.ModeWeb) ||
 		(!req.Rotations && rotate) || (!req.Telnet && c.Mode == connect.ModeTelnet) {
 		// A gateway that does not know the mode would open a shell.
 		h.Log.Warn("terminal refused: the gateway does not know the terminal mode", "gateway", gw, "mode", c.Mode)
@@ -969,7 +1010,8 @@ func (h *Handler) terminal(w http.ResponseWriter, r *http.Request) {
 	g, err := h.Connect.Authorize(ctx, connect.Request{User: p.User, Session: p.Session.ID, Org: c.Org, Account: c.Account,
 		Protocol: connect.TicketProtocol(c.Mode), Gateway: gw, Client: c.Client, EnforcesActions: req.EnforcesActions,
 		Jumps: req.Jumps, Connectors: req.Connectors, Instance: inst, Peer: peer, Relay: relay,
-		NeedsConnect: c.Mode == connect.ModeExec || connect.IsDesktop(c.Mode) || rotate || c.Mode == connect.ModeTelnet})
+		NeedsConnect:    c.Mode == connect.ModeExec || connect.IsDesktop(c.Mode) || rotate || c.Mode == connect.ModeTelnet || c.Mode == connect.ModeWeb,
+		SSHCertificates: req.SSHCertificates})
 	var rotation *RotationGrant
 	if rotate {
 		if err != nil {
@@ -1206,7 +1248,8 @@ func (h *Handler) grantResultWith(w http.ResponseWriter, gw string, user uuid.UU
 		out := Grant{ID: g.ID, OrgID: g.Org, AssetID: g.Asset, AccountID: g.Account, AssetName: g.AssetName,
 			Address: g.Address, Port: g.Port, Username: g.Username, CredentialType: g.CredentialType,
 			Credential: g.Credential, HostKey: g.HostKey, Actions: g.Actions, Mode: mode, Command: g.Command, ExpiresAt: g.ExpiresAt,
-			CommandPolicies: g.CommandPolicies, MaskingPolicies: g.MaskingPolicies, Rotation: rotation, ClientCertificate: g.ClientCertificate}
+			CommandPolicies: g.CommandPolicies, MaskingPolicies: g.MaskingPolicies, Rotation: rotation, ClientCertificate: g.ClientCertificate,
+			SSHCertificate: g.SSHCertificate}
 		if out.CommandPolicies == nil {
 			out.CommandPolicies = []cmdpolicy.Rule{}
 		}
@@ -1218,13 +1261,19 @@ func (h *Handler) grantResultWith(w http.ResponseWriter, gw string, user uuid.UU
 		}
 		if j := g.Jump; j != nil {
 			out.Jump = &Jump{AssetID: j.Asset, AccountID: j.Account, AssetName: j.AssetName, Address: j.Address, Port: j.Port,
-				Username: j.Username, CredentialType: j.CredentialType, Credential: j.Credential, HostKey: j.HostKey}
+				Username: j.Username, CredentialType: j.CredentialType, Credential: j.Credential, HostKey: j.HostKey,
+				SSHCertificate: j.SSHCertificate}
 			if j.CredentialTemplate != uuid.Nil {
 				out.Jump.CredentialTemplate = &j.CredentialTemplate
 			}
 		}
 		if c := g.Connector; c != nil {
 			out.Connector = &ConnectorRef{ID: c.ID, Name: c.Name}
+		}
+		if wb := g.Web; wb != nil && mode == connect.ModeWeb {
+			st := wb.Settings
+			out.Web = &WebTarget{Scheme: st.Scheme, Path: st.Path, Certificate: wb.Certificate, Login: WebLogin{Mode: st.LoginMode,
+				UsernameSelector: st.UsernameSelector, PasswordSelector: st.PasswordSelector, SubmitSelector: st.SubmitSelector}}
 		}
 		write(w, http.StatusOK, out)
 	}
@@ -1285,6 +1334,18 @@ func (h *Handler) rdpCertificate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.stateResult(w, h.Connect.TrustRDPCertificate(r.Context(), req.OrgID, id, gw, req.Fingerprint))
+}
+
+// webCertificate takes the public key of a web interface's certificate
+// that no system authority vouches for (ADR-0125), in the form of
+// RDPCertificateRequest.
+func (h *Handler) webCertificate(w http.ResponseWriter, r *http.Request) {
+	var req RDPCertificateRequest
+	gw, id, ok := h.connectionOf(w, r, &req, mtls.SSHGateway)
+	if !ok {
+		return
+	}
+	h.stateResult(w, h.Connect.TrustWebCertificate(r.Context(), req.OrgID, id, gw, req.Fingerprint))
 }
 
 // sqlserverCertificate takes the certificate a SQL Server presented to the

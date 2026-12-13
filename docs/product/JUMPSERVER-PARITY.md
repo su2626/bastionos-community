@@ -44,7 +44,7 @@ Columns:
 | Network devices | CE | Community | P2 | partial | SSH, and Telnet through the SSH gateway ([ADR-0074](../adr/0074-telnet-through-the-ssh-gateway.md)); platform Network device |
 | Databases as assets | CE | Community | P1 | done | PostgreSQL, MySQL/MariaDB, Redis/Valkey, MongoDB and SQL Server through the database gateway |
 | Cloud assets (K8s clusters, cloud consoles) | CE | Community | P3 | partial | Kubernetes clusters through the database gateway ([ADR-0072](../adr/0072-kubernetes-gateway.md)); cloud consoles not done |
-| Web applications | CE | Community | P4 | not started | |
+| Web applications | CE | Community | P4 | done | Web administration interfaces as assets ([ADR-0125](../adr/0125-web-interfaces-as-assets.md)) |
 | Asset tree / nodes, labels | CE | Community | P1 | done | Node tree and asset tags |
 | Platforms (protocol defaults per OS/type) | CE | Community | P1 | done | Built-in platforms; custom ones later |
 | Zones / network domains with jump gateways | CE | Community | P2 | done | Zones and jump hosts for SSH; the database gateway through a zone later |
@@ -93,7 +93,7 @@ Columns:
 | Native DB proxy: Oracle | EE | Community | P5 | partial | SQL workbench only ([ADR-0088](../adr/0088-oracle-workbench.md)); native clients need the TNS proxy, not started |
 | ClickHouse, other DBs | CE/EE | Community | P5 | not started | |
 | Remote applications (Windows RemoteApp-based web/desktop apps) | EE | Premium (to decide) | P5 | not started | Needs Windows publishing host |
-| Web application access with credential filling | EE | Community | P4 | not started | |
+| Web application access with credential filling | EE | Community | P4 | done | Form or HTTP authentication filled by the bastion's browser ([ADR-0125](../adr/0125-web-interfaces-as-assets.md)) |
 | Desktop client launcher (protocol handler) | CE | Community | P3 | not started | |
 
 ## 5. Sessions and audit

@@ -159,8 +159,12 @@ Reference: [IAM-SSO-AD-SYNC](../features/IAM-SSO-AD-SYNC.md),
 
 1. **Assets** (`/admin/assets`): the servers, databases, desktops,
    Kubernetes clusters and network devices, in a searchable tree of
-   nodes. Import many at once, or let the premium Infrastructure
-   Discovery fill it from NetBox, Proxmox, vCenter or a cloud.
+   nodes. Import many at once; **import from Proxmox or VMware** reads
+   the VMs and containers of a Proxmox VE cluster, a vCenter or an ESXi
+   host once and creates their assets, in every edition
+   ([ADR-0121](../adr/0121-hypervisor-import.md)). The premium
+   Infrastructure Discovery keeps them in step over time, from NetBox,
+   Proxmox, vCenter or a cloud.
 2. **Accounts** (`/admin/accounts`): the accounts the bastion signs in
    with on each asset. Their password or key is written to OpenBao and can
    never be read back from the console. Rotate it by hand, or on a

@@ -143,7 +143,39 @@ func toAPIAsset(a inventory.Asset) apigen.Asset {
 		fp := "SHA256:" + a.SQLServerCertificate
 		out.SqlserverCertificateFingerprint = &fp
 	}
+	if a.WebCertificate != "" {
+		fp := "SHA256:" + a.WebCertificate
+		out.WebCertificateFingerprint = &fp
+	}
+	if w := a.Web; w != nil {
+		scheme, mode := apigen.WebSettingsScheme(w.Scheme), apigen.WebSettingsLoginMode(w.LoginMode)
+		out.Web = &apigen.WebSettings{Scheme: &scheme, Path: &w.Path, LoginMode: &mode,
+			UsernameSelector: emptyNil(w.UsernameSelector), PasswordSelector: emptyNil(w.PasswordSelector), SubmitSelector: emptyNil(w.SubmitSelector)}
+	}
 	return out
+}
+
+func emptyNil(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// fromAPIWeb reads the web settings of a request (ADR-0125).
+func fromAPIWeb(w *apigen.WebSettings) *inventory.WebSettings {
+	if w == nil {
+		return nil
+	}
+	out := inventory.WebSettings{Path: deref(w.Path), UsernameSelector: deref(w.UsernameSelector),
+		PasswordSelector: deref(w.PasswordSelector), SubmitSelector: deref(w.SubmitSelector)}
+	if w.Scheme != nil {
+		out.Scheme = string(*w.Scheme)
+	}
+	if w.LoginMode != nil {
+		out.LoginMode = string(*w.LoginMode)
+	}
+	return &out
 }
 
 func toAPIAccount(a inventory.Account) apigen.Account {
@@ -345,7 +377,7 @@ func (s *Server) ListAssets(ctx context.Context, req apigen.ListAssetsRequestObj
 
 // invalidAssetDetail is the detail of an asset refused as invalid. It
 // names the addresses that are never targets (ADR-0119).
-const invalidAssetDetail = "Invalid name, address, platform, protocols or tags. An address must be an IP address or a host name; " +
+const invalidAssetDetail = "Invalid name, address, platform, protocols, tags or web settings (for an asset offering the protocol web only). An address must be an IP address or a host name; " +
 	"loopback (127.0.0.0/8, ::1, localhost), unspecified (0.0.0.0, ::), link-local (169.254.0.0/16, fe80::/10) and multicast addresses are refused."
 
 // CreateAsset implements POST /orgs/{orgId}/assets.
@@ -368,7 +400,8 @@ func (s *Server) CreateAsset(ctx context.Context, req apigen.CreateAssetRequestO
 		"ASSET_NAME_TAKEN", "Asset name already in use", invalidAssetDetail,
 		func(ctx context.Context, tx pgx.Tx) (any, string, error) {
 			create := inventory.AssetCreate{Name: req.Body.Name, Address: req.Body.Address, Platform: req.Body.Platform,
-				NodeID: idOrNil(req.Body.NodeId), ZoneID: idOrNil(req.Body.ZoneId), Description: deref(req.Body.Description), Tags: deref(req.Body.Tags)}
+				NodeID: idOrNil(req.Body.NodeId), ZoneID: idOrNil(req.Body.ZoneId), Description: deref(req.Body.Description), Tags: deref(req.Body.Tags),
+				Web: fromAPIWeb(req.Body.Web)}
 			if ps := fromAPIProtocols(req.Body.Protocols); ps != nil {
 				create.Protocols = *ps
 			}
@@ -434,7 +467,9 @@ func (s *Server) UpdateAsset(ctx context.Context, req apigen.UpdateAssetRequestO
 		Node: req.Body.NodeId, Description: req.Body.Description, Protocols: fromAPIProtocols(req.Body.Protocols), Tags: req.Body.Tags, Zone: req.Body.ZoneId,
 		ForgetSSHHostKey:           req.Body.ForgetSshHostKey != nil && *req.Body.ForgetSshHostKey,
 		ForgetRDPCertificate:       req.Body.ForgetRdpCertificate != nil && *req.Body.ForgetRdpCertificate,
-		ForgetSQLServerCertificate: req.Body.ForgetSqlserverCertificate != nil && *req.Body.ForgetSqlserverCertificate}
+		ForgetSQLServerCertificate: req.Body.ForgetSqlserverCertificate != nil && *req.Body.ForgetSqlserverCertificate,
+		Web:                        fromAPIWeb(req.Body.Web),
+		ForgetWebCertificate:       req.Body.ForgetWebCertificate != nil && *req.Body.ForgetWebCertificate}
 	if req.Body.Status != nil {
 		st := string(*req.Body.Status)
 		up.Status = &st

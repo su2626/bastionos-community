@@ -69,7 +69,7 @@ describe('console rail', () => {
     serve(['organization:read', 'members:read', 'assets:read', 'sessions:read', 'sessions:terminate', 'sessions:monitor', 'recordings:read']);
     renderApp('/admin/sessions');
     await waitFor(() => {
-      expect(codes()).toEqual(['SES', 'CDE', 'PAR']);
+      expect(codes()).toEqual(['SES', 'CDE', 'RCH', 'PAR']);
     });
   });
 

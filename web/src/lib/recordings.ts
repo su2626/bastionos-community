@@ -142,6 +142,18 @@ export function capIdle(cast: Cast, limit: number): Cast {
   return { ...cast, events, duration: Math.max(0, cast.duration - shift) };
 }
 
+/**
+ * The position, in the times of capped (made by capIdle from original),
+ * at which the event that the original recording shows at `at` seconds
+ * has been written: where a replay opened "at" a moment starts.
+ */
+export function cappedPosition(original: Cast, capped: Cast, at: number): number {
+  if (at <= 0) return 0;
+  const i = eventsUntil(original, at + 0.0005) - 1;
+  if (i < 0) return 0;
+  return Math.min(capped.duration, capped.events[i]?.t ?? capped.duration);
+}
+
 /** Parses a "120x40" size event. */
 export function parseSize(data: string): { cols: number; rows: number } | null {
   const m = /^(\d+)x(\d+)$/.exec(data);

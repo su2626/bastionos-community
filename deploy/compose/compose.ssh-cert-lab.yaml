@@ -1,0 +1,47 @@
+# BastionOS - lab of the SSH certificates (ADR-0120).
+#
+# Linux servers of several distributions, each with its own OpenSSH
+# server and the accounts root and deploy, without a password nor a key:
+# only a certificate of the organization's authority lets anyone in, once
+# the setup script BastionOS serves has run on the server.
+# scripts/ssh-cert-lab.sh starts them, runs that script on all but
+# `cert-unprepared`, then connects through the gateway
+# (services/ssh-gateway/e2e, TestSSHCertificatesThroughTheGateway).
+# Each target installs its OpenSSH server at start, from its
+# distribution's repositories. Test only: never deploy it.
+#
+#   docker compose -f deploy/compose/compose.yaml \
+#     -f deploy/compose/compose.ssh-cert-lab.yaml up -d --wait cert-debian
+
+x-cert-target: &cert-target
+  entrypoint: ["/bin/sh", "/cert-target.sh"]
+  volumes:
+    - ./e2e/cert-target.sh:/cert-target.sh:ro
+  healthcheck:
+    test: ["CMD", "test", "-f", "/run/bastionos-lab-ready"]
+    interval: 3s
+    timeout: 2s
+    retries: 100
+
+services:
+  cert-debian:
+    <<: *cert-target
+    image: debian:12-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+    hostname: cert-debian
+  cert-ubuntu:
+    <<: *cert-target
+    image: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+    hostname: cert-ubuntu
+  cert-rocky:
+    <<: *cert-target
+    image: rockylinux:9-minimal@sha256:a406c7ac6e6e07e390e3168ba5ec5a76de7c35e9c8ba23331a78ed684f6c6097
+    hostname: cert-rocky
+  cert-alpine:
+    <<: *cert-target
+    image: alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+    hostname: cert-alpine
+  # Never prepared: the gateway's certificate must not open it.
+  cert-unprepared:
+    <<: *cert-target
+    image: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+    hostname: cert-unprepared

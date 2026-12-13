@@ -133,4 +133,4 @@ explicit click, since each download is audited.
 
 - Upload in parts during long sessions; a durable queue of pending reports; retention and deletion jobs.
 - Session sharing shows the same copy to an invitee: [SESSION-SHARING](SESSION-SHARING.md). Live monitoring shows a copy of the recording: [LIVE-MONITORING](LIVE-MONITORING.md).
-- Search in recordings.
+- Search in recordings: done in 1.5.9, see [RECORDING-SEARCH](RECORDING-SEARCH.md).

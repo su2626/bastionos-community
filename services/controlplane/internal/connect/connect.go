@@ -136,6 +136,10 @@ type Grant struct {
 	// credential type is certificate. Credential is then empty without a
 	// password.
 	ClientCertificate *openbao.WrappedCertificate
+	// SSHCertificate is the key and SSH certificate issued for this SSH
+	// connection (ADR-0120), nil unless the account's credential type is
+	// certificate. Credential is then empty without a password.
+	SSHCertificate *openbao.WrappedSSHCertificate
 	// CredentialTemplate is the reusable account whose shared secret the
 	// credential is (ADR-0028), uuid.Nil when it is the account's own.
 	CredentialTemplate uuid.UUID
@@ -164,8 +168,17 @@ type Grant struct {
 	// asset's zone is reached through one (ADR-0042); nil otherwise.
 	Connector *Connector
 	// Protocol is the protocol the connection was decided for.
-	Protocol  string
+	Protocol string
+	// Web is how a connection of protocol web opens the asset (ADR-0125).
+	Web       *Web
 	ExpiresAt time.Time
+}
+
+// Web is how the gateway opens a web asset (ADR-0125).
+type Web struct {
+	Settings inventory.WebSettings
+	// Certificate is the public key trusted on first use, "" before.
+	Certificate string
 }
 
 // Connector names a site connector: the gateway opens the connection to
@@ -187,7 +200,10 @@ type Jump struct {
 	CredentialType     string
 	Credential         openbao.WrappedSecret
 	CredentialTemplate uuid.UUID
-	HostKey            string // "" before the first connection
+	// SSHCertificate is the jump account's SSH certificate for this
+	// connection when its credential type is certificate (ADR-0120).
+	SSHCertificate *openbao.WrappedSSHCertificate
+	HostKey        string // "" before the first connection
 }
 
 // Request is a connection asked for by a gateway on behalf of a user whose
@@ -238,6 +254,10 @@ type Request struct {
 	// certificates (ADR-0090): a certificate account is refused to one
 	// that does not.
 	ClientCertificates bool
+	// SSHCertificates is true when the SSH gateway signs in certificate
+	// accounts with an SSH certificate issued for the connection
+	// (ADR-0120): one is refused to a gateway that does not.
+	SSHCertificates bool
 	// Workbench is true for a connection of the SQL workbench (a ticket
 	// of mode sql), false for a database client's (a database token).
 	// Masks is true when the gateway masks the workbench's results
@@ -261,8 +281,35 @@ const ReasonCertificateUnsupported = "certificate_unsupported"
 // asset (ADR-0091).
 const ReasonNoAuthority = "certificate_authority_missing"
 
+// sshCertificateUsable tells why an SSH certificate cannot be issued for
+// r: a gateway that does not sign in with one, or no SSH mount.
+func (s *Service) sshCertificateUsable(r Request) (string, error) {
+	switch {
+	case !r.SSHCertificates:
+		return "gateway_outdated", ErrGatewayOutdated
+	case s.SSHCertificates == nil:
+		return "credential_unavailable", ErrUnavailable
+	}
+	return "", nil
+}
+
 // certificateProtocols are the protocols of certificate accounts.
 var certificateProtocols = []string{ProtocolPostgreSQL, ProtocolMySQL, ProtocolMongoDB, ProtocolRedis}
+
+// SSHCertificateIssuer issues the wrapped key and SSH certificate of one
+// connection from its organization's authority (openbao.Client,
+// ADR-0120).
+type SSHCertificateIssuer interface {
+	WrapSSHCertificate(ctx context.Context, org, principal, keyID string, ttl time.Duration) (openbao.WrappedSSHCertificate, error)
+}
+
+// ReasonNoSSHAuthority refuses a certificate account on an SSH target
+// whose organization has no SSH certificate authority yet: an
+// administrator sets it up (ADR-0120).
+const ReasonNoSSHAuthority = "ssh_authority_missing"
+
+// sshCertificateProtocols are the protocols an SSH certificate signs in to.
+var sshCertificateProtocols = []string{"ssh"}
 
 // Relay is an access relay and its organization (ADR-0043).
 type Relay struct {
@@ -285,6 +332,10 @@ type Service struct {
 	// Certificates issues client certificates (ADR-0090); nil without
 	// OpenBao or its PKI mount: certificate accounts are then refused.
 	Certificates CertificateIssuer
+	// SSHCertificates issues SSH certificates (ADR-0120); nil without
+	// OpenBao or its SSH mount: certificate accounts on SSH targets are
+	// then refused.
+	SSHCertificates SSHCertificateIssuer
 	// Secrets writes and destroys the passwords of rotations (ADR-0070);
 	// nil without OpenBao: no rotation is made.
 	Secrets   inventory.Vault
@@ -292,6 +343,10 @@ type Service struct {
 	// Replayer is nil without object storage and OpenBao: recordings are
 	// then listed but cannot be replayed.
 	Replayer *Replayer
+	// RecordingSearch indexes the text of recordings and searches it
+	// (ADR-0122); it needs Replayer too.
+	RecordingSearch bool
+	textKick        chan struct{}
 	// GatewayLossLimit returns the installation's gateway loss limit in
 	// seconds (ADR-0047), nil when none is set; a nil func knows none.
 	GatewayLossLimit func(ctx context.Context) (*int, error)
@@ -311,7 +366,8 @@ type Permissions interface {
 
 // New returns the service on db.
 func New(db *store.DB, inv Wrapper) *Service {
-	s := &Service{db: db, iam: iam.New(db), access: access.New(db), inv: inv, Lifetime: DefaultLifetime, now: time.Now}
+	s := &Service{db: db, iam: iam.New(db), access: access.New(db), inv: inv, Lifetime: DefaultLifetime, now: time.Now,
+		textKick: make(chan struct{}, 1)}
 	if r, ok := inv.(Rotations); ok {
 		s.rotations = r
 	}
@@ -540,6 +596,11 @@ func (s *Service) Authorize(ctx context.Context, r Request) (Grant, error) {
 	g.Credential, g.CredentialType, g.CredentialTemplate = cred, info.Type, info.Template
 	if info.Type == inventory.CredentialCertificate {
 		switch {
+		case slices.Contains(sshCertificateProtocols, r.Protocol):
+			// An SSH certificate (ADR-0120).
+			if reason, err := s.sshCertificateUsable(r); err != nil {
+				return deny(reason, err)
+			}
 		case !slices.Contains(certificateProtocols, r.Protocol):
 			return deny(ReasonCertificateUnsupported, &DeniedError{Reason: ReasonCertificateUnsupported})
 		case !r.ClientCertificates:
@@ -571,6 +632,13 @@ func (s *Service) Authorize(ctx context.Context, r Request) (Grant, error) {
 		case err != nil:
 			return Grant{}, err
 		}
+		if jinfo.Type == inventory.CredentialCertificate {
+			// The jump host is reached by SSH: its certificate is an SSH
+			// one, signed with the target's below (ADR-0120).
+			if reason, err := s.sshCertificateUsable(r); err != nil {
+				return deny(reason, err)
+			}
+		}
 		g.Jump = &Jump{Account: jumpAccount, CredentialType: jinfo.Type, Credential: jcred, CredentialTemplate: jinfo.Template}
 	}
 	// lost is the reason the way to the asset no longer holds once it is
@@ -593,7 +661,7 @@ func (s *Service) Authorize(ctx context.Context, r Request) (Grant, error) {
 			Scan(&g.Asset, &g.AssetName, &g.Address, &g.Port, &g.Username, &hostKey, &zoned); err != nil {
 			return err
 		}
-		if g.CredentialType == inventory.CredentialCertificate {
+		if g.CredentialType == inventory.CredentialCertificate && slices.Contains(certificateProtocols, r.Protocol) {
 			// Issued by the database's own authority (ADR-0091) for the
 			// account's user name and organization, wrapped for the
 			// gateway: the control plane never holds the key (ADR-0090),
@@ -613,6 +681,30 @@ func (s *Service) Authorize(ctx context.Context, r Request) (Grant, error) {
 		} else if frozen != "" {
 			return refuse(tx, frozen)
 		}
+		sshCert := func(username string) (*openbao.WrappedSSHCertificate, string) {
+			// Issued by the organization's authority for the account's
+			// user name, wrapped for the gateway: the control plane never
+			// holds the key, and servers trust only the organization's
+			// authority (ADR-0120). Never before the freezes are checked.
+			wc, err := s.SSHCertificates.WrapSSHCertificate(ctx, org.String(), username, openbao.SSHKeyID(r.User.Username, g.ID.String()), openbao.MaxWrapTTL)
+			if errors.Is(err, openbao.ErrNoSSHAuthority) {
+				return nil, ReasonNoSSHAuthority
+			}
+			if err != nil {
+				certErr = err
+				return nil, "credential_unavailable"
+			}
+			return &wc, ""
+		}
+		if g.CredentialType == inventory.CredentialCertificate && slices.Contains(sshCertificateProtocols, r.Protocol) {
+			if !openbao.ValidSSHPrincipal(g.Username) {
+				return refuse(tx, ReasonCertificateUnsupported)
+			}
+			var reason string
+			if g.SSHCertificate, reason = sshCert(g.Username); reason != "" {
+				return refuse(tx, reason)
+			}
+		}
 		if zoned && g.Jump == nil && g.Connector == nil {
 			// Put in a zone since its zone was looked up: never reached
 			// directly at an address meant for the zone's network.
@@ -620,6 +712,17 @@ func (s *Service) Authorize(ctx context.Context, r Request) (Grant, error) {
 		}
 		if hostKey != nil {
 			g.HostKey = *hostKey
+		}
+		if r.Protocol == ModeWeb {
+			a, err := inventory.AssetTx(ctx, tx, org, g.Asset)
+			if err != nil {
+				return err
+			}
+			w := Web{Settings: inventory.DefaultWebSettings(), Certificate: a.WebCertificate}
+			if a.Web != nil {
+				w.Settings = *a.Web
+			}
+			g.Web = &w
 		}
 		if g.Jump != nil {
 			// Read again under the asset's zone lock: the zone may have
@@ -642,6 +745,15 @@ func (s *Service) Authorize(ctx context.Context, r Request) (Grant, error) {
 			}
 			if jumpKey != nil {
 				g.Jump.HostKey = *jumpKey
+			}
+			if g.Jump.CredentialType == inventory.CredentialCertificate {
+				if !openbao.ValidSSHPrincipal(g.Jump.Username) {
+					return refuse(tx, ReasonCertificateUnsupported)
+				}
+				var reason string
+				if g.Jump.SSHCertificate, reason = sshCert(g.Jump.Username); reason != "" {
+					return refuse(tx, ReasonJumpUnavailable)
+				}
 			}
 		}
 		if g.Connector != nil {
@@ -890,7 +1002,14 @@ func (s *Service) TrustSQLServerCertificate(ctx context.Context, org, id uuid.UU
 // certificateColumns are the asset columns that keep the certificate
 // trusted on first use for a protocol, and the names of their audit events
 // and mismatch reasons.
-var certificateColumns = map[string]string{ModeRDP: "rdp_certificate", ProtocolSQLServer: "sqlserver_certificate"}
+var certificateColumns = map[string]string{ModeRDP: "rdp_certificate", ProtocolSQLServer: "sqlserver_certificate", ModeWeb: "web_certificate"}
+
+// TrustWebCertificate checks the public key of the certificate a web
+// interface presented that no system authority vouches for (ADR-0125): as
+// for RDP, the first one is trusted and audited, then only that one.
+func (s *Service) TrustWebCertificate(ctx context.Context, org, id uuid.UUID, gateway, fingerprint string) error {
+	return s.trustCertificate(ctx, org, id, gateway, fingerprint, ModeWeb)
+}
 
 func (s *Service) trustCertificate(ctx context.Context, org, id uuid.UUID, gateway, fingerprint, protocol string) error {
 	column := certificateColumns[protocol]

@@ -10,7 +10,12 @@ import {
   CAMPAIGN_STATUSES,
   ITEM_FILTERS,
   KINDS,
+  lastMonth,
   packContentURL,
+  parseRecipients,
+  REPORT_DEFAULTS,
+  REPORT_LANGUAGES,
+  reportContentURL,
   useCampaign,
   useCampaignItems,
   useCampaigns,
@@ -18,15 +23,19 @@ import {
   useComplianceActions,
   useMyReviews,
   usePacks,
+  useReports,
+  useReportSettings,
   useSchedule,
   type Campaign,
   type CampaignInput,
   type CampaignStatus,
+  type ComplianceReport,
   type DecideTotal,
   type EvidencePack,
   type ItemFilter,
   type RecertificationItem,
   type RecertificationKind,
+  type ReportSettingsInput,
 } from '../lib/compliance';
 import { useDebounced } from '../lib/debounce';
 import { useDateFormat, useT } from '../lib/i18n';
@@ -46,6 +55,10 @@ const DAY = 24 * 60 * 60 * 1000;
 
 /** Codes a page may show in words; any other shows as it is. */
 const CODES = new Set([
+  'SEND_FAILED',
+  'MAIL_NOT_CONFIGURED',
+  'RECIPIENT_NOT_ALLOWED',
+  'NOT_MADE',
   'TOO_MANY',
   'TOO_LARGE',
   'MODULE_NOT_ENTITLED',
@@ -471,6 +484,289 @@ function Evidence({ org, manages, stops }: { org: string; manages: boolean; stop
   );
 }
 
+const WEEK_DAYS = [1, 2, 3, 4, 5, 6, 7] as const;
+
+function ReportState({ r }: { r: ComplianceReport }) {
+  const t = useT();
+  const tone = r.status === 'ready' ? 'go' : r.status === 'failed' ? 'bad' : 'hi';
+  return <span className={`st ${tone}`}>{t(`cc.pack.${r.status}` as Key)}</span>;
+}
+
+function DeliveryState({ r }: { r: ComplianceReport }) {
+  const t = useT();
+  const fmt = useDateFormat();
+  const code = useCodeText();
+  if (r.delivery === 'none') return <span className="d">-</span>;
+  const tone = r.delivery === 'sent' ? 'go' : r.delivery === 'failed' ? 'bad' : 'hi';
+  return (
+    <>
+      <span className={`st ${tone}`}>{t(`cc.rep.delivery.${r.delivery}` as Key)}</span>
+      {r.sent_at && <div className="f">{fmt.stamp(r.sent_at)}</div>}
+      {r.delivery_error && <div className="f bad">{code(r.delivery_error)}</div>}
+    </>
+  );
+}
+
+/** The report settings: read by readers, changed by managers. */
+function ReportSettingsForm({ org, manages, stops }: { org: string; manages: boolean; stops: boolean }) {
+  const t = useT();
+  const fmt = useDateFormat();
+  const settings = useReportSettings(org);
+  const { saveReportSettings, removeReportSettings } = useComplianceActions(org);
+  const current: ReportSettingsInput = settings.data ?? REPORT_DEFAULTS;
+  const [draft, setDraft] = useState<ReportSettingsInput | null>(null);
+  const [recipientsText, setRecipientsText] = useState<string | null>(null);
+  const v = draft ?? current;
+  const text = recipientsText ?? current.recipients.join('\n');
+  const recipients = parseRecipients(text);
+  const edit = (patch: Partial<ReportSettingsInput>) => { setDraft({ ...v, ...patch }); };
+  const valid =
+    recipients.bad.length === 0 &&
+    recipients.list.length <= 10 &&
+    v.work_days.length > 0 &&
+    v.work_end > v.work_start &&
+    v.unused_days >= 30 &&
+    v.unused_days <= 365 &&
+    v.time_zone.trim() !== '' &&
+    (!v.monthly || recipients.list.length > 0);
+  const save = (e: SyntheticEvent) => {
+    e.preventDefault();
+    saveReportSettings.mutate(
+      { ...v, time_zone: v.time_zone.trim(), recipients: recipients.list },
+      { onSuccess: () => { setDraft(null); setRecipientsText(null); } },
+    );
+  };
+  const days = t('cc.rep.days').split(',');
+  if (settings.isPending) return <p className="pad">{t('common.loading')}</p>;
+  return (
+    <form className="pad" onSubmit={save}>
+      {settings.isError && <ErrorLine error={settings.error} />}
+      <p>
+        {settings.data?.monthly && settings.data.next_at
+          ? t('cc.rep.monthlyOn', { owner: settings.data.owner.name, next: fmt.dateTime(settings.data.next_at) })
+          : t('cc.rep.monthlyOff')}
+      </p>
+      {settings.data && !settings.data.mail_configured && <p className="callout">{t('cc.rep.noMail')}</p>}
+      <div className="form">
+        <fieldset className="part" disabled={!manages}>
+          <span className="d">{t('cc.rep.monthlyLabel')}</span>
+          <label className="check">
+            <input type="checkbox" checked={v.monthly} onChange={(e) => { edit({ monthly: e.target.checked }); }} /> {t('cc.rep.monthly')}
+          </label>
+          <label htmlFor="cc-rep-lang" className="d">
+            {t('cc.rep.language')}
+          </label>
+          <select id="cc-rep-lang" className="box" value={v.language} onChange={(e) => { edit({ language: e.target.value as ReportSettingsInput['language'] }); }}>
+            {REPORT_LANGUAGES.map((l) => (
+              <option key={l} value={l}>
+                {t(`cc.rep.lang.${l}` as Key)}
+              </option>
+            ))}
+          </select>
+          <label htmlFor="cc-rep-tz" className="d">
+            {t('cc.rep.timeZone')}
+          </label>
+          <input id="cc-rep-tz" className="box" value={v.time_zone} maxLength={64} placeholder="Europe/Paris" onChange={(e) => { edit({ time_zone: e.target.value }); }} />
+          <span className="d">{t('cc.rep.workDays')}</span>
+          <span className="actions">
+            {WEEK_DAYS.map((d) => (
+              <label key={d} className="check">
+                <input
+                  type="checkbox"
+                  checked={v.work_days.includes(d)}
+                  onChange={(e) => {
+                    edit({ work_days: e.target.checked ? [...v.work_days, d].sort() : v.work_days.filter((x) => x !== d) });
+                  }}
+                />
+                {days[d - 1]}
+              </label>
+            ))}
+          </span>
+          <span className="d">{t('cc.rep.workHours')}</span>
+          <span className="actions">
+            <input className="box" type="time" aria-label={t('cc.rep.workStart')} value={v.work_start} onChange={(e) => { edit({ work_start: e.target.value }); }} />
+            <span className="d">-</span>
+            <input className="box" type="time" aria-label={t('cc.rep.workEnd')} value={v.work_end} onChange={(e) => { edit({ work_end: e.target.value }); }} />
+          </span>
+          <label htmlFor="cc-rep-unused" className="d">
+            {t('cc.rep.unusedDays')}
+          </label>
+          <input
+            id="cc-rep-unused"
+            className="box num"
+            type="number"
+            min={30}
+            max={365}
+            value={v.unused_days}
+            onChange={(e) => { edit({ unused_days: Math.round(Number(e.target.value)) }); }}
+          />
+          <label htmlFor="cc-rep-to" className="d">
+            {t('cc.rep.recipients')}
+          </label>
+          <textarea id="cc-rep-to" className="box" rows={3} value={text} placeholder="rssi@example.com" onChange={(e) => { setRecipientsText(e.target.value); }} />
+          {recipients.bad.length > 0 && <span className="full f bad">{t('cc.rep.badRecipients', { list: recipients.bad.join(', ') })}</span>}
+          {v.monthly && recipients.list.length === 0 && <span className="full f">{t('cc.rep.needRecipients')}</span>}
+          <span className="d">{t('cc.rep.mail')}</span>
+          <label className="check">
+            <input type="checkbox" checked={v.attach_pdf} onChange={(e) => { edit({ attach_pdf: e.target.checked }); }} /> {t('cc.rep.attach')}
+          </label>
+        </fieldset>
+      </div>
+      {manages && (
+        <div className="actions">
+          <button className="btn pri" type="submit" disabled={!valid || saveReportSettings.isPending || (draft === null && recipientsText === null)}>
+            {t('common.save')}
+          </button>
+          {(draft !== null || recipientsText !== null) && (
+            <button type="button" className="btn" onClick={() => { setDraft(null); setRecipientsText(null); }}>
+              {t('common.cancel')}
+            </button>
+          )}
+        </div>
+      )}
+      {stops && settings.data && (
+        <div className="actions">
+          <DeleteButton
+            label={t('cc.rep.remove')}
+            confirm={t('cc.rep.removeConfirm')}
+            busy={removeReportSettings.isPending}
+            onDelete={() => { removeReportSettings.mutate(undefined, { onSuccess: () => { setDraft(null); setRecipientsText(null); } }); }}
+          />
+        </div>
+      )}
+      {saveReportSettings.isError && <ErrorLine error={saveReportSettings.error} />}
+      {removeReportSettings.isError && <ErrorLine error={removeReportSettings.error} />}
+      <p className="f">{t('cc.rep.settingsHint')}</p>
+    </form>
+  );
+}
+
+function Reports({ org, manages, stops }: { org: string; manages: boolean; stops: boolean }) {
+  const t = useT();
+  const fmt = useDateFormat();
+  const code = useCodeText();
+  const reports = useReports(org);
+  const settings = useReportSettings(org);
+  const { makeReport } = useComplianceActions(org);
+  const [month, setMonth] = useState(lastMonth());
+  const [send, setSend] = useState(false);
+  // The latest month that can be asked: the current one, up to now.
+  const [maxMonth] = useState(() => lastMonth(new Date(Date.now() + 31 * DAY)));
+  const list = reports.data?.pages.flatMap((p) => p.items) ?? [];
+  const running = list.some((r) => r.status === 'running');
+  const canSend = (settings.data?.recipients.length ?? 0) > 0 && (settings.data?.mail_configured ?? false);
+  const figure = (r: ComplianceReport, k: string) => r.highlights?.[k] ?? 0;
+  return (
+    <>
+      <div className="head">
+        <h2>{t('cc.reports')}</h2>
+      </div>
+      <div className="pad">
+        <p className="f">{t('cc.rep.hint')}</p>
+        {manages && (
+          <div className="actions">
+            <label htmlFor="cc-month" className="d">
+              {t('cc.rep.month')}
+            </label>
+            <input id="cc-month" className="box" type="month" max={maxMonth} value={month} onChange={(e) => { setMonth(e.target.value); }} />
+            <label>
+              <input type="checkbox" checked={send && canSend} disabled={!canSend} onChange={(e) => { setSend(e.target.checked); }} /> {t('cc.rep.send')}
+            </label>
+            <button
+              className="btn pri"
+              type="button"
+              disabled={makeReport.isPending || running || !/^\d{4}-\d{2}$/.test(month)}
+              onClick={() => { makeReport.mutate({ month, send: send && canSend }); }}
+            >
+              {running ? t('cc.packRunning') : t('cc.rep.make')}
+            </button>
+          </div>
+        )}
+        {makeReport.isError && <ErrorLine error={makeReport.error} />}
+      </div>
+      {reports.isError && <ErrorLine error={reports.error} />}
+      <div className="wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>{t('cc.rep.month')}</th>
+              <th>{t('cc.statusLabel')}</th>
+              <th>{t('cc.packMade')}</th>
+              <th>{t('cc.rep.findings')}</th>
+              <th>{t('cc.rep.delivery')}</th>
+              <th>SHA-256</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {list.length === 0 && (
+              <tr>
+                <td colSpan={7} className="empty">
+                  {reports.isPending ? t('common.loading') : t('cc.rep.none')}
+                </td>
+              </tr>
+            )}
+            {list.map((r) => (
+              <tr key={r.id}>
+                <td>
+                  {r.month} <span className="d">· {r.language.toUpperCase()}</span>
+                </td>
+                <td>
+                  <ReportState r={r} />
+                  {r.error && <div className="f bad">{code(r.error)}</div>}
+                </td>
+                <td className="d">
+                  {fmt.stamp(r.ready_at ?? r.created_at)}
+                  <div className="f">
+                    {r.requested_by.name}
+                    {r.trigger === 'schedule' ? ` · ${t('cc.scheduled')}` : ''}
+                  </div>
+                </td>
+                <td className="d">
+                  {r.status === 'ready' &&
+                    t('cc.rep.figures', {
+                      unused: figure(r, 'unused_accesses'),
+                      off: figure(r, 'off_hours_sessions'),
+                      mfa: figure(r, 'members_without_mfa'),
+                    })}
+                </td>
+                <td>
+                  <DeliveryState r={r} />
+                </td>
+                <td className="d mono">
+                  {r.sha256 && (
+                    <>
+                      <span title={r.sha256}>{r.sha256.slice(0, 16)}…</span> <CopyButton text={r.sha256} label={t('cc.copyDigest')} />
+                    </>
+                  )}
+                </td>
+                <td>
+                  {r.status === 'ready' && (
+                    <a className="btn" href={reportContentURL(org, r.id)} download={`compliance-report-${r.month}.pdf`}>
+                      {t('cc.download')}
+                    </a>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {reports.hasNextPage && (
+          <p className="pad">
+            <button type="button" className="btn" disabled={reports.isFetchingNextPage} onClick={() => void reports.fetchNextPage()}>
+              {t('areq.more')}
+            </button>
+          </p>
+        )}
+      </div>
+      <div className="head">
+        <h2>{t('cc.rep.settings')}</h2>
+      </div>
+      <ReportSettingsForm key={org} org={org} manages={manages} stops={stops} />
+    </>
+  );
+}
+
 /** Compliance (premium): the recertification campaigns and the evidence packs. */
 export function CompliancePage() {
   const t = useT();
@@ -480,7 +776,7 @@ export function CompliancePage() {
   const module = useCompliance();
   const entitled = module?.entitled ?? false;
   const manages = permissions.has('compliance:manage') && entitled;
-  const [tab, setTab] = useState<'campaigns' | 'evidence'>('campaigns');
+  const [tab, setTab] = useState<'campaigns' | 'evidence' | 'reports'>('campaigns');
   const [creating, setCreating] = useState<string | null>(null);
   if (!module) return <Unavailable title="cc.title" />;
   const open = (c: Campaign) => { void navigate(`/admin/compliance/campaigns/${c.id}`); };
@@ -506,6 +802,9 @@ export function CompliancePage() {
           <button type="button" role="tab" className="seg" aria-selected={tab === 'evidence'} onClick={() => { setTab('evidence'); }}>
             {t('cc.packs')}
           </button>
+          <button type="button" role="tab" className="seg" aria-selected={tab === 'reports'} onClick={() => { setTab('reports'); }}>
+            {t('cc.reports')}
+          </button>
         </div>
       </div>
       {tab === 'campaigns' ? (
@@ -522,8 +821,10 @@ export function CompliancePage() {
           )}
           <CampaignsTable org={orgId} onOpen={open} />
         </>
-      ) : (
+      ) : tab === 'evidence' ? (
         <Evidence org={orgId} manages={manages} stops={permissions.has('compliance:manage')} />
+      ) : (
+        <Reports org={orgId} manages={manages} stops={permissions.has('compliance:manage')} />
       )}
     </>
   );

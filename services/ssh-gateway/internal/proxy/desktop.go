@@ -70,6 +70,19 @@ const (
 	msgDesktop    = "BastionOS could not open the remote desktop."
 )
 
+// isDesktopMode reports whether a grant of mode is drawn by guacd: a
+// remote desktop (ADR-0067) or a web session's browser (ADR-0125).
+func isDesktopMode(mode string) bool { return mode == "rdp" || mode == "vnc" || mode == "web" }
+
+// guacdProtocol is the protocol guacd speaks for mode: VNC to a web
+// session's browser.
+func guacdProtocol(mode string) string {
+	if mode == "web" {
+		return "vnc"
+	}
+	return mode
+}
+
 // desktopArgs returns the values of guacd's connection parameters for g:
 // only those named here are set, everything else stays empty (guacd's
 // default, which leaves drives, printing, file transfer and remote apps
@@ -125,6 +138,14 @@ func desktopArgs(g Grant, password, host string, port, width, height, dpi int, r
 		v["enable-audio-input"] = "false"
 		v["enable-touch"] = "false"
 		v["wol-send-packet"] = "false"
+	case "web":
+		// The browser's display: no credential, the gateway reached it
+		// over mTLS; the account's goes to the browser only.
+		v["password"] = ""
+		v["reverse-connect"] = "false"
+		v["enable-audio"] = "false"
+		v["wol-send-packet"] = "false"
+		v["cursor"] = "remote"
 	case "vnc":
 		v["username"] = g.Username
 		v["reverse-connect"] = "false"
@@ -395,11 +416,16 @@ type openedDesktop struct {
 	rec ChannelRecording
 	// finish ends the recording, once.
 	finish func()
+	// stop ends a web session's browser and proxy (ADR-0125).
+	stop func()
 }
 
 func (d *openedDesktop) close() {
 	_ = d.gc.Close()
 	_ = d.nc.Close()
+	if d.stop != nil {
+		d.stop()
+	}
 }
 
 // desktopOptions are what differs between the browser and native clients.
@@ -432,7 +458,7 @@ func (s *Server) openDesktop(cctx context.Context, g Grant, o desktopOptions, lo
 	// probe and the desktop both.
 	var jauth []ssh.AuthMethod
 	if j := g.Jump; j != nil {
-		if jauth, err = s.authMethods(cctx, j.CredentialType, j.Credential, secretPath(g.OrgID, j.AccountID, j.CredentialTemplate)); err != nil {
+		if jauth, err = s.authMethods(cctx, j.CredentialType, j.Credential, secretPath(g.OrgID, j.AccountID, j.CredentialTemplate), j.SSHCertificate, j.Username); err != nil {
 			log.Warn("jump host credential unavailable", "error", err.Error())
 			return refuse("target_unavailable", "TARGET_UNAVAILABLE", msgDesktop)
 		}
@@ -445,11 +471,27 @@ func (s *Server) openDesktop(cctx context.Context, g Grant, o desktopOptions, lo
 			return refuse(reason, code, msg)
 		}
 	}
-	nc, jc, err := s.dialTargetWith(cctx, g, jauth, nil)
-	if err != nil {
+	var nc net.Conn
+	var jc *ssh.Client
+	var web *webBrowser
+	if g.Mode == "web" {
+		// The asset is reached by the browser, through the session's
+		// proxy; guacd draws the browser's display.
+		if web, err = s.openBrowser(cctx, g, jauth, password, o.width, o.height, log); err != nil {
+			reason, code, msg := webFailure(err)
+			log.Warn("web session refused", "error", err.Error())
+			return refuse(reason, code, msg)
+		}
+		nc = web.vnc
+	} else if nc, jc, err = s.dialTargetWith(cctx, g, jauth, nil); err != nil {
 		reason, code, msg := connectFailure(err)
 		log.Warn("desktop target connection failed", "error", err.Error())
 		return refuse(reason, code, msg)
+	}
+	stopWeb := func() {
+		if web != nil {
+			web.stop()
+		}
 	}
 	host, port, err := forward(cctx, nc, jc, log)
 	if err != nil {
@@ -457,6 +499,7 @@ func (s *Server) openDesktop(cctx context.Context, g Grant, o desktopOptions, lo
 		if jc != nil {
 			_ = jc.Close()
 		}
+		stopWeb()
 		log.Error("desktop forward unavailable", "error", err.Error())
 		return refuse("target_unavailable", "UNAVAILABLE", msgUnavailable)
 	}
@@ -468,10 +511,11 @@ func (s *Server) openDesktop(cctx context.Context, g Grant, o desktopOptions, lo
 	cancel()
 	if err != nil {
 		_ = nc.Close()
+		stopWeb()
 		log.Error("guacd unreachable: desktop refused", "error", err.Error())
 		return refuse("desktops_unavailable", "UNAVAILABLE", msgNoDesktops)
 	}
-	od := &openedDesktop{gc: gc, nc: nc, finish: func() {}}
+	od := &openedDesktop{gc: gc, nc: nc, finish: func() {}, stop: stopWeb}
 	fail := func(reason, code, msg string) (*openedDesktop, *desktopRefusal) {
 		od.close()
 		return refuse(reason, code, msg)
@@ -484,7 +528,7 @@ func (s *Server) openDesktop(cctx context.Context, g Grant, o desktopOptions, lo
 	if o.noClipboard {
 		args["disable-copy"], args["disable-paste"] = "true", "true"
 	}
-	if err := handshake(gc, od.gr, g.Mode, args, o.width, o.height, o.dpi, o.images); err != nil {
+	if err := handshake(gc, od.gr, guacdProtocol(g.Mode), args, o.width, o.height, o.dpi, o.images); err != nil {
 		log.Warn("guacd refused the desktop", "error", err.Error())
 		return fail("target_unavailable", "TARGET_UNAVAILABLE", msgDesktop)
 	}

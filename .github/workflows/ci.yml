@@ -48,6 +48,7 @@ jobs:
           - services/controlplane
           - services/ssh-gateway
           - services/db-gateway
+          - services/web-browser
     defaults:
       run:
         working-directory: ${{ matrix.module }}
@@ -566,6 +567,9 @@ jobs:
               -t bastionos/$s:dev .
           done
           docker buildx build --load -f build/docker/web.Dockerfile -t bastionos/web:dev .
+          # The isolated browsers of web sessions (ADR-0125).
+          docker buildx build --load -f build/docker/web-browser.Dockerfile --build-arg VERSION=0.0.0-ci \
+            --build-arg COMMIT=${GITHUB_SHA} -t bastionos/web-browser:dev .
           # The deployment bundle of the bastionos command (ADR-0095).
           docker buildx build --load -f build/docker/installer.Dockerfile -t bastionos/installer:dev .
       - name: release images refuse the development license (ADR-0081)
@@ -580,7 +584,7 @@ jobs:
           echo "$out" | grep -q "does not trust the development root"
       - name: images run as non-root
         run: |
-          for s in controlplane ssh-gateway db-gateway web; do
+          for s in controlplane ssh-gateway db-gateway web web-browser; do
             user=$(docker inspect -f '{{.Config.User}}' bastionos/$s:dev)
             echo "$s user=$user"
             case "$user" in ""|root|0|0:*) echo "image $s runs as root" >&2; exit 1;; esac
@@ -600,7 +604,7 @@ jobs:
           echo "the Trivy database could not be downloaded" >&2; exit 1
       - name: trivy (fail on fixable CRITICAL, report HIGH)
         run: |
-          for s in controlplane ssh-gateway db-gateway web; do
+          for s in controlplane ssh-gateway db-gateway web web-browser; do
             docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$TRIVY_DB_VOLUME:/root/.cache/trivy" "$TRIVY_IMAGE" image \
               --quiet --skip-db-update --ignore-unfixed --severity HIGH bastionos/$s:dev
             docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$TRIVY_DB_VOLUME:/root/.cache/trivy" "$TRIVY_IMAGE" image \
@@ -627,7 +631,7 @@ jobs:
       - name: SBOM (SPDX JSON)
         run: |
           mkdir -p sbom
-          for s in controlplane ssh-gateway db-gateway web; do
+          for s in controlplane ssh-gateway db-gateway web web-browser; do
             docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$SYFT_IMAGE" \
               bastionos/$s:dev -o spdx-json > sbom/sbom-$s.spdx.json
           done
@@ -680,6 +684,11 @@ jobs:
             --build-arg SERVICE=controlplane --build-arg VERSION=0.0.0-ci --build-arg COMMIT=${GITHUB_SHA} \
             --build-arg GO_TAGS=devlicense -t "$BASTION_E2E_CONTROLPLANE_IMAGE" .
           ./scripts/ssh-e2e.sh
+      - name: SSH certificates lab (Debian, Ubuntu, Rocky Linux, Alpine)
+        # ADR-0120, on the Community build: the setup script on real
+        # distributions, sign-ins by certificate only, and the refusals
+        # (server never prepared, freezes, OpenBao sealed).
+        run: ./scripts/ssh-cert-lab.sh
       - name: air-gapped bundle
         # Built from the images above, signed with a throwaway key: the
         # signature is checked and a wrong key refused, the images load, and
@@ -687,7 +696,7 @@ jobs:
         run: |
           t="$RUNNER_TEMP/airgap"
           rm -rf "$t" && mkdir -p "$t"
-          for s in controlplane ssh-gateway db-gateway web installer; do
+          for s in controlplane ssh-gateway db-gateway web web-browser installer; do
             docker tag bastionos/$s:dev bastionos/$s:0.0.0-ci
           done
           openssl genpkey -algorithm ed25519 -out "$t/release.key"
@@ -834,9 +843,10 @@ jobs:
       REGISTRY: ghcr.io/su2626/bastionos
       COSIGN_IMAGE: ghcr.io/sigstore/cosign/cosign:v2.6.1@sha256:68839b7f13dac5a6744a5d8818e984dd39183374e37855c19e14d623d9bc9037
       SERVICES: controlplane ssh-gateway db-gateway
-      # web: nginx and the console. installer: the deployment bundle
+      # web: nginx and the console. web-browser: the isolated browsers of
+      # web sessions (ADR-0125). installer: the deployment bundle
       # (ADR-0095), files only.
-      EXTRA_IMAGES: web installer
+      EXTRA_IMAGES: web web-browser installer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -884,6 +894,8 @@ jobs:
           done
           docker buildx build --load -f build/docker/web.Dockerfile $labels --build-arg VERSION="$VERSION" \
             -t "$REGISTRY/web:$LOCAL_TAG" .
+          docker buildx build --load -f build/docker/web-browser.Dockerfile $labels --build-arg VERSION="$VERSION" \
+            --build-arg COMMIT="$GITHUB_SHA" --build-arg BUILD_DATE="$BUILD_DATE" -t "$REGISTRY/web-browser:$LOCAL_TAG" .
           docker buildx build --load -f build/docker/installer.Dockerfile $labels --build-arg VERSION="$VERSION" \
             -t "$REGISTRY/installer:$LOCAL_TAG" .
       - name: release checks (no development license, non-root)
@@ -907,7 +919,7 @@ jobs:
             rm -f "$bin"
             ! $found || { echo "image $s embeds the development license root" >&2; exit 1; }
           done
-          for s in $SERVICES web; do
+          for s in $SERVICES web web-browser; do
             user=$(docker inspect -f '{{.Config.User}}' "$REGISTRY/$s:$LOCAL_TAG")
             case "$user" in ""|root|0|0:*) echo "image $s runs as root" >&2; exit 1;; esac
           done

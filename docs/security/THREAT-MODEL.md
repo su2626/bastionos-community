@@ -52,6 +52,8 @@ flowchart LR
   CP -- TB12: mTLS --> MOD[Premium modules]
   MOD -- TB13: HTTPS --> SRC[Inventory and cloud APIs]
   GW -- loopback --> GD[guacd]
+  GW -- mTLS --> WB[web-browser]
+  WB -- per-session proxy --> GW
   CUST((Customer)) -- TB14: Internet --> CC[Control Center]
   STRIPE[Stripe] -- TB15: signed webhooks --> CC
   CC -. TB9 .- LIC
@@ -130,6 +132,8 @@ loopback and dials no target.
 | T64 | TB6 targets | E | An administrator of one organization creates a certificate account on another organization's database server, with a user name that server trusts | The subject carries the account's organization (`serialNumber`), which OpenBao issues, the gateway checks and the server must require: `clientname=DN` with a map in PostgreSQL, `REQUIRE SUBJECT` in MySQL, the full DN in MongoDB ([ADR-0090](../adr/0090-database-client-certificates.md), [PT-07](PENTEST-2026-11.md)). Each database has its own authority ([ADR-0091](../adr/0091-one-authority-per-database.md)): another asset's certificate, of any organization, fails the server's handshake | P5 |
 | T63 | TB6 targets | S/I | The client certificate of a certificate account is stolen, or presented to a server that is not the one meant | Issued per connection by OpenBao with response wrapping, for the account's user name, 5 minutes, client use only, never stored; unwrapped once by the gateway, which checks the name and the lifetime; presented only to a server verified in `verify-full`; only the control plane can have the PKI role sign ([ADR-0090](../adr/0090-database-client-certificates.md)) | P5 |
 | T62 | TB11 access relay | S/E | A compromised relay claims a user's address to satisfy a rule limited to source addresses | The reported address is recorded, never matched: through a relay, an allow limited to source addresses does not hold and a deny limited to them does ([ADR-0043](../adr/0043-access-relay.md), [PT-01](PENTEST-2026-11.md)) | P5 |
+| T65 | Hypervisor import | S/I | The control plane turned against internal hosts (SSRF) by a hypervisor URL, the credential sent elsewhere, or a spoofed hypervisor injecting assets | https only, `/` or `/sdk` path; every connection through the target guard (loopback, link-local, multicast, the stack's services, `BASTION_TARGET_DENY` refused on the address dialled); no redirect, no proxy; answers bounded, failures as codes, never echoed; TLS verified or pinned to a certificate the administrator compared; credential never stored or logged; `assets:write` only, audited; imported items are names, addresses (guarded) and descriptions (ADR-0121) | 1.5.9 |
+| T66 | TB6 web sessions | I/E/S | The isolated browser of a web session (ADR-0125) used to reach another machine, the stack's services or the Internet; the stored password read by the user; a spoofed interface collecting it | Browser on its own network (Compose `browser`, Helm NetworkPolicy) with the SSH gateway as its only way out; per-session CONNECT proxy opening the asset's origin only, from the browser's address only, dialed through the address guard; every name resolved to nothing but the proxy; password from OpenBao to the browser service over mTLS, typed through the debugging pipe, never sent to the user, filled only on the asset's origin; certificate public key pinned on first use, no click past an error; managed policies (no developer tools, downloads, file dialogs, password manager); fresh profile in a tmpfs per session; recorded like a desktop | 1.5.9 |
 
 ## 5. Residual risks accepted (to be confirmed by the product owner)
 
@@ -146,7 +150,12 @@ loopback and dials no target.
 - Client-side license checks can be patched by a determined customer (R-8).
 - Telnet is clear text between the gateway and the device (T43).
 - The first desktop to an asset trusts the certificate it is shown, as the
-  first SSH connection trusts the host key (T41).
+  first SSH connection trusts the host key (T41); so does the first web
+  session to an asset with a private certificate (T66).
+- Chromium runs without its own sandbox in the web-browser container, and
+  the browsers of several web sessions share it: a renderer exploit by a
+  hostile interface could reach another session's browser there; the
+  container's isolation and its network bound it (T66, ADR-0125).
 - A compromised Infrastructure Discovery module can create or rename
   assets as the sources' owners, within their `assets:write` (T51);
   it cannot grant access or read secrets.

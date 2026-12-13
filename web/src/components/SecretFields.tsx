@@ -11,7 +11,7 @@ import type { CredentialType, SecretInput } from '../lib/secrets';
  * sit in a `.form` grid; leaving them empty creates the account without a
  * secret, to be stored later.
  */
-export function SecretFields({ id, type, value, onChange, disabled = false, org, username }: { id: string; type: CredentialType; value: SecretInput; onChange: (v: SecretInput) => void; disabled?: boolean; org?: string; username?: string }) {
+export function SecretFields({ id, type, value, onChange, disabled = false, org, username, ssh = false }: { id: string; type: CredentialType; value: SecretInput; onChange: (v: SecretInput) => void; disabled?: boolean; org?: string; username?: string; ssh?: boolean }) {
   const t = useT();
   const [reveal, setReveal] = useState(false);
   if (type === 'password') {
@@ -38,7 +38,7 @@ export function SecretFields({ id, type, value, onChange, disabled = false, org,
     return <TokenFields id={id} value={value} onChange={onChange} disabled={disabled} />;
   }
   if (type === 'certificate') {
-    return <CertificateFields id={id} value={value} onChange={onChange} disabled={disabled} org={org} username={username} />;
+    return <CertificateFields id={id} value={value} onChange={onChange} disabled={disabled} org={ssh ? undefined : org} username={username} ssh={ssh} />;
   }
   return (
     <>
@@ -153,13 +153,15 @@ export function TokenFields({
  * A client certificate OpenBao issues for each connection (ADR-0090): the
  * only secret is an optional password, which Redis always needs. The
  * server trusts the database's own authority (ClientCAPanel, ADR-0091).
+ * On an SSH server, an SSH certificate the organization's authority signs
+ * for each connection (SSHCAPanel, ADR-0120).
  */
-function CertificateFields({ id, value, onChange, disabled, org, username }: { id: string; value: SecretInput; onChange: (v: SecretInput) => void; disabled: boolean; org?: string | undefined; username?: string | undefined }) {
+function CertificateFields({ id, value, onChange, disabled, org, username, ssh }: { id: string; value: SecretInput; onChange: (v: SecretInput) => void; disabled: boolean; org?: string | undefined; username?: string | undefined; ssh: boolean }) {
   const t = useT();
   return (
     <>
       <p id={`${id}-cert-help`} className="full f">
-        {t('accounts.certificateHelp')}
+        {t(ssh ? 'accounts.sshCertificateHelp' : 'accounts.certificateHelp')}
       </p>
       {org && (
         <p className="full f">
@@ -177,7 +179,7 @@ function CertificateFields({ id, value, onChange, disabled, org, username }: { i
         maxLength={1024}
         disabled={disabled}
         aria-describedby={`${id}-cert-help`}
-        placeholder={t('accounts.certificatePassword')}
+        placeholder={t(ssh ? 'accounts.sshCertificatePassword' : 'accounts.certificatePassword')}
         value={value.password}
         onChange={(e) => { onChange({ ...value, password: e.target.value }); }}
       />

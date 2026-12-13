@@ -76,7 +76,7 @@ button.cspace:hover { background: var(--hover); }
 .ccrumb { color: var(--faint); font-size: 12px; display: flex; gap: 6px; flex-wrap: wrap; }
 .ccrumb a { color: var(--dim); }
 .classic .head { padding: 0; margin-top: -4px; align-items: baseline; gap: 10px; min-height: 28px; }
-.classic .head h1 { font-size: 17px; font-weight: 600; letter-spacing: 0; text-transform: none; line-height: 24px; }
+.classic .head h1, .classic .head h2 { font-size: 17px; font-weight: 600; letter-spacing: 0; text-transform: none; line-height: 24px; }
 .classic .head .r { align-items: center; }
 .classic .pad { padding: 0; }
 .classic .sec { font-size: 12px; letter-spacing: 0; text-transform: none; font-weight: 600; color: var(--dim); }
@@ -304,6 +304,9 @@ button.cspace:hover { background: var(--hover); }
 .classic .hist-cmd code, .classic .hist-more code { font-family: var(--mono, ui-monospace, monospace); font-size: 12.5px; }
 .classic .hist-foot { padding: 12px 2px; }
 .classic .hist-more { gap: 6px 20px; padding: 4px 0 8px; }
+.classic .rs-sessions { padding: 0 2px; }
+.classic .rs-session { padding: 12px 0; }
+.classic .rs-text { font-family: var(--mono, ui-monospace, monospace); font-size: 12.5px; }
 
 /* command palette and sticky row actions */
 .classic .pal-list li.on { background: var(--sel); color: var(--fg); box-shadow: inset 3px 0 0 var(--mark); }
@@ -353,7 +356,7 @@ button.cspace:hover { background: var(--hover); }
   text-transform: uppercase; letter-spacing: .07em; font-size: 11.5px; font-weight: 600; }
 .classic .cside .grp { color: var(--faint); padding-top: 14px; }
 .classic th { text-transform: none; }
-.classic .head h1 { font-size: 19px; font-weight: 600; }
+.classic .head h1, .classic .head h2 { font-size: 19px; font-weight: 600; }
 
 /* branding (ADR-0104): the installation's logo in the top bar */
 .clogo .brand-logo { height: 22px; max-width: 150px; }

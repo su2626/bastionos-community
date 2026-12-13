@@ -10,6 +10,80 @@ How to cut a version: [docs/deployment/RELEASING.md](docs/deployment/RELEASING.m
 
 ## [Unreleased]
 
+## [1.5.9] - 2026-12-13
+
+Seven new features. Migrations 0090 to 0093, applied at the upgrade. A new
+image, `bastionos/web-browser`, runs the isolated browsers of web assets.
+
+### Added
+- SSH certificates (ADR-0120, Community): an SSH account of type
+  certificate holds no secret. For each connection OpenBao signs a
+  throwaway Ed25519 key for that account's name only, valid 5 minutes,
+  with the connection in its key ID. One authority per organization,
+  created from an SSH asset's page; each server trusts it once, by a
+  script BastionOS serves (`curl -fsSL https://<bastion>/api/v1/ssh-ca/<org>/setup.sh | sudo sh`,
+  a block to paste without network, or an Ansible playbook), which checks
+  sshd's configuration, puts it back on error and can run again. Freezes
+  and a sealed OpenBao refuse before any certificate is issued. The
+  bundled OpenBao mounts `bastionos-ssh`; on your own OpenBao, mount the
+  SSH engine and render the control plane's policy again
+  (docs/integrations/OPENBAO.md). Lab: `scripts/ssh-cert-lab.sh`.
+- Import from Proxmox or VMware, in every edition: Assets > import from
+  Proxmox or VMware reads the VMs and containers of a Proxmox VE cluster
+  (API token) or the VMs of a vCenter or a standalone ESXi host (user and
+  password), shows them with their address and platform, and creates an
+  asset for each machine ticked, in a folder, zone and tags chosen. The
+  credential serves the reading only and is never stored. A self-signed
+  certificate is shown with its fingerprint and trusted once accepted.
+  Importing a machine again updates its asset instead of adding another.
+  Migration 0090 (ADR-0121). Test lab: `scripts/lab-hypervisors.sh`
+  starts a simulated Proxmox cluster, vCenter and ESXi host.
+- Search in session recordings (Community, ADR-0122): **Search recordings**
+  in the Audit space finds every session whose terminal displayed a text
+  (`rm -rf`, a table name…) or whose commands hold it, each hit with its
+  moment, and **replay from here** opens the recording there. The control
+  plane indexes the text of terminal recordings, existing ones included,
+  in PostgreSQL (migration 0091, `pg_trgm` indexes when the extension can
+  be created); secrets are redacted, retention deletes the text with the
+  recording, every search is audited. `BASTION_RECORDING_SEARCH=off`
+  (Helm `controlplane.recordingSearch: false`) turns it off and
+  `recordings forget-text --apply` deletes the text kept. Lab:
+  `scripts/lab-recording-search.sh`.
+- Session sharing by link (ADR-0123): the user of an SSH or Telnet session
+  invites someone without an account with a temporary link (30 minutes by
+  default). The link opens in one browser only; the user lets the guest in
+  from a waiting room, hands them control or not, and cuts them off at any
+  time. Organizations choose whether guest links exist and whether guests
+  may type (Organizations, `guest_shares`). Everything is recorded and
+  audited. Migration 0090.
+- Enterprise Standard (Access Workflow): access requests are told in Slack,
+  Microsoft Teams, e-mail or a signed JSON webhook: approvers when a
+  request waits for them, requesters when access is granted, denied or
+  withdrawn at its end. A message links to the request in the console,
+  which opens on it ready to approve; it never approves by itself. Channels
+  are set under Access › Approval workflows › Notifications; their secrets
+  are kept in OpenBao (premium ADR-0010). Requesting access offers the
+  usual durations in one click (1 h, 2 h, 4 h, 8 h, 1 day).
+- Enterprise Ultimate, Compliance Center: a monthly compliance report in
+  PDF (English, French, German, Italian, Spanish or Portuguese): who can
+  access what, unused access to remove, sessions outside working hours,
+  members without a second factor, closed access reviews. Made on demand
+  or on each month's first day and sent by e-mail through the
+  installation's SMTP server; its SHA-256 goes to the signed audit chain.
+  Console: Compliance > Monthly reports. The core gives the module who
+  can access what and the connections of a month (ADR-0124, premium
+  ADR-0011). No migration in the core.
+- Web administration interfaces as assets (ADR-0125, Community): Proxmox,
+  iDRAC and iLO, vCenter, firewalls, NAS or switches open in the console in
+  a browser that runs on the bastion's side, already signed in with the
+  account's password from OpenBao, which the user never sees. The session
+  is drawn like a remote desktop and recorded. The browser reaches the
+  asset's address and nothing else; a self-signed certificate is pinned on
+  first use. New platform and protocol `web`, web settings on the asset
+  page (page, sign-in by form, HTTP authentication or none), new image
+  `bastionos/web-browser` (Compose service `web-browser`, Helm
+  `webBrowser.enabled`). Migration 0093. Test lab: `scripts/lab-web.sh`.
+
 ## [1.5.8] - 2026-12-11
 
 Fixes found by the full test of 1.5.7. No migration.

@@ -18,6 +18,7 @@ import { useT } from '../lib/i18n';
 import { ACTIONS, type PolicyAction } from '../lib/policies';
 import { useLabels } from '../lib/policyLabels';
 import { useSession } from '../lib/session';
+import { AccessNotifications } from './AccessNotifications';
 import { AccountSelect, Picker } from './Policies';
 
 type Labels = ReturnType<typeof useLabels>;
@@ -477,6 +478,7 @@ export function ApprovalWorkflowsPage() {
           )}
         </div>
       )}
+      <AccessNotifications org={orgId} editable={editable} workflows={items} />
     </>
   );
 }

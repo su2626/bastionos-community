@@ -38,6 +38,7 @@ import { SharesPage } from './pages/Shares';
 import { RecordingsPage } from './pages/Recordings';
 import { TransfersPage } from './pages/Transfers';
 import { CommandHistoryPage } from './pages/CommandHistory';
+import { RecordingSearchPage } from './pages/RecordingSearch';
 import { CommandsPage } from './pages/Commands';
 import { TerminalPage } from './pages/Terminal';
 import { ConnectPage } from './pages/Connect';
@@ -47,6 +48,7 @@ import { DesktopsPage, DesktopViewPage } from './pages/Desktops';
 import { WorkbenchPage } from './pages/Workbench';
 import { HomePage } from './pages/Home';
 import { LoginPage } from './pages/Login';
+import { GuestPage } from './pages/Guest';
 import { GroupsPage, UsersPage } from './pages/Identities';
 import { CommandPoliciesPage } from './pages/CommandPolicies';
 import { MaskingPoliciesPage } from './pages/MaskingPolicies';
@@ -108,6 +110,7 @@ export function App() {
       <BrandingEffect theme={session.data?.preferences.ui_theme ?? currentTheme()} />
       <Routes>
         <Route path="/login" element={<LoginPage lang={lang} onLang={choose} />} />
+        <Route path="/guest" element={<GuestPage />} />
         <Route element={<RequireSession />}>
           <Route element={<ConsoleLayout />}>
             <Route index element={<HomePage />} />
@@ -156,6 +159,7 @@ export function App() {
               <Route path="sessions/:connectionId/transfers" element={<TransfersPage />} />
               <Route path="sessions/:connectionId/commands" element={<CommandsPage />} />
               <Route path="commands" element={<CommandHistoryPage />} />
+              <Route path="recording-search" element={<RecordingSearchPage />} />
               <Route path="audit" element={<AuditPage />} />
               <Route path="audit-export" element={<AuditExportPage />} />
               <Route path="license" element={<LicensePage />} />

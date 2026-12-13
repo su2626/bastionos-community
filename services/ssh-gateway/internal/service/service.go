@@ -92,6 +92,11 @@ const Name = "ssh-gateway"
 //     on loopback (guacd has no authentication of its own): a container
 //     next to the gateway in its network namespace, for example
 //     127.0.0.1:4822. Empty: no remote desktops.
+//   - BASTION_SSH_BROWSER_ADDR: with remote desktops, also open web
+//     sessions (ADR-0125) in the browsers of the browser service at this
+//     host:port (web-browser:4823), called over internal mTLS (it accepts
+//     the SSH gateway only). The session's proxy listens on the gateway's
+//     address toward the service. Empty: no web sessions.
 //   - BASTION_SSH_RDP_ADDR: with remote desktops, also accept native RDP
 //     clients (mstsc, FreeRDP, Remmina; ADR-0109) on this address, for
 //     example :3389, with a ticket from the console as their user name.
@@ -191,6 +196,14 @@ func setupSSH(a *app.App, x ext.Extensions, keyFile string, src *mtls.Source, in
 			a.Config.Fail("BASTION_SSH_GUACD_ADDR: remote desktops need web terminals (BASTION_SSH_WEB_ADDR)")
 		}
 	}
+	browserAddr := a.Config.String("SSH_BROWSER_ADDR", "")
+	if browserAddr != "" {
+		if _, _, err := net.SplitHostPort(browserAddr); err != nil {
+			a.Config.Fail("BASTION_SSH_BROWSER_ADDR: host:port, for example web-browser:4823")
+		} else if guacd == "" {
+			a.Config.Fail("BASTION_SSH_BROWSER_ADDR: web sessions are drawn by guacd (BASTION_SSH_GUACD_ADDR)")
+		}
+	}
 	rdpAddr := a.Config.String("SSH_RDP_ADDR", "")
 	rdpCert := a.Config.String("SSH_RDP_TLS_CERT_FILE", "")
 	rdpKey := a.Config.String("SSH_RDP_TLS_KEY_FILE", "")
@@ -248,7 +261,7 @@ func setupSSH(a *app.App, x ext.Extensions, keyFile string, src *mtls.Source, in
 		return err
 	}
 	cp := &proxy.HTTPControlPlane{Base: internal, Client: mtls.HTTPClient(src, mtls.ControlPlane, 15*time.Second), Instance: instance,
-		Desktops: guacd != ""}
+		Desktops: guacd != "", WebSessions: browserAddr != ""}
 	if !x.Replicas {
 		// One SSH gateway serves in Community (ADR-0114).
 		if err := keepLease(a, cp, instance); err != nil {
@@ -267,6 +280,11 @@ func setupSSH(a *app.App, x ext.Extensions, keyFile string, src *mtls.Source, in
 		Log:                   a.Logger,
 		ControlPlaneLossLimit: lossLimit,
 		Guacd:                 guacd,
+	}
+	if browserAddr != "" {
+		srv.Browser = &proxy.BrowserClient{Addr: browserAddr, TLS: src.ClientConfig(mtls.WebBrowser),
+			HTTP: mtls.HTTPClient(src, mtls.WebBrowser, 40*time.Second)}
+		a.Logger.Info("web sessions enabled", "browser_service", browserAddr)
 	}
 	if objects != nil {
 		if dir != "" {

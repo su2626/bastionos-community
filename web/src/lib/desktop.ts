@@ -15,23 +15,26 @@ import { createNativeTicket } from './terminal';
  * terminal's control messages (ready, exit, error).
  */
 
-export const DESKTOP_PROTOCOLS = ['rdp', 'vnc'] as const;
+/** Web interfaces (ADR-0125) are drawn the same way: the isolated browser's display. */
+export const DESKTOP_PROTOCOLS = ['rdp', 'vnc', 'web'] as const;
 export type DesktopProtocol = (typeof DESKTOP_PROTOCOLS)[number];
+/** The remote desktops page lists RDP and VNC; web interfaces open from the workspace. */
+const REMOTE_DESKTOPS = ['rdp', 'vnc'] as const;
 export type DesktopAsset = MyTargets['assets'][number] & { protocol: DesktopProtocol };
 
 export function isDesktopProtocol(s: string | null | undefined): s is DesktopProtocol {
-  return s === 'rdp' || s === 'vnc';
+  return s === 'rdp' || s === 'vnc' || s === 'web';
 }
 
-/** RDP or VNC, as people write them. */
+/** RDP, VNC or Web, as people write them. */
 export function desktopName(p: DesktopProtocol): string {
-  return p.toUpperCase();
+  return p === 'web' ? 'Web' : p.toUpperCase();
 }
 
 /** The desktops the caller may open in org: assets offering rdp, then vnc. */
 export function useDesktopTargets(org: string) {
   return useQueries({
-    queries: DESKTOP_PROTOCOLS.map((protocol) => ({
+    queries: REMOTE_DESKTOPS.map((protocol) => ({
       queryKey: ['targets', org, protocol],
       queryFn: ({ signal }: { signal: AbortSignal }) => api<MyTargets>('GET', `/orgs/${org}/my-targets?protocol=${protocol}`, undefined, signal),
       enabled: org !== '',
@@ -41,7 +44,7 @@ export function useDesktopTargets(org: string) {
       const assets: DesktopAsset[] = [];
       let truncated = false;
       let complete = true;
-      for (const [i, protocol] of DESKTOP_PROTOCOLS.entries()) {
+      for (const [i, protocol] of REMOTE_DESKTOPS.entries()) {
         const list = results[i]?.data;
         if (list === undefined) {
           complete = false;
@@ -135,7 +138,7 @@ export interface RdpDownload {
 /** Asks for a native ticket and hands the browser its .rdp file. */
 export function useRdpFile(org: string) {
   return useMutation({
-    mutationFn: async ({ asset, account, mode }: { asset: string; account: string; mode: DesktopProtocol }): Promise<RdpDownload> => {
+    mutationFn: async ({ asset, account, mode }: { asset: string; account: string; mode: 'rdp' | 'vnc' }): Promise<RdpDownload> => {
       const t = await createNativeTicket(org, account, asset, mode);
       const gw = t.rdp_gateway;
       const file = rdpFileName(asset);

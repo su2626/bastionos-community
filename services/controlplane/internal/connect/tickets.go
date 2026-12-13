@@ -59,6 +59,10 @@ const (
 	// ModeTelnet is a shell on a target reached by Telnet (ADR-0074); it
 	// needs the connect action, and is decided for the protocol telnet.
 	ModeTelnet = "telnet"
+	// ModeWeb is a web interface of administration in an isolated browser
+	// (ADR-0125), drawn as a desktop; it needs the connect action, and is
+	// decided for the protocol web.
+	ModeWeb = "web"
 )
 
 // sqlProtocols are the protocols the SQL workbench opens, in the order
@@ -73,7 +77,7 @@ func IsDesktop(mode string) bool { return mode == ModeRDP || mode == ModeVNC }
 
 // ticketProtocol is the protocol a ticket of mode is decided for.
 func ticketProtocol(mode string) string {
-	if IsDesktop(mode) || mode == ModeTelnet {
+	if IsDesktop(mode) || mode == ModeTelnet || mode == ModeWeb {
 		return mode
 	}
 	return "ssh"
@@ -125,7 +129,7 @@ type TicketClaim struct {
 }
 
 // IssueTicket gives user, in session, a ticket for account@asset of org,
-// to open mode (ModeSSH, ModeSFTP, ModeRDP, ModeVNC, ModeSQL or ModeTelnet; "" is
+// to open mode (ModeSSH, ModeSFTP, ModeRDP, ModeVNC, ModeSQL, ModeTelnet or ModeWeb; "" is
 // ModeSSH).
 // The access decision is checked now so that the console can say at once
 // that access is refused; it is made again, and audited, when the gateway
@@ -147,7 +151,7 @@ func (s *Service) issueTicket(ctx context.Context, user iam.User, session, org u
 	if mode == "" {
 		mode = ModeSSH
 	}
-	if mode != ModeSSH && mode != ModeSFTP && !IsDesktop(mode) && mode != ModeSQL && mode != ModeTelnet {
+	if mode != ModeSSH && mode != ModeSFTP && !IsDesktop(mode) && mode != ModeSQL && mode != ModeTelnet && mode != ModeWeb {
 		return Ticket{}, fmt.Errorf("terminal mode %q", mode)
 	}
 	if err := s.member(ctx, user.ID, org); err != nil {

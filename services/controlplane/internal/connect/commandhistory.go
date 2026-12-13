@@ -149,7 +149,9 @@ type CommandHistory struct {
 const historyColumns = `cm.id, cm.connection_id, cm.channel, cm.source, cm.command, cm.redacted, cm.truncated, cm.exit_status,
 	cm.started_at, cm.ended_at, cm.recorded_at, cm.policy_id, cm.policy_name, cm.policy_version, cm.policy_action,
 	coalesce(cm.typed_by, '{}'), cm.review_id, ` + reviewStatusSQL + `,
-	ARRAY(SELECT coalesce(t.username, '') FROM unnest(cm.typed_by) WITH ORDINALITY x(id, n) LEFT JOIN users t ON t.id = x.id ORDER BY x.n),
+	ARRAY(SELECT coalesce(t.username, g.guest_name || ' (guest)', '') FROM unnest(cm.typed_by) WITH ORDINALITY x(id, n)
+	  LEFT JOIN users t ON t.id = x.id
+	  LEFT JOIN connection_shares g ON g.org_id = cm.org_id AND g.id = x.id AND g.user_id IS NULL ORDER BY x.n),
 	c.user_id, coalesce(u.username, ''), coalesce(u.display_name, ''), c.asset_id, coalesce(a.name, ''),
 	coalesce(a.address, ''), c.account_id, coalesce(ac.username, ''), c.protocol`
 
@@ -176,7 +178,9 @@ func historyWhere(org uuid.UUID, f CommandFilter) (string, []any) {
 		p := arg(f.User)
 		// Who ran the connection, or an invitee who typed the line.
 		where += " AND (" + has("u.username", p) + " OR " + has("u.display_name", p) +
-			` OR EXISTS (SELECT 1 FROM users t WHERE t.id = ANY(cm.typed_by) AND (` + has("t.username", p) + " OR " + has("t.display_name", p) + ")))"
+			` OR EXISTS (SELECT 1 FROM users t WHERE t.id = ANY(cm.typed_by) AND (` + has("t.username", p) + " OR " + has("t.display_name", p) + "))" +
+			` OR EXISTS (SELECT 1 FROM connection_shares g WHERE g.org_id = cm.org_id AND g.id = ANY(cm.typed_by) AND g.user_id IS NULL AND ` +
+			has("g.guest_name", p) + "))"
 	}
 	if f.Asset != "" {
 		p := arg(f.Asset)

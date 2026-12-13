@@ -45,6 +45,8 @@ type fakeCP struct {
 	// rdpTrusted is the trusted RDP certificate fingerprint ("" before the
 	// first desktop).
 	rdpTrusted string
+	// webTrusted is the trusted public key of a web asset (ADR-0125).
+	webTrusted string
 	// relayOK is the access relay through which sign-in is accepted;
 	// through any other, it is refused.
 	relayOK  string
@@ -235,6 +237,17 @@ func (f *fakeCP) HostKey(_ context.Context, _ Grant, key string, jump bool) erro
 		return &APIError{Status: 409, Code: "HOST_KEY_MISMATCH"}
 	}
 	f.trusted = key
+	return nil
+}
+
+func (f *fakeCP) WebCertificate(_ context.Context, _ Grant, fingerprint string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "web-certificate")
+	if f.webTrusted != "" && f.webTrusted != fingerprint {
+		return &APIError{Status: 409, Code: "CERTIFICATE_MISMATCH"}
+	}
+	f.webTrusted = fingerprint
 	return nil
 }
 

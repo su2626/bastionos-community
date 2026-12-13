@@ -192,9 +192,11 @@ export function DesktopView({
         <span className="r" />
         {open && (
           <>
-            <button type="button" className="btn" onClick={() => { keysRef.current?.(CTRL_ALT_DEL); }}>
-              {t('desk.ctrlAltDel')}
-            </button>
+            {mode !== 'web' && (
+              <button type="button" className="btn" onClick={() => { keysRef.current?.(CTRL_ALT_DEL); }}>
+                {t('desk.ctrlAltDel')}
+              </button>
+            )}
             {(actions.includes('upload') || actions.includes('download')) && (
               <button type="button" className="btn" aria-expanded={tools} onClick={() => { setTools(!tools); }}>
                 {t('desk.clipboard')}

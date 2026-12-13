@@ -22,6 +22,7 @@ COPY libs/go/platform/go.mod libs/go/platform/go.sum libs/go/platform/
 COPY services/controlplane/go.mod services/controlplane/go.sum services/controlplane/
 COPY services/ssh-gateway/go.mod services/ssh-gateway/go.sum services/ssh-gateway/
 COPY services/db-gateway/go.mod services/db-gateway/go.sum services/db-gateway/
+COPY services/web-browser/go.mod services/web-browser/go.sum services/web-browser/
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY libs/ libs/
 COPY services/ services/

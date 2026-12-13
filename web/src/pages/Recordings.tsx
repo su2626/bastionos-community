@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lefeuvre IT Systems
 
 import { lazy, Suspense, useState } from 'react';
-import { Link, useParams } from 'react-router';
+import { Link, useParams, useSearchParams } from 'react-router';
 import { Player } from '../components/Player';
 import { ErrorLine, Loading } from '../components/ui';
 import { ApiError } from '../lib/http';
@@ -15,7 +15,7 @@ import { TERMINAL_THEMES } from '../lib/themes';
 // Guacamole's player is loaded with the first desktop recording.
 const DesktopPlayer = lazy(() => import('../components/DesktopPlayer').then((m) => ({ default: m.DesktopPlayer })));
 
-function Replay({ org, conn, rec, label }: { org: string; conn: string; rec: Recording; label: string }) {
+function Replay({ org, conn, rec, label, start }: { org: string; conn: string; rec: Recording; label: string; start?: number | undefined }) {
   const t = useT();
   const { session } = useSession();
   const cast = useCast(org, conn, rec.channel);
@@ -65,7 +65,7 @@ function Replay({ org, conn, rec, label }: { org: string; conn: string; rec: Rec
           {t('rec.command')} <span className="hi">{cast.data.command}</span>
         </p>
       )}
-      <Player key={rec.id} cast={cast.data} theme={theme} label={label} />
+      <Player key={rec.id} cast={cast.data} theme={theme} label={label} start={start} />
     </>
   );
 }
@@ -79,7 +79,17 @@ export function RecordingsPage() {
   const orgId = org?.id ?? '';
   const conn = useConnection(orgId, connectionId);
   const recs = useRecordings(orgId, connectionId);
-  const [chosen, setChosen] = useState<number | null>(null);
+  // A search hit opens a channel at a moment (ADR-0122): the click on
+  // "replay from here" is the auditor's explicit ask.
+  const [params] = useSearchParams();
+  const asked = Number(params.get('channel'));
+  const at = Number(params.get('at'));
+  const [chosen, setChosenState] = useState<number | null>(Number.isInteger(asked) && asked > 0 ? asked : null);
+  const [start, setStart] = useState<number | undefined>(Number.isFinite(at) && at > 0 ? at : undefined);
+  const setChosen = (n: number) => {
+    setChosenState(n);
+    setStart(undefined);
+  };
   const items = recs.data?.items ?? [];
   // Nothing is fetched until the auditor asks: every replay is audited.
   const current = items.find((r) => r.channel === chosen && r.status === 'stored');
@@ -162,6 +172,7 @@ export function RecordingsPage() {
                 org={orgId}
                 conn={connectionId}
                 rec={current}
+                start={start}
                 label={t('rec.screen', { n: current.channel, target })}
               />
             </div>

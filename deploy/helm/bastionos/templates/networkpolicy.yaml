@@ -118,6 +118,14 @@ spec:
       ports:
         - port: peer
     {{- end }}
+    {{- if $.Values.webBrowser.enabled }}
+    # Web sessions (ADR-0125): the isolated browsers reach the per-session
+    # proxies, on ports chosen for each session.
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "bastionos.selector" (list $ "web-browser") | nindent 14 }}
+    {{- end }}
     {{- if and $.Values.relayEntry.enabled $.Values.sshGateway.hostKeySecret.name }}
     # SSH users through an access relay (ADR-0043): the relay entry only.
     - from:

@@ -145,6 +145,8 @@ Full schema names are `bastionos.audit.<name>/v<version>`, for example
 | `session.started` / `session.ended` | gateways | protocol, client, duration, bytes, reason |
 | `session.terminated` | control plane (administrator) | user, reason |
 | `recording.replayed` | control plane (viewer) | user, channel, recording_id |
+| `recording.searched` | control plane (auditor) | q, user, asset, protocol, from, until, sessions (ADR-0122) |
+| `admin.recording_text.forgotten` | control plane (system) | text_lines_deleted (`recordings forget-text`, ADR-0122) |
 | `session.monitor.started` / `session.monitor.ended` | control plane (watcher) | user_id (the user watched), monitor_id, reason, end_reason (ADR-0036) |
 | `session.share.invited` / `control_granted` / `control_withdrawn` / `revoked` / `joined` / `left` | control plane (user, administrator or invitee) | share_id, participant_id, participant, mode, join_id, end_reason (ADR-0037) |
 | `command.executed` | ssh gateway | fingerprint, text (policy-dependent), policy_result, rule_id |

@@ -99,7 +99,7 @@ func ObjectKey(g Grant, channel int) string {
 // Begin gets a data key and opens the temporary file.
 func (r *S3Recorder) Begin(ctx context.Context, g Grant, channel int) (ChannelRecording, error) {
 	kind := ""
-	if g.Mode == "rdp" || g.Mode == "vnc" {
+	if isDesktopMode(g.Mode) {
 		// A desktop: Guacamole instructions, sizes in pixels (ADR-0067).
 		kind = recording.KindGuacamole
 	}

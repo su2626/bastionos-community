@@ -209,11 +209,19 @@ func TestCertificateAccounts(t *testing.T) {
 		t.Fatalf("without an authority: %v", err)
 	}
 
-	// Not for SSH: the gateway would not use it.
+	// On SSH, a certificate account is signed by the organization's SSH
+	// authority (ADR-0120), never by the database PKI: a gateway that does
+	// not announce SSH certificates is refused, and without the SSH
+	// authority's issuer the credential is unavailable.
 	_, err = conns.Authorize(ctx, connect.Request{User: bob, Org: acme.ID, Account: rootCert, Protocol: "ssh", Gateway: sshGateway,
 		EnforcesActions: true, ClientCertificates: true})
-	if !errors.As(err, &denied) || denied.Reason != connect.ReasonCertificateUnsupported {
-		t.Fatalf("ssh: %v", err)
+	if !errors.Is(err, connect.ErrGatewayOutdated) {
+		t.Fatalf("ssh, gateway without SSH certificates: %v", err)
+	}
+	_, err = conns.Authorize(ctx, connect.Request{User: bob, Org: acme.ID, Account: rootCert, Protocol: "ssh", Gateway: sshGateway,
+		EnforcesActions: true, SSHCertificates: true})
+	if !errors.Is(err, connect.ErrUnavailable) {
+		t.Fatalf("ssh, no SSH authority issuer: %v", err)
 	}
 	if len(issuer.cns) != 2 {
 		t.Fatalf("issued for ssh: %v", issuer.cns)

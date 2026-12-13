@@ -29,7 +29,7 @@ done
 # Internal mTLS (EP-PLAT-04): a development CA and one certificate per
 # component with its SPIFFE ID. Production uses cert-manager or OpenBao PKI.
 tls="$dir/internal-tls"
-if [ ! -s "$tls/ca.pem" ] || [ ! -s "$tls/ca.key" ] || [ ! -s "$tls/entry.pem" ] || [ ! -s "$tls/access-workflow.pem" ] || [ ! -s "$tls/operations-ha.pem" ] || [ ! -s "$tls/security-intelligence.pem" ]; then
+if [ ! -s "$tls/ca.pem" ] || [ ! -s "$tls/ca.key" ] || [ ! -s "$tls/entry.pem" ] || [ ! -s "$tls/access-workflow.pem" ] || [ ! -s "$tls/operations-ha.pem" ] || [ ! -s "$tls/security-intelligence.pem" ] || [ ! -s "$tls/web-browser.pem" ]; then
   command -v openssl >/dev/null 2>&1 || { echo "openssl is required to create development certificates" >&2; exit 1; }
   mkdir -p "$tls"
   if [ ! -s "$tls/ca.pem" ]; then
@@ -42,7 +42,8 @@ if [ ! -s "$tls/ca.pem" ] || [ ! -s "$tls/ca.key" ] || [ ! -s "$tls/entry.pem" ]
   for pair in controlplane:controlplane ssh-gateway:gateway/ssh db-gateway:gateway/db entry:entry \
       access-workflow:module/access-workflow secrets-autopilot:module/secrets-autopilot \
       infrastructure-discovery:module/infrastructure-discovery compliance-center:module/compliance-center \
-      operations-ha:module/operations-ha security-intelligence:module/security-intelligence; do
+      operations-ha:module/operations-ha security-intelligence:module/security-intelligence \
+      web-browser:web-browser; do
     name="${pair%%:*}"
     id="${pair#*:}"
     [ -s "$tls/$name.pem" ] && continue

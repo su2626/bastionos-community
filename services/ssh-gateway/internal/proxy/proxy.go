@@ -27,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -41,6 +42,12 @@ import (
 // Unwrapper opens a credential wrapped for this gateway (openbao.Client).
 type Unwrapper interface {
 	UnwrapKV(ctx context.Context, w openbao.WrappedSecret) (map[string]string, error)
+}
+
+// CertUnwrapper also opens the SSH certificate issued for one connection
+// (ADR-0120): the key and the certificate of a certificate account.
+type CertUnwrapper interface {
+	UnwrapSSHCertificate(ctx context.Context, w openbao.WrappedSSHCertificate) (ssh.Signer, *ssh.Certificate, error)
 }
 
 // Server accepts SSH connections from users.
@@ -91,6 +98,9 @@ type Server struct {
 	// Guacd is the address of the guacd next to the gateway, on loopback
 	// (ADR-0067); empty: no remote desktops.
 	Guacd string
+	// Browser is the browser service of web sessions (ADR-0125), which
+	// guacd draws as desktops; nil: no web sessions.
+	Browser *BrowserClient
 	// RDPTLS is the TLS configuration of the RDP listener of native
 	// clients (ADR-0109).
 	RDPTLS *tls.Config
@@ -669,9 +679,19 @@ func secretPath(org, account, template string) string {
 	return "orgs/" + org + "/accounts/" + account
 }
 
+// credentialCertificate is the credential type of an account that signs
+// in with a certificate issued for each connection: an SSH certificate on
+// an SSH target (ADR-0120).
+const credentialCertificate = "certificate"
+
 // authMethods unwraps a credential, which must be the one at path, and
-// returns how to sign in with it.
-func (s *Server) authMethods(ctx context.Context, typ string, w openbao.WrappedSecret, path string) ([]ssh.AuthMethod, error) {
+// returns how to sign in with it as user. A certificate account signs in
+// with cert, the key and SSH certificate issued for the connection, then
+// with its optional password.
+func (s *Server) authMethods(ctx context.Context, typ string, w openbao.WrappedSecret, path string, cert *openbao.WrappedSSHCertificate, user string) ([]ssh.AuthMethod, error) {
+	if typ == credentialCertificate {
+		return s.certificateAuth(ctx, w, path, cert, user)
+	}
 	if w.Path != path {
 		return nil, fmt.Errorf("credential is for %q, not the account", w.Path)
 	}
@@ -694,6 +714,89 @@ func (s *Server) authMethods(ctx context.Context, typ string, w openbao.WrappedS
 		return []ssh.AuthMethod{ssh.PublicKeys(signer)}, nil
 	}
 	return nil, fmt.Errorf("unsupported credential type %q", typ)
+}
+
+// errNoSSHCertificate means a certificate account came without the
+// certificate of its connection: a control plane that does not issue them.
+var errNoSSHCertificate = errors.New("the certificate account has no SSH certificate")
+
+// certificateAuth unwraps the SSH certificate of a connection, which must
+// be for user, and the account's password when it has one.
+func (s *Server) certificateAuth(ctx context.Context, w openbao.WrappedSecret, path string, cert *openbao.WrappedSSHCertificate, user string) ([]ssh.AuthMethod, error) {
+	cu, ok := s.Vault.(CertUnwrapper)
+	if cert == nil || !ok {
+		return nil, errNoSSHCertificate
+	}
+	if cert.Principal != user {
+		return nil, fmt.Errorf("the SSH certificate is for %q, not the account", cert.Principal)
+	}
+	signer, _, err := cu.UnwrapSSHCertificate(ctx, *cert)
+	if err != nil {
+		return nil, fmt.Errorf("unwrap the SSH certificate: %w", err)
+	}
+	if w.Token == "" {
+		return []ssh.AuthMethod{ssh.PublicKeys(signer)}, nil
+	}
+	pw, err := s.unwrapPassword(ctx, w, path)
+	if err != nil {
+		return nil, err
+	}
+	as, ok := signer.(ssh.AlgorithmSigner)
+	if !ok {
+		return nil, errors.New("the SSH certificate's key cannot choose its signature algorithm")
+	}
+	g := &certSigner{AlgorithmSigner: as}
+	return append([]ssh.AuthMethod{ssh.PublicKeys(g)}, afterCertificate(g, pw)...), nil
+}
+
+// certSigner notes that the server asked for a signature with the
+// certificate: the client signs only once the server has said the key
+// would be accepted (RFC 4252 §7), so the server trusts the authority.
+type certSigner struct {
+	ssh.AlgorithmSigner
+	signed atomic.Bool
+}
+
+func (c *certSigner) Sign(r io.Reader, data []byte) (*ssh.Signature, error) {
+	c.signed.Store(true)
+	return c.AlgorithmSigner.Sign(r, data)
+}
+
+func (c *certSigner) SignWithAlgorithm(r io.Reader, data []byte, algorithm string) (*ssh.Signature, error) {
+	c.signed.Store(true)
+	return c.AlgorithmSigner.SignWithAlgorithm(r, data, algorithm)
+}
+
+// errPasswordBeforeCertificate refuses the password of a certificate
+// account on a server that did not accept the certificate: the password
+// is a second step after it, never a way around it (removing the
+// authority from the server must cut BastionOS off).
+var errPasswordBeforeCertificate = errors.New("the server did not accept the SSH certificate: its password is not offered alone")
+
+// afterCertificate is the password of a certificate account, offered
+// only once the server has accepted the certificate (a server asking for
+// both, AuthenticationMethods publickey,password).
+func afterCertificate(c *certSigner, pw string) []ssh.AuthMethod {
+	return []ssh.AuthMethod{
+		ssh.PasswordCallback(func() (string, error) {
+			if !c.signed.Load() {
+				return "", errPasswordBeforeCertificate
+			}
+			return pw, nil
+		}),
+		ssh.KeyboardInteractive(func(_, _ string, qs []string, echos []bool) ([]string, error) {
+			if !c.signed.Load() {
+				return nil, errPasswordBeforeCertificate
+			}
+			out := make([]string, len(qs))
+			for i := range qs {
+				if !echos[i] {
+					out[i] = pw
+				}
+			}
+			return out, nil
+		}),
+	}
 }
 
 // keySigner parses the private key of an ssh_key secret.
@@ -824,7 +927,7 @@ func (s *Server) open(ctx context.Context, g Grant, h hop, nc net.Conn) (*ssh.Cl
 // encrypted stream, and the target's host key is checked as for a direct
 // connection.
 func (s *Server) connect(ctx context.Context, g Grant) (*target, error) {
-	auth, err := s.authMethods(ctx, g.CredentialType, g.Credential, credentialPath(g))
+	auth, err := s.authMethods(ctx, g.CredentialType, g.Credential, credentialPath(g), g.SSHCertificate, g.Username)
 	if err != nil {
 		return nil, err
 	}
@@ -907,7 +1010,7 @@ func (s *Server) dialTargetWith(ctx context.Context, g Grant, jauth []ssh.AuthMe
 	}
 	if j := g.Jump; j != nil {
 		if jauth == nil {
-			if jauth, err = s.authMethods(ctx, j.CredentialType, j.Credential, secretPath(g.OrgID, j.AccountID, j.CredentialTemplate)); err != nil {
+			if jauth, err = s.authMethods(ctx, j.CredentialType, j.Credential, secretPath(g.OrgID, j.AccountID, j.CredentialTemplate), j.SSHCertificate, j.Username); err != nil {
 				return nil, nil, fmt.Errorf("jump host: %w", err)
 			}
 		}

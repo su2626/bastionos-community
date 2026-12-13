@@ -22,7 +22,7 @@ import {
   type Opening,
 } from '../lib/access';
 import { useNewDatabaseToken } from '../lib/databases';
-import { isDesktopProtocol, useRdpFile } from '../lib/desktop';
+import { useRdpFile } from '../lib/desktop';
 import { useDebounced } from '../lib/debounce';
 import { useDateFormat, useT } from '../lib/i18n';
 import { useSession } from '../lib/session';
@@ -202,7 +202,7 @@ function Row({ asset, folder, t, issue, rdp, stores }: { asset: AccessAsset; fol
                 issue.mutate({ asset: asset.name, account: account.username, ttl_minutes: 480 });
               }}
               onRdpFile={() => {
-                if (!account || !isDesktopProtocol(o.protocol)) return;
+                if (!account || (o.protocol !== 'rdp' && o.protocol !== 'vnc')) return;
                 remember(asset.id, account.id);
                 issue.reset();
                 rdp.mutate({ asset: asset.name, account: account.username, mode: o.protocol });

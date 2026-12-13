@@ -67,6 +67,9 @@ func (h *Handler) registerShares(mux *http.ServeMux) {
 // to the organization. mode is what they may do: control only when the
 // owner granted it and their own access allows connecting to the account.
 func (h *Handler) invitee(ctx context.Context, j connect.ShareJoin) (u iam.User, allowed bool, mode string, refused bool, err error) {
+	if j.Guest {
+		return h.guest(ctx, j)
+	}
 	p, err := h.Auth.AuthenticateSession(ctx, j.Session)
 	if errors.Is(err, auth.ErrUnauthenticated) {
 		return iam.User{}, false, "", false, nil
@@ -142,7 +145,7 @@ func (h *Handler) share(w http.ResponseWriter, r *http.Request) {
 		h.internal(w, err)
 		return
 	}
-	write(w, http.StatusOK, ShareJoin{ID: j.ID, OrgID: j.Org, ConnectionID: j.Connection, UserID: j.User, Username: u.Username,
+	write(w, http.StatusOK, ShareJoin{ID: j.ID, OrgID: j.Org, ConnectionID: j.Connection, UserID: u.ID, Username: u.Username,
 		Mode: mode, ControlRefused: refused, ExpiresAt: j.ExpiresAt, RelayURL: j.Relay})
 }
 
@@ -193,7 +196,9 @@ func (h *Handler) shareEnd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := iam.User{ID: j.User}
-	if p, err := h.Auth.AuthenticateSession(r.Context(), j.Session); err == nil {
+	if j.Guest {
+		u = iam.User{ID: j.Share, Username: j.GuestName}
+	} else if p, err := h.Auth.AuthenticateSession(r.Context(), j.Session); err == nil {
 		u = p.User
 	}
 	if err := h.Connect.EndShareJoin(context.WithoutCancel(r.Context()), j, u, req.Reason); err != nil {
@@ -201,4 +206,25 @@ func (h *Handler) shareEnd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	write(w, http.StatusNoContent, nil)
+}
+
+// guest is invitee for a guest who joined through a link (ADR-0123): no
+// console session, no membership, no access of their own. They take part
+// while the organization allows guest links, and control only when the
+// user granted it and the organization lets guests have it. The user
+// stands for them by the invitation's ID, which the gateway attributes
+// their keys to.
+func (h *Handler) guest(ctx context.Context, j connect.ShareJoin) (u iam.User, allowed bool, mode string, refused bool, err error) {
+	u = iam.User{ID: j.Share, Username: j.GuestName + " (guest)"}
+	policy, err := h.Connect.GuestPolicy(ctx, j.Org)
+	if err != nil || policy == connect.GuestOff {
+		return u, false, "", false, err
+	}
+	if j.Mode != connect.ShareControl {
+		return u, true, connect.ShareObserve, false, nil
+	}
+	if policy != connect.GuestControl {
+		return u, true, connect.ShareObserve, true, nil
+	}
+	return u, true, connect.ShareControl, false, nil
 }

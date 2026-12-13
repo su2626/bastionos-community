@@ -47,7 +47,7 @@ trap cleanup EXIT
 
 # The Community images. The Enterprise ones (the relay entry, the site
 # connector, the access relay, ADR-0111) come in the Enterprise archive.
-services="controlplane ssh-gateway db-gateway web installer"
+services="controlplane ssh-gateway db-gateway web web-browser installer"
 
 # BastionOS's images.
 commit=$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)
@@ -57,6 +57,10 @@ for s in $services; do
     if [ "$s" = web ]; then
       docker buildx build --platform "$platform" --load -f "$root/build/docker/web.Dockerfile" \
         --build-arg VERSION="$version" -t "$ref" "$root"
+    elif [ "$s" = web-browser ]; then
+      # The isolated browsers of web sessions (ADR-0125).
+      docker buildx build --platform "$platform" --load -f "$root/build/docker/web-browser.Dockerfile" \
+        --build-arg VERSION="$version" --build-arg COMMIT="$commit" -t "$ref" "$root"
     elif [ "$s" = installer ]; then
       # The deployment bundle the bastionos command installs (ADR-0095).
       docker buildx build --platform "$platform" --load -f "$root/build/docker/installer.Dockerfile" \

@@ -54,6 +54,12 @@ bao write bastionos-pki/roles/db-client allow_any_name=true enforce_hostnames=fa
   organization="BastionOS" allowed_serial_numbers="*" not_before_duration=30s >/dev/null 2>&1 ||
   { echo "openbao bootstrap: writing the db-client PKI role failed" >&2; exit 1; }
 
+# Ephemeral SSH certificates (ADR-0120): an SSH mount dedicated to
+# BastionOS. Each organization's authority (an issuer) and the role that
+# signs with it are created by the control plane when an administrator
+# sets the authority up; certificates last minutes.
+mounted secrets bastionos-ssh || bao secrets enable -path=bastionos-ssh -max-lease-ttl=15m ssh >/dev/null
+
 for c in controlplane ssh-gateway db-gateway; do
   bao policy write "bastionos-$c" "/policies/$c.hcl" >/dev/null
   bao write "auth/approle/role/bastionos-$c" token_policies="bastionos-$c" \

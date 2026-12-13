@@ -169,6 +169,21 @@ describe('recordings', () => {
     expect(screen.getByRole('button', { name: 'pause' })).toBeInTheDocument();
   });
 
+  it('opens a channel at the moment of a search hit', async () => {
+    const calls = server(auditor, [
+      on('GET', `${base}/connections/${connId}/recordings`, () => ({ status: 200, body: { items: [rec(1, 'stored')] } })),
+      on('GET', `${base}/connections/${connId}/recordings/1`, () => ({ status: 200, raw: cast, type: 'application/x-asciicast' })),
+    ]);
+    renderApp(`/admin/sessions/${connId}/recordings?channel=1&at=600`);
+    const term = await screen.findByRole('img', { name: 'écran du canal 1 sur root@prd-web-01' });
+    await waitFor(() => {
+      expect(term.textContent).toContain('bye');
+    });
+    // 600 s of recording replay in 3 s, idle time shortened.
+    expect(screen.getByText('00:03 / 00:03')).toBeInTheDocument();
+    expect(calls.filter((c) => c.path.endsWith('/recordings/1'))).toHaveLength(1);
+  });
+
   it('refuses a damaged recording', async () => {
     server(auditor, [
       on('GET', `${base}/connections/${connId}/recordings`, () => ({ status: 200, body: { items: [rec(1, 'stored'), rec(3, 'stored')] } })),

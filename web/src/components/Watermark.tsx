@@ -27,11 +27,18 @@ function clip(s: string): string {
 
 export function Watermark({ org, detail }: { org?: string; detail?: string }) {
   const { session, orgs, org: current } = useSession();
+  const o = org ? orgs.find((x) => x.id === org) : current;
+  return <WatermarkTiles on={o?.session_watermark ?? true} viewer={session.user.username} detail={detail} />;
+}
+
+/**
+ * The watermark's tiles for a viewer named viewer, without a console
+ * session: a guest's page (ADR-0123) draws it with the guest's name.
+ */
+export function WatermarkTiles({ on, viewer, detail }: { on: boolean; viewer: string; detail?: string | undefined }) {
   const fmt = useDateFormat();
   const id = useId();
   const [now, setNow] = useState(() => new Date());
-  const o = org ? orgs.find((x) => x.id === org) : current;
-  const on = o?.session_watermark ?? true;
   useEffect(() => {
     if (!on) return;
     const timer = window.setInterval(() => { setNow(new Date()); }, 60_000);
@@ -40,7 +47,7 @@ export function Watermark({ org, detail }: { org?: string; detail?: string }) {
   if (!on) return null;
   // One identifier per line, each cut to MAX_CHARS, and a tile wide enough
   // for the longest: a pattern clips what overflows its tile.
-  const lines = [session.user.username, detail, fmt.dateTime(now.toISOString())]
+  const lines = [viewer, detail, fmt.dateTime(now.toISOString())]
     .filter((x): x is string => !!x)
     .map(clip);
   const width = Math.max(...lines.map((l) => l.length)) * CHAR_WIDTH + 2 * PAD;

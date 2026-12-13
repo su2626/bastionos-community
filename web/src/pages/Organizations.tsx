@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Lefeuvre IT Systems
 
+import type { GuestShares } from '../lib/shares';
 import { useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { Combo } from '../components/Combo';
@@ -204,6 +205,19 @@ function OrganizationPanel({ org }: { org: Organization }) {
             {t('org.watermark')}
           </label>
           <p className="full f">{t('org.watermarkHint')}</p>
+          <label htmlFor="eo-guests" className="d">{t('org.guestShares')}</label>
+          <select
+            id="eo-guests"
+            className="box"
+            value={org.guest_shares}
+            disabled={update.isPending}
+            onChange={(e) => { update.mutate({ id: org.id, body: { guest_shares: e.target.value as GuestShares } }); }}
+          >
+            {(['control', 'observe', 'off'] as const).map((g) => (
+              <option key={g} value={g}>{t(`org.guestShares.${g}`)}</option>
+            ))}
+          </select>
+          <p className="full f">{t('org.guestSharesHint')}</p>
           {update.isError && <div className="full"><ErrorLine error={update.error} /></div>}
           <div className="full actions">
             <button className="btn pri" type="submit" disabled={update.isPending || name.trim() === org.display_name || name.trim() === ''}>{t('common.save')}</button>

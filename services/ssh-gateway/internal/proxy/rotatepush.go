@@ -73,7 +73,7 @@ func (s *Server) rotatePush(rctx context.Context, g Grant, log *slog.Logger, rea
 			auth = passwordAuth(adminPassword)
 		}
 	} else {
-		auth, err = s.authMethods(rctx, g.CredentialType, g.Credential, credentialPath(g))
+		auth, err = s.authMethods(rctx, g.CredentialType, g.Credential, credentialPath(g), g.SSHCertificate, g.Username)
 	}
 	if err != nil {
 		log.Warn("push: privileged credential unavailable", "error", err.Error())

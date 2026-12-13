@@ -434,10 +434,60 @@ describe('asset page', () => {
     expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ token: 'fake-cluster-token', ca_certificate: '-----BEGIN CERTIFICATE-----\n' });
   });
 
-  it('creates a certificate account without a secret', async () => {
+  it('creates an SSH certificate account without a secret (ADR-0120)', async () => {
     const made = '0193a9b0-0000-7000-8000-00000000d00b';
     const calls = server([
       on('GET', `${base}/assets/${asset.id}`, () => ({ status: 200, body: asset })),
+      on('GET', `${base}/assets/${asset.id}/accounts?limit=500`, () => ({ status: 200, body: { items: [] } })),
+      on('POST', `${base}/assets/${asset.id}/accounts`, () => ({ status: 201, body: { ...account(made, 'root', false), credential_type: 'certificate' } })),
+    ]);
+    const user = userEvent.setup();
+    renderApp(`/admin/assets/${asset.id}`);
+    await user.click(await screen.findByRole('button', { name: '+ nouveau compte' }));
+    const form = screen.getByRole('form', { name: 'nouveau compte' });
+    await user.type(within(form).getByLabelText('compte'), 'root');
+    await user.selectOptions(within(form).getByLabelText('type'), 'certificate');
+    expect(within(form).getByText(/certificat valable 5 minutes/)).toBeInTheDocument();
+    // No X.509 subject on an SSH server.
+    expect(within(form).queryByText(/serialNumber=/)).not.toBeInTheDocument();
+    expect(within(form).getByLabelText('mot de passe')).toHaveAttribute('placeholder', 'mot de passe facultatif (si le serveur en demande aussi un)');
+    await user.click(within(form).getByRole('button', { name: /créer/ }));
+    await waitFor(() => {
+      expect(screen.queryByRole('form', { name: 'nouveau compte' })).not.toBeInTheDocument();
+    });
+    expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ username: 'root', credential_type: 'certificate', privileged: false });
+    expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(0);
+  });
+
+  it('sets up the SSH authority and shows the server command (ADR-0120)', async () => {
+    const ca = { public_key: 'ssh-ed25519 AAAAC3Nza bastionos-org-x', sha256: 'SHA256:abc', setup_script: "#!/bin/sh\nkey='ssh-ed25519 AAAAC3Nza'\n" };
+    let set = false;
+    const calls = server([
+      on('GET', `${base}/assets/${asset.id}`, () => ({ status: 200, body: asset })),
+      on('GET', `${base}/assets/${asset.id}/accounts?limit=500`, () => ({
+        status: 200,
+        body: { items: [{ ...account('0193a9b0-0000-7000-8000-00000000d00c', 'root', false), credential_type: 'certificate' }] },
+      })),
+      on('GET', `${base}/ssh-ca`, () => (set ? { status: 200, body: ca } : { status: 404, body: { code: 'NOT_FOUND', title: 'Not found' } })),
+      on('POST', `${base}/ssh-ca`, () => {
+        set = true;
+        return { status: 200, body: { ...ca, created: true } };
+      }),
+    ]);
+    const user = userEvent.setup();
+    renderApp(`/admin/assets/${asset.id}`);
+    await user.click(await screen.findByRole('button', { name: 'créer l’autorité SSH' }));
+    expect(await screen.findByText('SHA256:abc')).toBeInTheDocument();
+    expect(calls.filter((c) => c.method === 'POST' && c.path.endsWith('/ssh-ca'))).toHaveLength(1);
+    expect(screen.getByLabelText('Par le réseau').textContent).toBe(`curl -fsSL ${window.location.origin}/api/v1/ssh-ca/${ORG.id}/setup.sh | sudo sh`);
+    expect(screen.getByLabelText('Sans réseau : à coller dans un terminal du serveur').textContent).toContain("sudo sh <<'BASTIONOS_SSH_CA'");
+  });
+
+  it('creates a database certificate account without a secret', async () => {
+    const made = '0193a9b0-0000-7000-8000-00000000d00b';
+    const pg = { ...asset, name: 'pg-prod', platform: 'postgresql', protocols: [{ name: 'postgresql', port: 5432 }] };
+    const calls = server([
+      on('GET', `${base}/assets/${asset.id}`, () => ({ status: 200, body: pg })),
       on('GET', `${base}/assets/${asset.id}/accounts?limit=500`, () => ({ status: 200, body: { items: [] } })),
       on('POST', `${base}/assets/${asset.id}/accounts`, () => ({ status: 201, body: { ...account(made, 'app', false), credential_type: 'certificate' } })),
     ]);

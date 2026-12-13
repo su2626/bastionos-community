@@ -93,4 +93,6 @@ command changes it: whatever the gateway does, it edits a file.
   and by the gateway's own client; another type can come with a setting
   if a customer needs one.
 - **SSH certificates signed by OpenBao** instead of keys: declined for now
-  by the product owner.
+  by the product owner; added since as an account type of its own
+  ([ADR-0120](0120-ephemeral-ssh-certificates.md)), keys and their
+  rotation unchanged.

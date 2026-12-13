@@ -173,13 +173,9 @@ func (s *Service) recordCommands(ctx context.Context, tx pgx.Tx, r commandReport
 	}
 	for _, c := range cs {
 		if len(c.TypedBy) > 0 {
-			// Only invitees of this connection can have typed in it.
-			var n int
-			if err := tx.QueryRow(ctx, `SELECT count(DISTINCT user_id) FROM connection_shares
-				WHERE org_id = $1 AND connection_id = $2 AND user_id = ANY($3)`, org, id, c.TypedBy).Scan(&n); err != nil {
+			if ok, err := invitees(ctx, tx, org, id, c.TypedBy); err != nil {
 				return nil, err
-			}
-			if n != len(c.TypedBy) {
+			} else if !ok {
 				return nil, ErrCommandInvalid
 			}
 		}
@@ -342,4 +338,17 @@ func nullIDs(ids []uuid.UUID) any {
 		return nil
 	}
 	return ids
+}
+
+// invitees reports whether every ID of typedBy is an invitee of
+// connection id: a member by their user ID, a guest by their invitation's
+// ID (ADR-0123). Only they can have typed in it.
+func invitees(ctx context.Context, tx pgx.Tx, org, id uuid.UUID, typedBy []uuid.UUID) (bool, error) {
+	var n int
+	if err := tx.QueryRow(ctx, `SELECT count(DISTINCT coalesce(user_id, id)) FROM connection_shares
+		WHERE org_id = $1 AND connection_id = $2
+		  AND (user_id = ANY($3) OR (user_id IS NULL AND id = ANY($3)))`, org, id, typedBy).Scan(&n); err != nil {
+		return false, err
+	}
+	return n == len(typedBy), nil
 }

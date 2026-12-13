@@ -17,6 +17,19 @@ export type Connection = Schemas['Connection'];
 /** Longest validity of an invitation, in minutes. */
 export const MAX_SHARE_MINUTES = 480;
 
+/** Bounds of a guest link (ADR-0123), in minutes. */
+export const MIN_GUEST_MINUTES = 5;
+export const MAX_GUEST_MINUTES = 120;
+export const DEFAULT_GUEST_MINUTES = 30;
+
+export type GuestState = Schemas['GuestState'];
+export type GuestShares = Schemas['GuestShares'];
+
+/** The link a guest opens: the token in the fragment, which no server sees. */
+export function guestLink(token: string): string {
+  return `${window.location.origin}/guest#${token}`;
+}
+
 /** The invitations to a connection; refreshed to show who is watching. */
 export function useShares(org: string, connection: string) {
   return useQuery({
@@ -65,7 +78,31 @@ export function useShareActions(org: string, connection: string) {
       mutationFn: (id: string) => api<Share>('POST', `/orgs/${org}/shares/${id}/revoke`),
       onSuccess: done,
     }),
+    inviteGuest: useMutation({
+      mutationFn: (b: { name: string; mode: ShareMode; expires_in_minutes: number }) =>
+        api<Schemas['GuestShareCreated']>('POST', `/orgs/${org}/connections/${connection}/guest-shares`, b),
+      onSuccess: done,
+    }),
+    admit: useMutation({
+      mutationFn: (id: string) => api<Share>('POST', `/orgs/${org}/shares/${id}/admit`),
+      onSuccess: done,
+    }),
   };
+}
+
+/** A guest's page opens its link (ADR-0123): the first browser claims it. */
+export function claimGuestLink(token: string, claim?: string): Promise<Schemas['GuestClaim']> {
+  return api<Schemas['GuestClaim']>('POST', '/guest/claim', claim ? { token, claim } : { token });
+}
+
+/** Where the guest stands: waiting, admitted or ended. */
+export function guestState(token: string, claim: string, signal?: AbortSignal): Promise<GuestState> {
+  return api<GuestState>('POST', '/guest/state', { token, claim }, signal);
+}
+
+/** A ticket to join, once the guest was admitted. */
+export function createGuestTicket(token: string, claim: string): Promise<Schemas['ShareTicket']> {
+  return api<Schemas['ShareTicket']>('POST', '/guest/tickets', { token, claim });
 }
 
 /** Asks for a ticket to join an invitation. */

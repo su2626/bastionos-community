@@ -21,12 +21,13 @@ import (
 // recordings; not OpenBao, since a deleted object is never decrypted.
 var RecordingsCommand = app.Command{
 	Name:    "recordings",
-	Summary: "session recordings: \"recordings purge\" (retention)",
+	Summary: "session recordings: \"recordings purge\" (retention), \"recordings forget-text\" (search text, ADR-0122)",
 	Run:     runRecordings,
 }
 
 const recordingsUsage = `usage: controlplane recordings purge --older-than DAYSd|off [--org SLUG] [--apply] [--repeat 24h]
-(every organization when --org is omitted; only reports without --apply)`
+       controlplane recordings forget-text [--org SLUG] --apply
+(every organization when --org is omitted; purge only reports without --apply)`
 
 type orgRecordingPurge struct {
 	Org string `json:"org"`
@@ -35,6 +36,9 @@ type orgRecordingPurge struct {
 }
 
 func runRecordings(ctx context.Context, env app.CommandEnv, args []string) int {
+	if len(args) > 0 && args[0] == "forget-text" {
+		return runForgetText(ctx, env, args[1:])
+	}
 	if len(args) == 0 || args[0] != "purge" {
 		fmt.Fprintln(env.Stderr, recordingsUsage)
 		return 2
@@ -142,4 +146,46 @@ func purgeRecordings(ctx context.Context, db *store.DB, objects connect.ObjectDe
 		}
 	}
 	return out, nil
+}
+
+// runForgetText is "recordings forget-text" (ADR-0122): it deletes the
+// searchable text of the recordings, for an installation that turns
+// search off. With search on, the control plane indexes them again.
+func runForgetText(ctx context.Context, env app.CommandEnv, args []string) int {
+	fs := flag.NewFlagSet("recordings forget-text", flag.ContinueOnError)
+	fs.SetOutput(env.Stderr)
+	orgSlug := fs.String("org", "", "organization; every organization when empty")
+	apply := fs.Bool("apply", false, "delete (required: nothing is done without it)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if !*apply || fs.NArg() != 0 {
+		fmt.Fprintln(env.Stderr, recordingsUsage)
+		return 2
+	}
+	db, ok := openAdminDB(ctx, env)
+	if !ok {
+		return 1
+	}
+	defer db.Close()
+	orgs, err := auditOrgs(ctx, db, *orgSlug)
+	if err != nil {
+		env.Logger.Error("recordings forget-text", "error", err.Error())
+		return 1
+	}
+	type forgotten struct {
+		Org   string `json:"org"`
+		Lines int64  `json:"lines_deleted"`
+	}
+	out := []forgotten{}
+	for _, o := range orgs {
+		n, err := connect.ForgetText(ctx, db, o.id)
+		if err != nil {
+			_ = writeJSON(env.Stdout, out)
+			env.Logger.Error("recordings forget-text", "org", o.slug, "error", err.Error())
+			return 1
+		}
+		out = append(out, forgotten{Org: o.slug, Lines: n})
+	}
+	return writeJSON(env.Stdout, out)
 }

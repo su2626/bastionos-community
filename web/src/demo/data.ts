@@ -27,7 +27,7 @@ export const ORG = '00000000-de00-4000-8000-000000000002';
 
 export const orgs = [
   { id: SYSTEM_ORG, slug: 'system', display_name: 'Installation', is_system: true, status: 'active', session_watermark: false, created_at: created, updated_at: created },
-  { id: ORG, slug: 'demo', display_name: 'Demo Corp', is_system: false, status: 'active', session_watermark: true, created_at: created, updated_at: created },
+  { id: ORG, slug: 'demo', display_name: 'Demo Corp', is_system: false, status: 'active', session_watermark: true, guest_shares: 'control', created_at: created, updated_at: created },
 ];
 
 function user(username: string, display: string, extra: Record<string, unknown> = {}) {
@@ -268,6 +268,28 @@ export function shellTarget(assetName: string, account: string, privileged: bool
 
 export function castFor(c: (typeof connections)[number]): string {
   return scriptedCast(shellTarget(c.asset_name, c.account_username, c._privileged), c._script ?? ['exit'], new Date(c.started_at ?? c.authorized_at).getTime());
+}
+
+/** The text lines of a demo recording with their offsets (ms), as the control plane indexes them (ADR-0122). */
+export function castLines(c: (typeof connections)[number]): { at: number; text: string }[] {
+  const out: { at: number; text: string }[] = [];
+  let line = '';
+  for (const raw of castFor(c).split('\n').slice(1)) {
+    if (!raw.trim()) continue;
+    const [t, kind, data] = JSON.parse(raw) as [number, string, string];
+    if (kind !== 'o') continue;
+    for (const ch of data.replace(/\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g, '')) {
+      if (ch === '\n') {
+        if (line.trim()) out.push({ at: Math.round(t * 1000), text: line.trimEnd() });
+        line = '';
+      } else if (ch === '\r') {
+        line = '';
+      } else if (ch >= ' ') {
+        line += ch;
+      }
+    }
+  }
+  return out;
 }
 
 export const policyDenyRebootId = id('00001111');

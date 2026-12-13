@@ -75,6 +75,7 @@ const MODE_NAME: Record<Mode | 'native', Key> = {
   telnet: 'trm.modeTelnet',
   rdp: 'trm.modeRDP',
   vnc: 'trm.modeVNC',
+  web: 'trm.modeWeb',
   sql: 'trm.modeSQL',
   native: 'trm.modeNative',
 };
@@ -85,12 +86,13 @@ const MODE_AS: Record<Mode, Key> = {
   telnet: 'trm.telnetAs',
   rdp: 'trm.rdpAs',
   vnc: 'trm.vncAs',
+  web: 'trm.webAs',
   sql: 'trm.sqlAs',
 };
 /** The short word after the name in a tab; none for a shell. */
-const MODE_TAG: Record<Mode, string> = { ssh: '', sftp: 'SFTP', telnet: 'Telnet', rdp: 'RDP', vnc: 'VNC', sql: 'SQL' };
+const MODE_TAG: Record<Mode, string> = { ssh: '', sftp: 'SFTP', telnet: 'Telnet', rdp: 'RDP', vnc: 'VNC', web: 'Web', sql: 'SQL' };
 /** A tab that holds a whole tool of its own (a desktop, the workbench), with its own bar. */
-const isApp = (m: Mode) => m === 'rdp' || m === 'vnc' || m === 'sql';
+const isApp = (m: Mode) => m === 'rdp' || m === 'vnc' || m === 'web' || m === 'sql';
 
 /**
  * Every way the window and the card offer to open asset, in a fixed order:
@@ -102,13 +104,13 @@ function shownModes(asset: MyTargetAsset): (Mode | 'native')[] {
   const shown: (Mode | 'native')[] = modesOf(asset);
   if (asset.accounts.length > 0) for (const m of ['ssh', 'sftp'] as const) if (!shown.includes(m)) shown.push(m);
   if (!shown.includes('sql') && hasNative(asset)) shown.push('native');
-  const order: (Mode | 'native')[] = ['ssh', 'sftp', 'telnet', 'rdp', 'vnc', 'sql', 'native'];
+  const order: (Mode | 'native')[] = ['ssh', 'sftp', 'telnet', 'rdp', 'vnc', 'web', 'sql', 'native'];
   return shown.sort((a, b) => order.indexOf(a) - order.indexOf(b));
 }
 
 /** A protocol as people write it. */
 function protocolLabel(p: string): string {
-  return p === 'telnet' ? 'Telnet' : p === 'ssh' || p === 'rdp' || p === 'vnc' ? p.toUpperCase() : protocolName(p);
+  return p === 'telnet' ? 'Telnet' : p === 'web' ? 'Web' : p === 'ssh' || p === 'rdp' || p === 'vnc' ? p.toUpperCase() : protocolName(p);
 }
 
 /** A desktop's state, as a tab follows it. */
@@ -239,7 +241,7 @@ function ConnectDialog({
       : '';
   const oracle = protocol === 'oracle';
   const builtinText: Key =
-    mode === 'sftp' ? 'trm.builtinFiles' : mode === 'telnet' ? 'trm.builtinTelnet' : mode === 'rdp' || mode === 'vnc' ? 'trm.builtinDesktop' : mode === 'sql' ? 'trm.builtinSQL' : 'trm.builtinTerminal';
+    mode === 'sftp' ? 'trm.builtinFiles' : mode === 'telnet' ? 'trm.builtinTelnet' : mode === 'rdp' || mode === 'vnc' ? 'trm.builtinDesktop' : mode === 'web' ? 'trm.builtinWeb' : mode === 'sql' ? 'trm.builtinSQL' : 'trm.builtinTerminal';
   return (
     <div className="overlay" onClick={onClose}>
       <form
@@ -817,9 +819,11 @@ function Workspace({ org, theme, user, data }: { org: string; theme: TerminalThe
     const wanted = params.get('asset') ?? '';
     const asset = byId.get(wanted) ?? data.assets.find((a) => a.name.toLowerCase() === wanted.toLowerCase());
     // ?mode=sftp opens files, telnet a Telnet shell, rdp or vnc a desktop,
-    // sql the workbench (?view=gui in its graphical mode), from "my access".
+    // web a web interface, sql the workbench (?view=gui in its graphical
+    // mode), from "my access".
     const asked = params.get('mode');
-    const mode: Mode = asked === 'sftp' || asked === 'telnet' || asked === 'rdp' || asked === 'vnc' || asked === 'sql' ? asked : 'ssh';
+    const mode: Mode =
+      asked === 'sftp' || asked === 'telnet' || asked === 'rdp' || asked === 'vnc' || asked === 'web' || asked === 'sql' ? asked : 'ssh';
     // By ID, as "my access" links, or by name.
     const wantedAccount = params.get('account');
     const account = asset && accountsFor(asset, mode).find((c) => (c.id === wantedAccount || c.username === wantedAccount) && allows(c, mode));
@@ -1177,7 +1181,7 @@ function Workspace({ org, theme, user, data }: { org: string; theme: TerminalThe
               onMouseDown={() => { if (shown) take(pane); }}
               {...(shown ? dropTo(pane) : {})}
             >
-              {x.mode === 'rdp' || x.mode === 'vnc' ? (
+              {x.mode === 'rdp' || x.mode === 'vnc' || x.mode === 'web' ? (
                 <DesktopView org={org} mode={x.mode} asset={x.asset} account={x.account} onState={(s) => { follow(fromDesktop(s)); }} extra={own} focusOnReady={x.key === active} />
               ) : x.mode === 'sql' ? (
                 <Workbench

@@ -120,7 +120,7 @@ func (s *Service) AddRecording(ctx context.Context, org, id uuid.UUID, gateway s
 		r.StartedAt.IsZero() || r.EndedAt.Before(r.StartedAt):
 		return ErrRecordingInvalid
 	}
-	return s.db.InOrg(ctx, org, func(tx pgx.Tx) error {
+	err := s.db.InOrg(ctx, org, func(tx pgx.Tx) error {
 		c, err := lockConn(ctx, tx, org, id, gateway)
 		if err != nil {
 			return err
@@ -143,6 +143,10 @@ func (s *Service) AddRecording(ctx context.Context, org, id uuid.UUID, gateway s
 		}
 		return err
 	})
+	if err == nil && !r.Failed {
+		s.KickTextIndex()
+	}
+	return err
 }
 
 const recColumns = `id, org_id, connection_id, channel, status, object_key, key_ciphertext, size_bytes, sha256,
@@ -228,16 +232,24 @@ func (s *Service) Replay(ctx context.Context, org, id uuid.UUID, channel int, vi
 	if err != nil {
 		return nil, rec, err
 	}
+	stream, err := s.openRecording(ctx, rec)
+	return stream, rec, err
+}
+
+// openRecording reads and decrypts the stored object of rec, checked
+// against its row.
+func (s *Service) openRecording(ctx context.Context, rec Recording) (io.ReadCloser, error) {
+	org, id, channel := rec.Org, rec.Connection, rec.Channel
 	body, size, err := s.Replayer.Objects.Get(ctx, rec.ObjectKey)
 	if errors.Is(err, objectstore.ErrNotFound) {
-		return nil, rec, ErrRecordingCorrupt
+		return nil, ErrRecordingCorrupt
 	}
 	if err != nil {
-		return nil, rec, fmt.Errorf("%w: %w", ErrRecordingStorage, err)
+		return nil, fmt.Errorf("%w: %w", ErrRecordingStorage, err)
 	}
-	fail := func(err error) (io.ReadCloser, Recording, error) {
+	fail := func(err error) (io.ReadCloser, error) {
 		_ = body.Close()
-		return nil, rec, err
+		return nil, err
 	}
 	if size >= 0 && size != rec.Size {
 		return fail(ErrRecordingCorrupt)
@@ -259,7 +271,7 @@ func (s *Service) Replay(ctx context.Context, org, id uuid.UUID, channel int, vi
 	if err != nil {
 		return fail(ErrRecordingCorrupt)
 	}
-	return &replayStream{r: plain, c: body}, rec, nil
+	return &replayStream{r: plain, c: body}, nil
 }
 
 type replayStream struct {

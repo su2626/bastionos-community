@@ -1,6 +1,7 @@
 # BastionOS controlplane policy (generated: controlplane openbao policy --component controlplane).
 # KV v2 mount: bastionos-kv, Transit mount: bastionos-transit.
 # PKI mount: bastionos-pki, role: db-client (database client certificates, optional).
+# SSH mount: bastionos-ssh (SSH certificates, optional).
 # Review before applying; BastionOS never writes policies itself (ADR-0018).
 
 # privileged account secrets, per organization (write-only API, response-wrapped delivery to gateways)
@@ -81,6 +82,26 @@ path "bastionos-pki/issuer/+/json" {
 # remove a database's authority key with the database (ADR-0091)
 path "bastionos-pki/key/+" {
   capabilities = ["delete"]
+}
+
+# issue the key and SSH certificate of one connection from its organization's authority, response-wrapped for the gateway (ADR-0120)
+path "bastionos-ssh/issue/+" {
+  capabilities = ["update"]
+}
+
+# create an organization's SSH certificate authority when an administrator sets it up (ADR-0120)
+path "bastionos-ssh/issuers/import/+" {
+  capabilities = ["update"]
+}
+
+# read the public key of an organization's SSH certificate authority (ADR-0120)
+path "bastionos-ssh/issuer/+" {
+  capabilities = ["read"]
+}
+
+# set the role that signs with an organization's SSH certificate authority (ADR-0120)
+path "bastionos-ssh/roles/+" {
+  capabilities = ["create", "update"]
 }
 
 # inspect own token TTL

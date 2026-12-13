@@ -123,6 +123,10 @@ func PurgeRecordings(ctx context.Context, db *store.DB, objects ObjectDeleter, o
 					return purgeError(err)
 				}
 				purged = tag.RowsAffected()
+				// Their text goes with them (ADR-0122).
+				if _, err := tx.Exec(ctx, "DELETE FROM recording_text WHERE org_id = $1 AND recording_id = ANY($2)", org, done); err != nil {
+					return purgeError(err)
+				}
 				return audit.Append(ctx, tx, audit.Event{
 					Schema: RecordingsPurged, Org: org, Outcome: audit.Success,
 					Actor: &audit.Actor{Type: audit.ActorSystem, Display: "recording retention"},

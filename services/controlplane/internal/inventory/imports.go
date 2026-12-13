@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/su2626/bastionos/services/controlplane/internal/audit"
 	"github.com/su2626/bastionos/services/controlplane/internal/iam"
 )
 
@@ -147,4 +148,52 @@ func (s *Store) ModuleAssets(ctx context.Context, org uuid.UUID, module string, 
 		return err
 	})
 	return out, err
+}
+
+// MaxNameLookup is the most names NamesTaken reads at once.
+const MaxNameLookup = 500
+
+// NamesTaken returns, by lower-cased name, the assets of org that carry
+// one of names (names are unique regardless of case).
+func (s *Store) NamesTaken(ctx context.Context, org uuid.UUID, names []string) (map[string]uuid.UUID, error) {
+	if len(names) > MaxNameLookup {
+		return nil, iam.ErrInvalid
+	}
+	lower := make([]string, 0, len(names))
+	for _, n := range names {
+		lower = append(lower, strings.ToLower(strings.TrimSpace(n)))
+	}
+	out := map[string]uuid.UUID{}
+	err := s.inOrg(ctx, org, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, "SELECT lower(name), id FROM assets WHERE org_id = $1 AND lower(name) = ANY($2::text[])", org, lower)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var n string
+			var id uuid.UUID
+			if err := rows.Scan(&n, &id); err != nil {
+				return err
+			}
+			out[n] = id
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+// HypervisorRead records that the caller read a hypervisor to import its
+// machines (ADR-0121): its kind and host, how many machines it listed, or
+// the code of the failure. Never the credential.
+func (s *Store) HypervisorRead(ctx context.Context, org uuid.UUID, kind, host string, machines int, code string) error {
+	data := audit.Change("hypervisor_import", "read", host, map[string]any{"kind": kind, "host": host, "machines": machines})
+	outcome := audit.Success
+	if code != "" {
+		data["code"], outcome = code, audit.Failure
+	}
+	return s.inOrg(ctx, org, func(tx pgx.Tx) error {
+		return audit.Append(ctx, tx, audit.Event{Schema: audit.AdminChange, Org: org, Outcome: outcome,
+			Target: map[string]string{"hypervisor": host}, Data: data})
+	})
 }

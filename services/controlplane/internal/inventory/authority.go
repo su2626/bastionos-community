@@ -79,3 +79,11 @@ func (s *Store) AuthorityChanged(ctx context.Context, org, asset uuid.UUID, fn f
 		return audit.AppendAll(ctx, tx, evs)
 	})
 }
+
+// SSHAuthorityCreated records that the organization's SSH certificate
+// authority was created in OpenBao (ADR-0120), with its fingerprint.
+func (s *Store) SSHAuthorityCreated(ctx context.Context, org uuid.UUID, fingerprint string) error {
+	return s.inOrg(ctx, org, func(tx pgx.Tx) error {
+		return changed(ctx, tx, org, "organization", "create_ssh_ca", org, map[string]any{"sha256": fingerprint})
+	})
+}

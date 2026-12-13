@@ -26,8 +26,11 @@ type Organization struct {
 	// SessionWatermark: the console draws a watermark over the
 	// organization's sessions (ADR-0071).
 	SessionWatermark bool
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	// GuestShares: whether guest links exist, and whether guests may be
+	// given control (ADR-0123): off, observe or control.
+	GuestShares string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 var slugRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -36,11 +39,11 @@ func validDisplayName(s string) bool { n := len([]rune(s)); return n >= 1 && n <
 
 func validStatus(s string) bool { return s == StatusActive || s == StatusDisabled }
 
-const orgColumns = "id, slug, display_name, is_system, status, session_watermark, created_at, updated_at"
+const orgColumns = "id, slug, display_name, is_system, status, session_watermark, guest_shares, created_at, updated_at"
 
 func scanOrg(row pgx.CollectableRow) (Organization, error) {
 	var o Organization
-	err := row.Scan(&o.ID, &o.Slug, &o.DisplayName, &o.IsSystem, &o.Status, &o.SessionWatermark, &o.CreatedAt, &o.UpdatedAt)
+	err := row.Scan(&o.ID, &o.Slug, &o.DisplayName, &o.IsSystem, &o.Status, &o.SessionWatermark, &o.GuestShares, &o.CreatedAt, &o.UpdatedAt)
 	return o, err
 }
 
@@ -135,12 +138,16 @@ type OrganizationUpdate struct {
 	DisplayName      *string
 	Status           *string
 	SessionWatermark *bool
+	GuestShares      *string
 }
 
 // UpdateOrganization renames, disables or re-enables an organization.
 // Disabling the system organization returns ErrSystemOrganization.
 func (s *Store) UpdateOrganization(ctx context.Context, id uuid.UUID, u OrganizationUpdate) (Organization, error) {
-	if u.DisplayName == nil && u.Status == nil && u.SessionWatermark == nil {
+	if u.DisplayName == nil && u.Status == nil && u.SessionWatermark == nil && u.GuestShares == nil {
+		return Organization{}, ErrInvalid
+	}
+	if g := u.GuestShares; g != nil && *g != "off" && *g != "observe" && *g != "control" {
 		return Organization{}, ErrInvalid
 	}
 	if u.DisplayName != nil {
@@ -162,8 +169,9 @@ func (s *Store) UpdateOrganization(ctx context.Context, id uuid.UUID, u Organiza
 				display_name = COALESCE($2, display_name),
 				status = COALESCE($3, status),
 				session_watermark = COALESCE($5, session_watermark),
+				guest_shares = COALESCE($6, guest_shares),
 				updated_at = $4
-			WHERE id = $1 RETURNING `+orgColumns, id, u.DisplayName, u.Status, now(), u.SessionWatermark)
+			WHERE id = $1 RETURNING `+orgColumns, id, u.DisplayName, u.Status, now(), u.SessionWatermark, u.GuestShares)
 		if err != nil {
 			return err
 		}
@@ -171,12 +179,15 @@ func (s *Store) UpdateOrganization(ctx context.Context, id uuid.UUID, u Organiza
 			return err
 		}
 		extra := map[string]any{"fields": fieldNames(map[string]bool{"display_name": u.DisplayName != nil, "status": u.Status != nil,
-			"session_watermark": u.SessionWatermark != nil})}
+			"session_watermark": u.SessionWatermark != nil, "guest_shares": u.GuestShares != nil})}
 		if u.Status != nil {
 			extra["status"] = *u.Status
 		}
 		if u.SessionWatermark != nil {
 			extra["session_watermark"] = *u.SessionWatermark
+		}
+		if u.GuestShares != nil {
+			extra["guest_shares"] = *u.GuestShares
 		}
 		return changed(ctx, tx, store.SystemOrgID, "organization", "update", o.ID, extra)
 	})

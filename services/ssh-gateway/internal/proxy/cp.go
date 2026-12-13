@@ -36,6 +36,11 @@ type ControlPlane interface {
 	// RDP target presented (ADR-0083): trusted on first use, required
 	// afterwards (409 CERTIFICATE_MISMATCH).
 	RDPCertificate(ctx context.Context, g Grant, fingerprint string) error
+	// WebCertificate reports the SHA-256 of the public key of a web
+	// asset's certificate that no system authority vouches for (ADR-0125):
+	// trusted on first use, required afterwards (409
+	// CERTIFICATE_MISMATCH).
+	WebCertificate(ctx context.Context, g Grant, fingerprint string) error
 	Start(ctx context.Context, g Grant) error
 	End(ctx context.Context, g Grant, failed bool, reason string) error
 	// Heartbeat reports that the gateway still holds the connection and
@@ -88,7 +93,11 @@ type Grant struct {
 	// CredentialTemplate names the reusable account whose shared secret
 	// the credential is (ADR-0028); "" when it is the account's own.
 	CredentialTemplate string `json:"credential_template_id,omitempty"`
-	HostKey            string `json:"host_key,omitempty"`
+	// SSHCertificate is the key and SSH certificate issued for this
+	// connection to an account of credential type certificate (ADR-0120);
+	// nil otherwise.
+	SSHCertificate *openbao.WrappedSSHCertificate `json:"ssh_certificate,omitempty"`
+	HostKey        string                         `json:"host_key,omitempty"`
 	// Actions granted (ADR-0024): "connect" for shells and commands,
 	// "download" and "upload" for SFTP. None means nothing is relayed.
 	Actions []string `json:"actions"`
@@ -114,8 +123,10 @@ type Grant struct {
 	Connector *ConnectorRef `json:"connector,omitempty"`
 	// Rotation is the password rotation of a grant of mode rotate
 	// (ADR-0070): the new password, at the account's own secret path.
-	Rotation  *RotationGrant `json:"rotation,omitempty"`
-	ExpiresAt time.Time      `json:"expires_at"`
+	Rotation *RotationGrant `json:"rotation,omitempty"`
+	// Web is what a grant of mode web opens (ADR-0125).
+	Web       *WebTarget `json:"web,omitempty"`
+	ExpiresAt time.Time  `json:"expires_at"`
 }
 
 // RotationGrant is the rotation a grant of mode rotate makes.
@@ -148,7 +159,10 @@ type Jump struct {
 	CredentialType     string                `json:"credential_type"`
 	Credential         openbao.WrappedSecret `json:"credential"`
 	CredentialTemplate string                `json:"credential_template_id,omitempty"`
-	HostKey            string                `json:"host_key,omitempty"`
+	// SSHCertificate is the jump account's SSH certificate for this
+	// connection when its credential type is certificate (ADR-0120).
+	SSHCertificate *openbao.WrappedSSHCertificate `json:"ssh_certificate,omitempty"`
+	HostKey        string                         `json:"host_key,omitempty"`
 }
 
 // May reports whether the grant allows action.
@@ -202,6 +216,9 @@ type HTTPControlPlane struct {
 	// Desktops is true when this gateway has a guacd (ADR-0067): the
 	// control plane refuses the others desktop tickets.
 	Desktops bool
+	// WebSessions is true when this gateway reaches a browser service
+	// (ADR-0125): the control plane refuses the others web tickets.
+	WebSessions bool
 	// heard is the loss limit last heard in a heartbeat answer (ADR-0047).
 	heard losslimit.Heard
 }
@@ -279,7 +296,10 @@ func (c *HTTPControlPlane) Authorize(ctx context.Context, session string, t Targ
 		"org": t.Org, "protocol": "ssh", "client_address": client, "enforces_actions": true, "jumps": true, "connectors": c.Connectors,
 		// An asset that offers Telnet and not SSH is reached by Telnet
 		// (ADR-0074).
-		"telnet": true}
+		"telnet": true,
+		// Certificate accounts sign in with the SSH certificate issued
+		// for the connection (ADR-0120).
+		"ssh_certificates": true}
 	if t.Relay != "" {
 		body["relay_id"] = t.Relay
 	}
@@ -296,6 +316,12 @@ func (c *HTTPControlPlane) HostKey(ctx context.Context, g Grant, key string, jum
 // when trusted.
 func (c *HTTPControlPlane) RDPCertificate(ctx context.Context, g Grant, fingerprint string) error {
 	return c.call(ctx, "/connections/"+g.ID+"/rdp-certificate", map[string]any{"org_id": g.OrgID, "fingerprint": fingerprint}, nil)
+}
+
+// WebCertificate reports the public key of a web asset's certificate;
+// nil when trusted.
+func (c *HTTPControlPlane) WebCertificate(ctx context.Context, g Grant, fingerprint string) error {
+	return c.call(ctx, "/connections/"+g.ID+"/web-certificate", map[string]any{"org_id": g.OrgID, "fingerprint": fingerprint}, nil)
 }
 
 // Start records that the session to the target is open.
@@ -368,7 +394,7 @@ func (c *HTTPControlPlane) Rotation(ctx context.Context, g Grant, outcome, reaso
 func (c *HTTPControlPlane) Terminal(ctx context.Context, ticket, relay string) (Grant, error) {
 	var g Grant
 	req := map[string]any{"ticket": ticket, "enforces_actions": true, "modes": true, "exec": true, "jumps": true,
-		"connectors": c.Connectors, "desktops": c.Desktops, "rotations": true, "key_rotations": true, "account_push": true, "telnet": true}
+		"connectors": c.Connectors, "desktops": c.Desktops, "web_sessions": c.WebSessions, "rotations": true, "key_rotations": true, "account_push": true, "telnet": true, "ssh_certificates": true}
 	if relay != "" {
 		req["relay_id"] = relay
 	}
@@ -380,7 +406,7 @@ func (c *HTTPControlPlane) Terminal(ctx context.Context, ticket, relay string) (
 // waiting at most wait; found is false when none came.
 func (c *HTTPControlPlane) ClaimRotation(ctx context.Context, wait time.Duration) (g Grant, found bool, err error) {
 	req := map[string]any{"wait_seconds": int(wait / time.Second), "enforces_actions": true, "jumps": true, "connectors": c.Connectors,
-		"key_rotations": true, "account_push": true}
+		"key_rotations": true, "account_push": true, "ssh_certificates": true}
 	if err := c.call(ctx, "/rotations/claim", req, &g); err != nil {
 		return Grant{}, false, err
 	}

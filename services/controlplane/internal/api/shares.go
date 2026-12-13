@@ -20,9 +20,20 @@ import (
 // joined by the invitee through the gateway.
 
 func toAPIShare(sh connect.Share, now time.Time) apigen.Share {
-	return apigen.Share{Id: sh.ID, ConnectionId: sh.Connection, OwnerId: sh.Owner, OwnerUsername: sh.OwnerName, UserId: sh.User,
+	out := apigen.Share{Id: sh.ID, ConnectionId: sh.Connection, OwnerId: sh.Owner, OwnerUsername: sh.OwnerName, UserId: sh.User,
 		Username: sh.Username, Mode: apigen.ShareMode(sh.Mode), CreatedAt: sh.CreatedAt, ExpiresAt: sh.ExpiresAt, RevokedAt: sh.RevokedAt,
 		InForce: sh.InForce(now), AssetName: sh.AssetName, AccountUsername: sh.AccountName, JoinedAt: sh.Joined}
+	if sh.Guest {
+		// A guest has no user: the invitation stands for them (ADR-0123).
+		t := true
+		out.Guest, out.UserId = &t, sh.ID
+		out.GuestOpenedAt, out.GuestAdmittedAt = sh.GuestOpenedAt, sh.GuestAdmittedAt
+		if sh.GuestAddress != "" {
+			a := sh.GuestAddress
+			out.GuestAddress = &a
+		}
+	}
+	return out
 }
 
 // sharesCaller is the caller of a sharing operation, and their console
@@ -130,6 +141,9 @@ func (s *Server) UpdateShare(ctx context.Context, req apigen.UpdateShareRequestO
 			"The mode is observe or control.")}, nil
 	case errors.Is(err, connect.ErrShareNotFound):
 		return nf, nil
+	case errors.Is(err, connect.ErrGuestControlOff):
+		return apigen.UpdateShare409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse: conflict(
+			"GUEST_CONTROL_OFF", "Guests may only watch in this organization")}, nil
 	case errors.Is(err, connect.ErrShareEnded):
 		return apigen.UpdateShare409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse: conflict(
 			"SHARE_ENDED", "The invitation is no longer in force")}, nil

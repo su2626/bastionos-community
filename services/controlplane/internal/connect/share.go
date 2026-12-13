@@ -94,6 +94,14 @@ type Share struct {
 	// Joined is when the invitee's current join started, nil when they
 	// are not watching.
 	Joined *time.Time
+	// Guest is an invitation by link to someone without an account
+	// (ADR-0123): User is uuid.Nil and Username is the guest's name.
+	Guest bool
+	// GuestOpenedAt and GuestAddress are when and from where the link
+	// was opened, GuestAdmittedAt when the user let the guest in.
+	GuestOpenedAt   *time.Time
+	GuestAddress    string
+	GuestAdmittedAt *time.Time
 }
 
 // InForce reports whether the invitation can still be used at now.
@@ -124,12 +132,18 @@ type ShareJoin struct {
 	// Relay is the peer URL of the replica that holds the connection when
 	// another replica redeemed the ticket (ADR-0038).
 	Relay string
+	// Guest is a join through a guest link (ADR-0123): User and Session
+	// are uuid.Nil, GuestName names the guest.
+	Guest     bool
+	GuestName string
 }
 
-const shareColumns = `sh.id, sh.org_id, sh.connection_id, sh.owner_id, coalesce(ou.username, ''), sh.user_id, coalesce(iu.username, ''),
+const shareColumns = `sh.id, sh.org_id, sh.connection_id, sh.owner_id, coalesce(ou.username, ''), sh.user_id,
+	coalesce(iu.username, sh.guest_name, ''),
 	sh.mode, sh.created_at, sh.expires_at, sh.revoked_at, a.name, ac.username,
 	(SELECT max(j.started_at) FROM connection_share_joins j WHERE j.org_id = sh.org_id AND j.share_id = sh.id
-	   AND j.started_at IS NOT NULL AND j.ended_at IS NULL)`
+	   AND j.started_at IS NOT NULL AND j.ended_at IS NULL),
+	sh.guest_name IS NOT NULL, sh.guest_claimed_at, sh.guest_claim_address, sh.guest_admitted_at`
 
 const shareFrom = ` FROM connection_shares sh
 	JOIN connections c ON c.org_id = sh.org_id AND c.id = sh.connection_id
@@ -140,8 +154,11 @@ const shareFrom = ` FROM connection_shares sh
 
 func scanShare(row pgx.Row) (Share, error) {
 	var sh Share
-	err := row.Scan(&sh.ID, &sh.Org, &sh.Connection, &sh.Owner, &sh.OwnerName, &sh.User, &sh.Username, &sh.Mode,
-		&sh.CreatedAt, &sh.ExpiresAt, &sh.RevokedAt, &sh.AssetName, &sh.AccountName, &sh.Joined)
+	var user uuid.NullUUID
+	err := row.Scan(&sh.ID, &sh.Org, &sh.Connection, &sh.Owner, &sh.OwnerName, &user, &sh.Username, &sh.Mode,
+		&sh.CreatedAt, &sh.ExpiresAt, &sh.RevokedAt, &sh.AssetName, &sh.AccountName, &sh.Joined,
+		&sh.Guest, &sh.GuestOpenedAt, &sh.GuestAddress, &sh.GuestAdmittedAt)
+	sh.User = user.UUID
 	return sh, err
 }
 
@@ -215,8 +232,14 @@ func (s *Service) CreateShare(ctx context.Context, org, id uuid.UUID, owner iam.
 }
 
 func shareData(sh Share) map[string]any {
-	return map[string]any{"share_id": sh.ID.String(), "participant_id": sh.User.String(), "participant": sh.Username,
+	d := map[string]any{"share_id": sh.ID.String(), "participant_id": sh.User.String(), "participant": sh.Username,
 		"mode": sh.Mode, "expires_at": sh.ExpiresAt.UTC().Format(time.RFC3339)}
+	if sh.Guest {
+		// A guest has no user: the invitation stands for them (ADR-0123).
+		d["participant_id"] = sh.ID.String()
+		d["guest_name"] = sh.Username
+	}
+	return d
 }
 
 // Shares returns the invitations to connection id, newest first: those of
@@ -293,6 +316,13 @@ func (s *Service) SetShareMode(ctx context.Context, org, id uuid.UUID, by iam.Us
 		if sh.Mode == mode {
 			return nil
 		}
+		if sh.Guest && mode == ShareControl {
+			if policy, err := guestPolicyTx(ctx, tx, org); err != nil {
+				return err
+			} else if policy != GuestControl {
+				return ErrGuestControlOff
+			}
+		}
 		if _, err := tx.Exec(ctx, "UPDATE connection_shares SET mode = $3 WHERE org_id = $1 AND id = $2", org, id, mode); err != nil {
 			return err
 		}
@@ -358,7 +388,7 @@ func (s *Service) CreateShareTicket(ctx context.Context, org, id uuid.UUID, user
 		if err != nil {
 			return err
 		}
-		if sh.User != user.ID {
+		if sh.Guest || sh.User != user.ID {
 			return ErrShareNotFound
 		}
 		if !sh.InForce(now) || c.status != StatusActive {
@@ -391,6 +421,8 @@ func (s *Service) RedeemShare(ctx context.Context, token string, gw Caller) (Sha
 	digest := sha256.Sum256(raw[16:])
 	j := ShareJoin{Org: org}
 	err = s.db.InOrg(ctx, org, func(tx pgx.Tx) error {
+		var user, session uuid.NullUUID
+		var guest *string
 		var held, instance, peer, status string
 		var revoked *time.Time
 		var shareExpires, connExpires time.Time
@@ -401,13 +433,17 @@ func (s *Service) RedeemShare(ctx context.Context, token string, gw Caller) (Sha
 			  AND sh.org_id = j.org_id AND sh.id = j.share_id AND c.org_id = j.org_id AND c.id = j.connection_id
 			RETURNING j.id, j.share_id, j.connection_id, j.user_id, j.session_id, sh.owner_id, c.account_id, sh.mode,
 			  sh.revoked_at, sh.expires_at, c.expires_at, coalesce(c.gateway, ''), coalesce(c.gateway_instance, ''),
-			  coalesce(c.gateway_peer, ''), c.status`,
-			org, digest[:], now, gw.Gateway).Scan(&j.ID, &j.Share, &j.Connection, &j.User, &j.Session, &j.Owner, &j.Account, &j.Mode,
-			&revoked, &shareExpires, &connExpires, &held, &instance, &peer, &status)
+			  coalesce(c.gateway_peer, ''), c.status, sh.guest_name`,
+			org, digest[:], now, gw.Gateway).Scan(&j.ID, &j.Share, &j.Connection, &user, &session, &j.Owner, &j.Account, &j.Mode,
+			&revoked, &shareExpires, &connExpires, &held, &instance, &peer, &status, &guest)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrTicketInvalid
 		} else if err != nil {
 			return err
+		}
+		j.User, j.Session = user.UUID, session.UUID
+		if guest != nil {
+			j.Guest, j.GuestName = true, *guest
 		}
 		j.ExpiresAt = earliest(shareExpires, connExpires)
 		if status != StatusActive {
@@ -475,21 +511,27 @@ func (s *Service) JoinClient(ctx context.Context, j ShareJoin) (netip.Addr, erro
 func (s *Service) GetShareJoin(ctx context.Context, org, id uuid.UUID, gateway string, ended bool) (ShareJoin, error) {
 	j := ShareJoin{ID: id, Org: org}
 	err := s.db.InOrg(ctx, org, func(tx pgx.Tx) error {
+		var user, session uuid.NullUUID
+		var guest *string
 		var status string
 		var revoked *time.Time
 		var shareExpires, connExpires time.Time
 		err := tx.QueryRow(ctx, `SELECT j.share_id, j.connection_id, j.user_id, j.session_id, sh.owner_id, c.account_id, sh.mode,
-				sh.revoked_at, sh.expires_at, c.expires_at, c.status
+				sh.revoked_at, sh.expires_at, c.expires_at, c.status, sh.guest_name
 			FROM connection_share_joins j
 			JOIN connection_shares sh ON sh.org_id = j.org_id AND sh.id = j.share_id
 			JOIN connections c ON c.org_id = j.org_id AND c.id = j.connection_id
 			WHERE j.org_id = $1 AND j.id = $2 AND j.gateway = $3 AND j.started_at IS NOT NULL AND (j.ended_at IS NULL OR $4)`,
-			org, id, gateway, ended).Scan(&j.Share, &j.Connection, &j.User, &j.Session, &j.Owner, &j.Account, &j.Mode,
-			&revoked, &shareExpires, &connExpires, &status)
+			org, id, gateway, ended).Scan(&j.Share, &j.Connection, &user, &session, &j.Owner, &j.Account, &j.Mode,
+			&revoked, &shareExpires, &connExpires, &status, &guest)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrMonitorNotFound
 		} else if err != nil {
 			return err
+		}
+		j.User, j.Session = user.UUID, session.UUID
+		if guest != nil {
+			j.Guest, j.GuestName = true, *guest
 		}
 		j.ExpiresAt = earliest(shareExpires, connExpires)
 		switch {
@@ -557,8 +599,13 @@ func (s *Service) shareJoinEvent(ctx context.Context, j ShareJoin, by iam.User, 
 			ev.Data["username"] = ev.Actor.Display
 		}
 		actor := audit.UserActor(by.ID, by.Username)
+		if j.Guest {
+			actor = GuestActor(j.Share, j.GuestName)
+			ev.Data["guest_name"] = j.GuestName
+		} else {
+			ev.SessionID = j.Session.String()
+		}
 		ev.Actor = &actor
-		ev.SessionID = j.Session.String()
 		return audit.Append(ctx, tx, ev)
 	})
 }

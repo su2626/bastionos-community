@@ -175,6 +175,10 @@ export function openings(asset: AccessAsset, accountId: string): Opening[] {
         if (connect) out.push({ id: p.protocol, protocol: p.protocol, label: p.protocol === 'rdp' ? 'work.open.rdp' : 'work.open.vnc', primary: true, to: q(p.protocol) });
         if (connect) out.push({ id: `${p.protocol}-file`, protocol: p.protocol, label: 'work.open.rdpFile', primary: false, rdpFile: true });
         break;
+      case 'web':
+        // The web interface in the isolated browser (ADR-0125).
+        if (connect) out.push({ id: 'web', protocol: 'web', label: 'work.open.web', primary: true, to: q('web') });
+        break;
       default:
         if (!connect) break;
         if (SQL.has(p.protocol)) out.push({ id: `sql-${p.protocol}`, protocol: p.protocol, label: 'work.open.sql', primary: true, to: q('sql') });

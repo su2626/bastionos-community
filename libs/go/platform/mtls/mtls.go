@@ -46,6 +46,9 @@ const (
 	// Entry is the relay entry (ADR-0043), which dials out to the access
 	// relays and hands their users' connections to the gateways.
 	Entry = "entry"
+	// WebBrowser is the browser service of web sessions (ADR-0125), which
+	// only the SSH gateway calls.
+	WebBrowser = "web-browser"
 )
 
 // Config locates the certificate material.

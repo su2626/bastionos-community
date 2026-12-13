@@ -113,6 +113,13 @@ services:
     environment:
       <<: *module-env
       BASTION_DATABASE_URL: postgres://bastionos@postgres:5432/compliance_center?sslmode=disable
+      # Sending the monthly compliance reports (premium ADR-0011): set in
+      # .env; without BASTION_SMTP_URL reports are made, not sent.
+      BASTION_SMTP_URL: ${BASTION_SMTP_URL:-}
+      BASTION_SMTP_FROM: ${BASTION_SMTP_FROM:-}
+      BASTION_SMTP_USERNAME: ${BASTION_SMTP_USERNAME:-}
+      BASTION_SMTP_PASSWORD: ${BASTION_SMTP_PASSWORD:-}
+      BASTION_REPORT_RECIPIENT_DOMAINS: ${BASTION_REPORT_RECIPIENT_DOMAINS:-}
     secrets:
       - postgres_password
       - internal_ca

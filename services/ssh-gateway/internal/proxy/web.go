@@ -259,7 +259,7 @@ func (s *Server) webTerminal(ctx context.Context, ws *websocket.Conn, relay stri
 		return
 	}
 	log := s.Log.With("connection_id", g.ID, "channel", 1)
-	files, exec, desktop := g.Mode == "sftp", g.Mode == "exec", g.Mode == "rdp" || g.Mode == "vnc"
+	files, exec, desktop := g.Mode == "sftp", g.Mode == "exec", isDesktopMode(g.Mode)
 	rotate := g.Mode == "rotate"
 	if g.Mode == ProtocolTelnet {
 		// A Telnet terminal is a shell on a target reached by Telnet

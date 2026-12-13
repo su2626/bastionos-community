@@ -31,6 +31,7 @@ import (
 	"github.com/su2626/bastionos/libs/go/platform/mtls"
 	"github.com/su2626/bastionos/libs/go/platform/objectstore"
 	"github.com/su2626/bastionos/libs/go/platform/openbao"
+	"github.com/su2626/bastionos/libs/go/platform/targetguard"
 	"github.com/su2626/bastionos/libs/go/platform/version"
 	"github.com/su2626/bastionos/services/controlplane/internal/access"
 	"github.com/su2626/bastionos/services/controlplane/internal/api"
@@ -42,6 +43,7 @@ import (
 	"github.com/su2626/bastionos/services/controlplane/internal/directory"
 	"github.com/su2626/bastionos/services/controlplane/internal/ext"
 	"github.com/su2626/bastionos/services/controlplane/internal/gatewayapi"
+	"github.com/su2626/bastionos/services/controlplane/internal/hypervisor"
 	"github.com/su2626/bastionos/services/controlplane/internal/iam"
 	"github.com/su2626/bastionos/services/controlplane/internal/idempotency"
 	"github.com/su2626/bastionos/services/controlplane/internal/inventory"
@@ -238,6 +240,15 @@ func setup(a *app.App, x ext.Extensions) error {
 		a.Logger.Warn("development build: licenses signed with the publicly known development root are accepted; never run this image in production")
 	}
 	srv := &api.Server{Service: Name, Version: version.Get(Name).Version}
+	// The hypervisors an administrator reads to import their machines
+	// (ADR-0121) are reached through the target guard (ADR-0119): never
+	// the loopback, link-local, multicast or unspecified addresses, nor
+	// the services of the stack the control plane is configured with
+	// (BASTION_DATABASE_URL, BASTION_OPENBAO_ADDR, BASTION_NATS_URL,
+	// BASTION_VALKEY_URL, BASTION_S3_ENDPOINT, BASTION_DEPENDENCIES) and
+	// BASTION_TARGET_DENY.
+	guard := targetguard.Setup(a.Config, a.Logger)
+	srv.Hypervisors = &hypervisor.Reader{Dial: guard.DialContext}
 	for _, c := range a.Config.List("TRUSTED_PROXIES") {
 		p, err := netip.ParsePrefix(c)
 		if err != nil {
@@ -427,6 +438,9 @@ func setup(a *app.App, x ext.Extensions) error {
 			// Client certificates of database connections (ADR-0090).
 			srv.Connections.Certificates = bao
 			srv.DatabaseCAs = bao
+			// SSH certificates of SSH connections (ADR-0120).
+			srv.Connections.SSHCertificates = bao
+			srv.SSHCAs = bao
 			// Password rotations nobody reports (ADR-0070).
 			a.Go(func(ctx context.Context) { srv.Connections.SweepRotationsEvery(ctx, a.Logger.WarnContext) })
 		}
@@ -455,6 +469,15 @@ func setup(a *app.App, x ext.Extensions) error {
 			ensureRecordingKey(a, keys)
 			srv.Connections.Replayer = &connect.Replayer{Objects: objects, Keys: keys}
 		}
+		// Search in recordings (ADR-0122): their text is indexed in the
+		// database unless turned off.
+		switch search := a.Config.String("RECORDING_SEARCH", "on"); search {
+		case "on", "off":
+			srv.Connections.RecordingSearch = search == "on"
+		default:
+			a.Config.Fail("BASTION_RECORDING_SEARCH: on or off")
+		}
+		a.Go(func(ctx context.Context) { conns.IndexTextEvery(ctx, a.Logger) })
 	}
 	if srv.Inventory != nil {
 		srv.Inventory.Log = a.Logger
@@ -490,7 +513,7 @@ func setup(a *app.App, x ext.Extensions) error {
 			(&moduleapi.Handler{DB: db, Access: srv.Access, License: entitlements{srv.License}, Log: a.Logger,
 				Rotations: srv.Connections, Authz: srv.Authz, Inventory: srv.Inventory, Panic: srv.Panic, Roles: srv.Authz,
 				Version: srv.Version, Health: func(ctx context.Context) (string, map[string]string, bool) { return srv.Health(ctx) },
-				LicenseState: licenseSummary(srv.License)}).Register(internal)
+				LicenseState: licenseSummary(srv.License), Secrets: moduleSecrets(kv), PublicURL: publicURL}).Register(internal)
 		}
 		addr := a.Config.String("INTERNAL_ADDR", ":8443")
 		if err := mtls.ServeInternal(a, src, addr, internal, mtls.SSHGateway, mtls.DBGateway, mtls.Entry, mtls.Module); err != nil {
@@ -620,4 +643,13 @@ func pemCertificates(b []byte) bool {
 		n++
 	}
 	return n > 0 && len(bytes.TrimSpace(b)) == 0
+}
+
+// moduleSecrets is kv for the module API, nil without OpenBao (not a nil
+// *vault.KV in the interface).
+func moduleSecrets(kv *vault.KV) moduleapi.ModuleSecrets {
+	if kv == nil {
+		return nil
+	}
+	return kv
 }

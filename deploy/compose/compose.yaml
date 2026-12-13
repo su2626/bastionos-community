@@ -66,6 +66,10 @@ secrets:
     file: ./.secrets/internal-tls/ssh-gateway.key
   ssh_host_key:
     file: ./.secrets/ssh_host_ed25519_key
+  web_browser_tls_cert:
+    file: ./.secrets/internal-tls/web-browser.pem
+  web_browser_tls_key:
+    file: ./.secrets/internal-tls/web-browser.key
   db_gateway_tls_cert:
     file: ./.secrets/internal-tls/db-gateway.pem
   db_gateway_tls_key:
@@ -121,6 +125,14 @@ volumes:
   ssh-gateway-recordings:
   db-gateway-recordings:
 
+networks:
+  default:
+  # Web sessions (ADR-0125): the isolated browsers and the SSH gateway,
+  # nothing else. Internal: the browsers reach no other address, the
+  # only way out is the gateway's per-session proxy.
+  browser:
+    internal: true
+
 x-database-env: &database-env
   # Dev only: plain TCP inside the Compose network. Production requires
   # sslmode=verify-full (or verify-ca) and a dedicated runtime login role,
@@ -171,6 +183,10 @@ services:
       # Where users reach the console: the redirect URI of single sign-on
       # (ADR-0031). Empty: single sign-on is off.
       BASTION_PUBLIC_URL: ${BASTION_PUBLIC_URL:-}
+      # Search in recordings (ADR-0122): the text of terminal recordings
+      # is kept in PostgreSQL to be searched. off keeps none and refuses
+      # searches; then `recordings forget-text --apply` deletes what is kept.
+      BASTION_RECORDING_SEARCH: ${BASTION_RECORDING_SEARCH:-on}
       # Proxies whose X-Forwarded-For is believed (ADR-0096): the console's
       # nginx, the HTTPS front of compose.tls.yaml (Traefik writes its own
       # header, never the client's) and, in mode proxy, the operator's
@@ -315,7 +331,7 @@ services:
       # it is configured with (control plane, OpenBao, object storage,
       # NATS); these are the ones it is not. Add IP addresses, CIDRs or
       # host names of your own, comma-separated.
-      BASTION_TARGET_DENY: ${BASTION_TARGET_DENY:-postgres,valkey,web,ssh-gateway,db-gateway}
+      BASTION_TARGET_DENY: ${BASTION_TARGET_DENY:-postgres,valkey,web,ssh-gateway,db-gateway,web-browser}
       # The gateway's own addresses and the Docker host (ADR-0119).
       BASTION_TARGET_DENY_HOST: ${BASTION_TARGET_DENY_HOST:-true}
       BASTION_OPENBAO_AUTH_ROLE: bastionos-ssh-gateway
@@ -340,6 +356,10 @@ services:
       # .rdp file from the console. Without BASTION_SSH_RDP_TLS_CERT_FILE
       # and _KEY_FILE, a self-signed certificate derived from the host key.
       BASTION_SSH_RDP_ADDR: ":3389"
+      # Web interfaces as assets (ADR-0125): the isolated browsers, drawn
+      # by guacd like a VNC desktop. Empty: web sessions are refused.
+      BASTION_SSH_BROWSER_ADDR: ${BASTION_SSH_BROWSER_ADDR:-web-browser:4823}
+    networks: [default, browser]
     secrets:
       - internal_ca
       - {source: ssh_gateway_tls_cert, target: internal_tls_cert}
@@ -390,6 +410,39 @@ services:
     # its new namespace and desktops refused until `docker compose up -d`.
     depends_on:
       ssh-gateway: {condition: service_started, restart: true}
+
+  # Web interfaces as assets (ADR-0125): one Chromium per web session, on
+  # a virtual display the gateway hands guacd. Only on the internal
+  # `browser` network: every request goes through the gateway's
+  # per-session proxy, which opens the asset's origin and nothing else.
+  # The browsers' profiles live in /tmp (tmpfs) and end with the session.
+  web-browser:
+    <<: *hardened
+    image: ${BASTION_REGISTRY:-bastionos}/web-browser:${BASTION_VERSION:-dev}
+    build:
+      context: ../..
+      dockerfile: build/docker/web-browser.Dockerfile
+      args:
+        VERSION: ${BASTION_VERSION:-0.0.0-dev}
+    environment:
+      <<: *internal-tls-env
+      BASTION_BROWSER_ADDR: ":4823"
+      # Each browser takes 300 to 500 MB.
+      BASTION_BROWSER_MAX_SESSIONS: ${BASTION_BROWSER_MAX_SESSIONS:-8}
+    secrets:
+      - internal_ca
+      - {source: web_browser_tls_cert, target: internal_tls_cert}
+      - {source: web_browser_tls_key, target: internal_tls_key}
+    networks: [browser]
+    tmpfs: ["/tmp:mode=1777,size=2g"]
+    shm_size: 512m
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/service", "healthcheck"]
+      interval: 10s
+      timeout: 4s
+      start_period: 10s
+      retries: 3
+    stop_grace_period: 10s
 
   db-gateway:
     <<: *hardened

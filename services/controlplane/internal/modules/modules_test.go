@@ -4,9 +4,15 @@
 package modules
 
 import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 func TestParseURLs(t *testing.T) {
@@ -51,5 +57,40 @@ func TestComposeOverlayNamesEveryModule(t *testing.T) {
 		if _, ok := got[id]; !ok && id != SecurityIntelligence {
 			t.Errorf("%s missing from compose.premium.yaml", id)
 		}
+	}
+}
+
+// DoAs lets a 200 answer of the media type asked through; anything else
+// must still be JSON.
+func TestDoAs(t *testing.T) {
+	status, ctype, answer := http.StatusOK, "application/pdf", "%PDF-1.3"
+	var accept string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		accept = r.Header.Get("Accept")
+		w.Header().Set("Content-Type", ctype)
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(answer))
+	}))
+	t.Cleanup(srv.Close)
+	u, _ := url.Parse(srv.URL)
+	r := New(map[string]*url.URL{ComplianceCenter: u}, func(string) *http.Client { return srv.Client() })
+	c := Caller{Org: uuid.New(), User: uuid.New()}
+	res, err := r.DoAs(t.Context(), ComplianceCenter, http.MethodGet, "/x", nil, c, nil, "application/pdf")
+	if err != nil || res.Status != http.StatusOK || string(res.Body) != answer || res.ContentType != "application/pdf" ||
+		accept != "application/pdf, application/problem+json" {
+		t.Fatalf("got %+v %v %q", res, err, accept)
+	}
+	// Do asks for JSON: the same file is refused.
+	if _, err := r.Do(t.Context(), ComplianceCenter, http.MethodGet, "/x", nil, c, nil); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Do took a PDF: %v", err)
+	}
+	// A problem is still JSON; a file under another status is refused.
+	status, ctype, answer = http.StatusNotFound, "application/problem+json", `{"status":404}`
+	if res, err := r.DoAs(t.Context(), ComplianceCenter, http.MethodGet, "/x", nil, c, nil, "application/pdf"); err != nil || res.Status != http.StatusNotFound {
+		t.Fatalf("got %+v %v", res, err)
+	}
+	ctype, answer = "application/pdf", "%PDF"
+	if _, err := r.DoAs(t.Context(), ComplianceCenter, http.MethodGet, "/x", nil, c, nil, "application/pdf"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("a 404 PDF passed: %v", err)
 	}
 }

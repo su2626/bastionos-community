@@ -114,6 +114,9 @@ externalServices:
     # gateway presents to servers (ADR-0090).
     pkiMount: bastionos-pki
     pkiRole: db-client
+    # SSH mount whose per-organization authorities sign the ephemeral SSH
+    # certificates of certificate accounts (ADR-0120); "" turns them off.
+    sshMount: bastionos-ssh
 
 # Audit retention (ADR-0063): a CronJob purges the audit events older than
 # olderThan, once a day. It never purges an event an export destination has
@@ -157,6 +160,9 @@ internalTLS:
     dbGateway: ""
     # Identity "entry" (spiffe://<trustDomain>/entry), with relayEntry.
     relayEntry: ""
+    # Identity "web-browser" (spiffe://<trustDomain>/web-browser), with
+    # webBrowser.enabled.
+    webBrowser: ""
 
 # Metrics and tracing (EP-PLAT-02, docs/architecture/OBSERVABILITY.md).
 observability:
@@ -254,6 +260,11 @@ controlplane:
   # day the control plane reads BASTION_LATEST of the public installer
   # (https://, nothing about the installation in the request). false for a
   # cluster without Internet access: no outbound call at all.
+  # Search in recordings (ADR-0122): the text of terminal recordings is
+  # kept in PostgreSQL to be searched. false keeps none and refuses
+  # searches; `controlplane recordings forget-text --apply` then deletes
+  # what is kept.
+  recordingSearch: true
   updateCheck:
     enabled: true
     # Another copy of the installer (its BASTION_LATEST line), such as a
@@ -417,6 +428,29 @@ relayEntry:
   nodeSelector: {}
   tolerations: []
 
+
+# Web interfaces as assets (ADR-0125): one isolated Chromium per web session
+# (Proxmox, iDRAC, vCenter, firewalls...), drawn in the console like a VNC
+# desktop by the SSH gateway's guacd. Its own pod: with networkPolicy.enabled
+# it reaches nothing but the SSH gateway, whose per-session proxy opens the
+# asset's address and nothing else. Needs internalTLS.enabled with
+# internalTLS.secrets.webBrowser, and sshGateway.desktops.enabled.
+webBrowser:
+  enabled: false
+  replicas: 1
+  image:
+    repository: bastionos-web-browser
+    tag: ""
+  # Browsers running at once in a pod; each takes 300 to 500 MB.
+  maxSessions: 8
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {memory: 4Gi}
+  # The browsers' profiles and displays, gone with each session.
+  tmpSizeLimit: 2Gi
+  extraEnv: []
+  nodeSelector: {}
+  tolerations: []
 dbGateway:
   # One in Community (ADR-0114): a second instance waits, then fails.
   # Several replicas are the Enterprise images'.
@@ -639,7 +673,14 @@ premiumModules:
     tolerations: []
     extraEnv: []
   # Compliance Center: recertification campaigns and evidence (premium
-  # ADR-0005).
+  # ADR-0005), monthly compliance reports (premium ADR-0011). To send the
+  # reports, give the SMTP server in extraEnv, for example:
+  #   - {name: BASTION_SMTP_URL, value: "smtp://mail.example.com:587"}
+  #   - {name: BASTION_SMTP_FROM, value: "BastionOS <compliance@example.com>"}
+  #   - {name: BASTION_SMTP_USERNAME, value: "compliance@example.com"}
+  #   - name: BASTION_SMTP_PASSWORD
+  #     valueFrom: {secretKeyRef: {name: bastionos-smtp, key: password}}
+  #   - {name: BASTION_REPORT_RECIPIENT_DOMAINS, value: "example.com"}
   complianceCenter:
     enabled: false
     replicas: 2

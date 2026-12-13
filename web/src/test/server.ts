@@ -60,6 +60,7 @@ export const ORG: Schemas['Organization'] = {
   is_system: false,
   status: 'active',
   session_watermark: true,
+  guest_shares: 'control',
   created_at: '2026-11-17T10:00:00Z',
   updated_at: '2026-11-17T10:00:00Z',
 };

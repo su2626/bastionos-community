@@ -30,6 +30,7 @@ import (
 type ModuleForwarder interface {
 	Configured(id string) bool
 	Do(ctx context.Context, id, method, path string, query url.Values, c modules.Caller, body any) (modules.Response, error)
+	DoAs(ctx context.Context, id, method, path string, query url.Values, c modules.Caller, body any, accept string) (modules.Response, error)
 }
 
 // modulePermissions are the permissions a module is told the caller
@@ -90,6 +91,9 @@ type moduleCall struct {
 	need []authz.Permission
 	// ok: the statuses of the contract, passed through.
 	ok []int
+	// accept: the media type of a 200 answer that is a file rather than
+	// JSON (empty: JSON).
+	accept string
 }
 
 // forward checks the caller and the entitlement, then sends the call.
@@ -127,7 +131,7 @@ func (s *Server) forward(ctx context.Context, call moduleCall) (moduleAnswer, er
 			mc.Permissions = append(mc.Permissions, string(p))
 		}
 	}
-	res, err := s.Modules.Do(ctx, call.module, call.method, call.path, call.query, mc, call.body)
+	res, err := s.Modules.DoAs(ctx, call.module, call.method, call.path, call.query, mc, call.body, call.accept)
 	if errors.Is(err, modules.ErrUnavailable) {
 		s.Log.WarnContext(ctx, "premium module unavailable", "module", call.module, "error", err.Error())
 		return moduleUnavailable(), nil

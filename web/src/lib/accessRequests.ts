@@ -65,6 +65,16 @@ export function useAccessRequests(org: string, view: RequestView, status: Access
   });
 }
 
+/** One request, read when it is not in the list shown (a link). */
+export function useAccessRequest(org: string, id: string, enabled = true) {
+  return useQuery({
+    queryKey: ['access-requests', org, 'one', id],
+    queryFn: ({ signal }) => api<AccessRequest>('GET', `/orgs/${org}/access-requests/${id}`, undefined, signal),
+    enabled: enabled && org !== '' && id !== '',
+    retry: false,
+  });
+}
+
 /** The accounts the caller may ask access to, searched on the server. */
 export function useRequestTargets(org: string, q: string, enabled = true) {
   return useQuery({

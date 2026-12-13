@@ -8,7 +8,9 @@
 #   BASTION_OPENBAO_AUTH_MOUNT, BASTION_OPENBAO_KV_MOUNT, BASTION_OPENBAO_TRANSIT_MOUNT,
 #   BASTION_OPENBAO_TLS_SERVER_NAME,
 #   BASTION_OPENBAO_PKI_MOUNT (default bastionos-pki; set it empty to turn off
-#   database client certificates), BASTION_OPENBAO_PKI_ROLE (default db-client)
+#   database client certificates), BASTION_OPENBAO_PKI_ROLE (default db-client),
+#   BASTION_OPENBAO_SSH_MOUNT (default bastionos-ssh; set it empty to turn off
+#   SSH certificates, ADR-0120)
 # CA: put the PEM bundle that signs your OpenBao certificate in
 #   deploy/compose/.secrets/openbao_ca.pem (git-ignored). If OpenBao uses a
 #   publicly trusted certificate, copy that issuer's PEM there instead.
@@ -35,6 +37,7 @@ x-external-openbao: &external-openbao
   BASTION_OPENBAO_TLS_SERVER_NAME: ${BASTION_OPENBAO_TLS_SERVER_NAME:-}
   BASTION_OPENBAO_PKI_MOUNT: ${BASTION_OPENBAO_PKI_MOUNT-bastionos-pki}
   BASTION_OPENBAO_PKI_ROLE: ${BASTION_OPENBAO_PKI_ROLE:-db-client}
+  BASTION_OPENBAO_SSH_MOUNT: ${BASTION_OPENBAO_SSH_MOUNT-bastionos-ssh}
   BASTION_OPENBAO_APPROLE_ROLE_ID_FILE: /run/secrets/openbao_role_id
   BASTION_OPENBAO_APPROLE_SECRET_ID_FILE: /run/secrets/openbao_secret_id
 

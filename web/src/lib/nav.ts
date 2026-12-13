@@ -106,6 +106,7 @@ export function useSpaces(): NavSpace[] {
   const audit = has('audit:read', 'installation:audit:read');
   const policies = has('policies:read');
   const sessions = has('sessions:read');
+  const recordings = has('recordings:read', 'installation:audit:read');
   const license = permissions.has('installation:license:read');
   const branding = permissions.has('installation:branding:write');
   const auditExport = permissions.has('installation:audit-export:read');
@@ -231,6 +232,7 @@ export function useSpaces(): NavSpace[] {
     const trail = pick([
       sessions && { code: 'SES', label: 'rail.sessions', title: 'cls.sessions', icon: 'sessions', to: '/admin/sessions' },
       sessions && { code: 'CDE', label: 'rail.commands', title: 'cls.commands', icon: 'history', to: '/admin/commands' },
+      recordings && { code: 'RCH', label: 'rail.recordingSearch', title: 'cls.recordingSearch', icon: 'inspect', to: '/admin/recording-search' },
       audit && { code: 'JRN', label: 'rail.auditLog', title: 'cls.auditLog', icon: 'audit', to: '/admin/audit' },
       auditExport && { code: 'EXP', label: 'rail.auditExport', title: 'cls.auditExport', icon: 'audit', to: '/admin/audit-export' },
       security && { code: 'DET', label: 'rail.security', title: 'cls.security', icon: 'security', to: '/admin/security' },
@@ -251,7 +253,7 @@ export function useSpaces(): NavSpace[] {
 
 /** The space a path belongs to; none for pages shared by all (settings). */
 export function spaceOfPath(pathname: string): SpaceId | undefined {
-  if (pathname === '/admin/audit' || pathname === '/admin/audit-export' || pathname === '/admin/security' || pathname === '/admin/commands' || pathname.startsWith('/admin/sessions')) return 'audit';
+  if (pathname === '/admin/audit' || pathname === '/admin/audit-export' || pathname === '/admin/security' || pathname === '/admin/commands' || pathname === '/admin/recording-search' || pathname.startsWith('/admin/sessions')) return 'audit';
   if (pathname === '/admin' || pathname.startsWith('/admin/') || pathname === '/panic') return 'console';
   if (pathname === '/' || /^\/(terminal|connect|databases|desktops|adhoc|shares|requests|command-reviews|access-reviews)(\/|$)/.test(pathname)) return 'work';
   return undefined;

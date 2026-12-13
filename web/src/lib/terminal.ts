@@ -13,7 +13,7 @@ import type { Key } from './messages';
 export type TerminalTicket = Schemas['TerminalTicket'];
 
 /** Asks for a ticket for account@asset in org. */
-export function createTicket(org: string, account: string, asset: string, mode: 'ssh' | 'sftp' | 'rdp' | 'vnc' | 'sql' | 'telnet' = 'ssh'): Promise<TerminalTicket> {
+export function createTicket(org: string, account: string, asset: string, mode: 'ssh' | 'sftp' | 'rdp' | 'vnc' | 'sql' | 'telnet' | 'web' = 'ssh'): Promise<TerminalTicket> {
   return api<TerminalTicket>('POST', `/orgs/${org}/terminal-tickets`, mode === 'ssh' ? { account, asset } : { account, asset, mode });
 }
 

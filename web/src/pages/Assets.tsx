@@ -5,6 +5,7 @@ import { useRef, useState, type SyntheticEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { NodeTree } from '../components/NodeTree';
 import { NodesPanel } from '../components/Nodes';
+import { HypervisorImport } from './HypervisorImport';
 import { ZoneCombo } from '../components/ZoneCombo';
 import { ProtocolPorts } from '../components/ProtocolPorts';
 import { SecretFields } from '../components/SecretFields';
@@ -214,6 +215,7 @@ export function AssetsPage() {
   const filterRef = useRef<HTMLInputElement>(null);
   const creating = params.get('new') === '1' && canWrite;
   const editingNodes = params.get('nodes') === '1' && canWrite;
+  const importing = params.get('import') === '1' && canWrite;
   const debounced = useDebounced(q.trim(), 250);
   // The folder and the tags are in the address, so a link can carry them.
   const node = params.get('node') ?? '';
@@ -247,7 +249,7 @@ export function AssetsPage() {
   const next = assets.data?.next_cursor;
   const s = summary.data;
 
-  const setFlag = (flag: 'new' | 'nodes', on: boolean) => {
+  const setFlag = (flag: 'new' | 'nodes' | 'import', on: boolean) => {
     const p = new URLSearchParams(params);
     if (on) p.set(flag, '1');
     else p.delete(flag);
@@ -304,6 +306,9 @@ export function AssetsPage() {
             <button className="btn" type="button" aria-pressed={editingNodes} onClick={() => { setFlag('nodes', !editingNodes); }}>
               {t('nodes.manage')}
             </button>
+            <button className="btn" type="button" aria-pressed={importing} onClick={() => { setFlag('import', !importing); }}>
+              {t('assets.importHv')}
+            </button>
             <button className="btn pri" type="button" onClick={() => { setCreating(true); }}>
               + {t('assets.new')}
             </button>
@@ -322,6 +327,7 @@ export function AssetsPage() {
         <Gauge k={t('dash.nodes')} v={s ? fmt.number(s.nodes) : '·'} s={t('dash.nodesHint')} />
       </div>
       {editingNodes && <NodesPanel org={orgId} onClose={() => { setFlag('nodes', false); }} />}
+      {importing && <HypervisorImport org={orgId} onClose={() => { setFlag('import', false); }} />}
       {creating && (
         <NewAsset
           org={orgId}

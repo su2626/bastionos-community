@@ -91,6 +91,8 @@ type Caller struct {
 type Response struct {
 	Status int
 	Body   []byte
+	// ContentType: set when DoAs received the file it asked for.
+	ContentType string
 }
 
 // ErrUnavailable means the module is not configured, cannot be reached, or
@@ -128,6 +130,13 @@ func (r *Registry) Configured(id string) bool {
 // Do sends an operation to module id at path (below /module/v1) for c,
 // with body as JSON when it is not nil.
 func (r *Registry) Do(ctx context.Context, id, method, path string, query url.Values, c Caller, body any) (Response, error) {
+	return r.DoAs(ctx, id, method, path, query, c, body, "")
+}
+
+// DoAs is Do for an operation whose 200 answer is a file of media type
+// accept (such as application/pdf) rather than JSON; every other answer
+// is still JSON. An empty accept is Do.
+func (r *Registry) DoAs(ctx context.Context, id, method, path string, query url.Values, c Caller, body any, accept string) (Response, error) {
 	if !r.Configured(id) {
 		return Response{}, ErrUnavailable
 	}
@@ -151,7 +160,11 @@ func (r *Registry) Do(ctx context.Context, id, method, path string, query url.Va
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	req.Header.Set("Accept", "application/json")
+	if accept != "" {
+		req.Header.Set("Accept", accept+", application/problem+json")
+	} else {
+		req.Header.Set("Accept", "application/json")
+	}
 	req.Header.Set(HeaderOrg, c.Org.String())
 	req.Header.Set(HeaderUser, c.User.String())
 	req.Header.Set(HeaderUserName, url.QueryEscape(c.Username))
@@ -170,6 +183,9 @@ func (r *Registry) Do(ctx context.Context, id, method, path string, query url.Va
 	}
 	if res.StatusCode != http.StatusNoContent {
 		mt, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
+		if accept != "" && res.StatusCode == http.StatusOK && mt == accept {
+			return Response{Status: res.StatusCode, Body: b, ContentType: mt}, nil
+		}
 		if (mt != "application/json" && mt != "application/problem+json") || !json.Valid(b) {
 			return Response{}, fmt.Errorf("%w: answer of status %d is not JSON", ErrUnavailable, res.StatusCode)
 		}

@@ -167,6 +167,7 @@ func runPolicy(env app.CommandEnv, component string, allowSeal bool) int {
 		TransitMount: strings.Trim(env.Config.String("OPENBAO_TRANSIT_MOUNT", "bastionos-transit"), "/"),
 		PKIMount:     strings.Trim(env.Config.StringOrEmpty("OPENBAO_PKI_MOUNT", DefaultPKIMount), "/"),
 		PKIRole:      env.Config.String("OPENBAO_PKI_ROLE", DefaultPKIRole),
+		SSHMount:     strings.Trim(env.Config.StringOrEmpty("OPENBAO_SSH_MOUNT", DefaultSSHMount), "/"),
 		Namespace:    strings.Trim(env.Config.String("OPENBAO_NAMESPACE", ""), "/"),
 		AllowSeal:    allowSeal,
 	}
@@ -177,6 +178,9 @@ func runPolicy(env app.CommandEnv, component string, allowSeal bool) int {
 	}
 	if cfg.PKIMount != "" && (!validPath(cfg.PKIMount) || !roleRE.MatchString(cfg.PKIRole)) {
 		env.Config.Fail("invalid PKI mount or role %q, %q", cfg.PKIMount, cfg.PKIRole)
+	}
+	if cfg.SSHMount != "" && !validPath(cfg.SSHMount) {
+		env.Config.Fail("invalid SSH mount %q", cfg.SSHMount)
 	}
 	if cfg.Namespace != "" && !validPath(cfg.Namespace) {
 		env.Config.Fail("invalid namespace %q", cfg.Namespace)
