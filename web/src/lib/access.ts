@@ -152,6 +152,26 @@ export function accountsOf(asset: AccessAsset): AccessAccount[] {
   return [...seen.values()].sort((a, b) => a.username.localeCompare(b.username));
 }
 
+/** How long before its end the workspace shows when an access ends (ADR-0127). */
+export const ENDS_SOON_MS = 7 * 24 * 3600 * 1000;
+
+/**
+ * When the account's access on the asset ends, if it ends within a week:
+ * the latest end over its protocols, none when one of them never ends.
+ */
+export function endsSoon(asset: AccessAsset, accountId: string, now = Date.now()): string | undefined {
+  let latest: string | undefined;
+  for (const p of asset.access) {
+    const c = p.accounts.find((x) => x.id === accountId);
+    if (!c) continue;
+    if (!c.ends_at) return undefined;
+    if (!latest || Date.parse(c.ends_at) > Date.parse(latest)) latest = c.ends_at;
+  }
+  if (!latest) return undefined;
+  const left = Date.parse(latest) - now;
+  return left > 0 && left <= ENDS_SOON_MS ? latest : undefined;
+}
+
 /** What the account may open on the asset, the main way first. */
 export function openings(asset: AccessAsset, accountId: string): Opening[] {
   const out: Opening[] = [];

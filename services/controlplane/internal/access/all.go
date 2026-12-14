@@ -138,7 +138,7 @@ func (s *Store) All(ctx context.Context, org, user uuid.UUID, client netip.Addr,
 				continue
 			}
 			c := r.account
-			c.Actions = d.Actions
+			c.Actions, c.Ends = d.Actions, d.Ends
 			last := len(allowed) - 1
 			if last < 0 || allowed[last].ID != r.asset.ID {
 				a := r.asset

@@ -142,6 +142,7 @@ Full schema names are `bastionos.audit.<name>/v<version>`, for example
 | `auth.mfa.enrolled` / `auth.mfa.reset` | control plane | factor type |
 | `directory.sync.completed` / `directory.sync.failed` | control plane | directory_id, created, updated, disabled, conflicts |
 | `access.decision` | control plane | decision_id, allowed, reason, matched_policy_ids, actions (ADR-0024), command_policies (`id@version`, ADR-0034) |
+| `access.policy_ending` | control plane | an allow policy ends within a week, once per end (ADR-0127): target `access_policy_id`; name, valid_until, users and groups (IDs, at most 100 each); actor `system` |
 | `session.started` / `session.ended` | gateways | protocol, client, duration, bytes, reason |
 | `session.terminated` | control plane (administrator) | user, reason |
 | `recording.replayed` | control plane (viewer) | user, channel, recording_id |

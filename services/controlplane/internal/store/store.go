@@ -189,6 +189,15 @@ func (db *DB) InOrgAsOwner(ctx context.Context, org uuid.UUID, fn func(pgx.Tx) e
 	return db.tx(ctx, false, org.String(), fn)
 }
 
+// InSystemAsOwner runs fn in a transaction with no organization scope, as
+// the login role itself: for retention steps on global tables that the
+// application role may not delete from, such as console sessions. fn may
+// set the scope (bastionos.org_id, transaction-local) to read tenant
+// tables one organization at a time.
+func (db *DB) InSystemAsOwner(ctx context.Context, fn func(pgx.Tx) error) error {
+	return db.tx(ctx, false, "", fn)
+}
+
 func (db *DB) inTx(ctx context.Context, org string, fn func(pgx.Tx) error) error {
 	return db.tx(ctx, true, org, fn)
 }

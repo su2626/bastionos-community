@@ -32,6 +32,7 @@ import { OperationsPage } from './pages/Operations';
 import { SecurityPage } from './pages/Security';
 import { AuditExportPage } from './pages/AuditExport';
 import { SmsAlertsPage } from './pages/SmsAlerts';
+import { TasksPage } from './pages/Tasks';
 import { ConnectionsPage } from './pages/Connections';
 import { LivePage } from './pages/Live';
 import { SharesPage } from './pages/Shares';
@@ -164,6 +165,7 @@ export function App() {
               <Route path="audit-export" element={<AuditExportPage />} />
               <Route path="license" element={<LicensePage />} />
               <Route path="branding" element={<BrandingPage />} />
+              <Route path="tasks" element={<TasksPage />} />
               <Route path="operations" element={<OperationsPage />} />
               <Route path="sms-alerts" element={<SmsAlertsPage />} />
               <Route path="security" element={<SecurityPage />} />

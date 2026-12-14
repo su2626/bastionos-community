@@ -10,6 +10,7 @@ import {
   ACCESS_PAGE,
   accountsOf,
   defaultAccountOf,
+  endsSoon,
   kindName,
   KINDS,
   openings,
@@ -143,6 +144,8 @@ function Row({ asset, folder, t, issue, rdp, stores }: { asset: AccessAsset; fol
   const account = accounts.find((c) => c.id === chosen) ?? accounts[0];
   const ways = account ? openings(asset, account.id) : [];
   const protocols = asset.access.map((p) => p.protocol.toUpperCase()).join(' · ');
+  const ends = account ? endsSoon(asset, account.id) : undefined;
+  const df = useDateFormat();
   const pick = (id: string) => {
     setChosen(id);
     remember(asset.id, id);
@@ -159,6 +162,7 @@ function Row({ asset, folder, t, issue, rdp, stores }: { asset: AccessAsset; fol
           <span className="mono">{asset.address}</span>
           {folder && <span className="f">{folder}</span>}
           <span className="f">{protocols}</span>
+          {ends && <span className="work-ends" title={t('work.endsHint')}>{t('work.endsOn', { when: df.dateTime(ends) })}</span>}
         </div>
       </div>
       <div className="work-acct" role={accounts.length > 1 ? 'radiogroup' : undefined} aria-label={t('work.accountsOf', { asset: asset.name })}>

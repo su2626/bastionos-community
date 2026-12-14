@@ -143,6 +143,40 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
 
+  /system/tasks:
+    get:
+      tags: [system]
+      operationId: listBackgroundTasks
+      summary: The background tasks and their last run
+      description: |
+        Needs `installation:operations:read`. Every task the control plane
+        and its retention jobs run on a schedule (ADR-0128), in the order
+        the console shows them, each with its last run: when it started
+        and ended, whether it failed, how many items it handled, and its
+        counts of runs and failures since the installation began. A task
+        with no run (`ran` false) is turned off, not configured, or not due
+        yet. `late` marks a task that has not ended a run for more than
+        twice its interval and five minutes. Read-only: tasks run on their
+        own.
+      x-bastionos-status: implemented
+      responses:
+        "200":
+          description: The tasks.
+          headers:
+            Cache-Control: {$ref: "#/components/headers/NoStore"}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: "#/components/schemas/BackgroundTask"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+
   /system/license:
     get:
       tags: [license]
@@ -8552,6 +8586,30 @@ components:
           format: date-time
           description: The last successful check.
 
+    BackgroundTask:
+      type: object
+      additionalProperties: false
+      required: [name, every_seconds, ran, late, runs, failures]
+      properties:
+        name:
+          type: string
+          description: The task (ADR-0128).
+          enum: [audit_checkpoints, directory_sync, lost_connections, unreported_rotations, command_review_expiry,
+            recording_text_index, access_end_notice, module_grant_purge, update_check, audit_retention, recording_retention]
+        every_seconds: {type: integer, minimum: 1, description: "How often it runs."}
+        ran: {type: boolean, description: "Whether a run was ever recorded."}
+        late: {type: boolean}
+        last_started_at: {type: string, format: date-time}
+        last_ended_at: {type: string, format: date-time}
+        last_outcome:
+          type: string
+          enum: [ok, failed]
+        last_count: {type: integer, format: int64, minimum: 0, description: "What the last run handled: rows, events, connections, directories."}
+        last_failure_at: {type: string, format: date-time}
+        last_error: {type: string, maxLength: 300, description: "The message of the last failure, for administrators."}
+        runs: {type: integer, format: int64, minimum: 0}
+        failures: {type: integer, format: int64, minimum: 0}
+
     LoginRequest:
       type: object
       additionalProperties: false
@@ -13143,6 +13201,13 @@ components:
           type: array
           minItems: 1
           items: {$ref: "#/components/schemas/PolicyAction"}
+        ends_at:
+          type: string
+          format: date-time
+          description: |
+            When this access ends: the latest end (`valid_until`) of the
+            policies that grant it (ADR-0127). Absent when one of them has
+            no end. The console shows it when it is less than a week away.
 
     MyTargetNode:
       type: object

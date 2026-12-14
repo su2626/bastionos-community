@@ -437,7 +437,7 @@ func (s *Server) ListMyTargets(ctx context.Context, req apigen.ListMyTargetsRequ
 				actions = append(actions, apigen.PolicyAction(x))
 			}
 			accounts = append(accounts, apigen.MyTargetAccount{Id: c.ID, Username: c.Username, CredentialType: apigen.CredentialType(c.CredentialType),
-				Privileged: c.Privileged, Actions: actions})
+				Privileged: c.Privileged, Actions: actions, EndsAt: c.Ends})
 		}
 		out.Assets = append(out.Assets, apigen.MyTargetAsset{Id: a.ID, Name: a.Name, Address: a.Address, Platform: a.Platform,
 			NodeId: nilIfZero(a.Node), SshPort: a.Port, Tags: a.Tags, Accounts: accounts, Protocols: &a.Protocols})
@@ -514,7 +514,7 @@ func (s *Server) ListMyAccess(ctx context.Context, req apigen.ListMyAccessReques
 					actions = append(actions, apigen.PolicyAction(act))
 				}
 				accounts = append(accounts, apigen.MyTargetAccount{Id: c.ID, Username: c.Username, CredentialType: apigen.CredentialType(c.CredentialType),
-					Privileged: c.Privileged, Actions: actions})
+					Privileged: c.Privileged, Actions: actions, EndsAt: c.Ends})
 			}
 			protocols = append(protocols, apigen.MyAccessProtocol{Protocol: pr.Protocol, Port: pr.Port, Accounts: accounts})
 		}

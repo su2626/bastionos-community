@@ -48,6 +48,7 @@ import (
 	"github.com/su2626/bastionos/services/controlplane/internal/audit"
 	"github.com/su2626/bastionos/services/controlplane/internal/iam"
 	"github.com/su2626/bastionos/services/controlplane/internal/store"
+	"github.com/su2626/bastionos/services/controlplane/internal/tasks"
 )
 
 // Flavors: the kind of directory server, which sets the default attribute
@@ -393,6 +394,8 @@ func SecretPath(org, id uuid.UUID) string {
 
 // Store is the directory repository and sync engine.
 type Store struct {
+	// Tasks records the scheduler's passes (ADR-0128).
+	Tasks *tasks.Recorder
 	db    *store.DB
 	iam   *iam.Store
 	Vault Vault

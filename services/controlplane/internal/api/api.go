@@ -54,6 +54,7 @@ import (
 	"github.com/su2626/bastionos/services/controlplane/internal/scim"
 	"github.com/su2626/bastionos/services/controlplane/internal/smsalert"
 	"github.com/su2626/bastionos/services/controlplane/internal/sso"
+	"github.com/su2626/bastionos/services/controlplane/internal/tasks"
 	"github.com/su2626/bastionos/services/controlplane/internal/updates"
 )
 
@@ -70,6 +71,8 @@ type HealthFunc func(ctx context.Context) (status string, checks map[string]stri
 
 // Server implements the generated strict server interface.
 type Server struct {
+	// Tasks reads the background tasks (ADR-0128); nil without a database.
+	Tasks   *tasks.Recorder
 	Service string
 	Version string
 	Health  HealthFunc

@@ -33,6 +33,7 @@ import (
 	"github.com/su2626/bastionos/services/controlplane/internal/maskpolicy"
 	"github.com/su2626/bastionos/services/controlplane/internal/panicmode"
 	"github.com/su2626/bastionos/services/controlplane/internal/store"
+	"github.com/su2626/bastionos/services/controlplane/internal/tasks"
 )
 
 // Audit schemas of this package.
@@ -323,6 +324,8 @@ type Wrapper interface {
 
 // Service decides and records connections.
 type Service struct {
+	// Tasks records the passes of the background loops (ADR-0128).
+	Tasks  *tasks.Recorder
 	db     *store.DB
 	iam    *iam.Store
 	access *access.Store

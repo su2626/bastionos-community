@@ -6,10 +6,13 @@ package directory
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/su2626/bastionos/services/controlplane/internal/tasks"
 )
 
 // tick is how often the scheduler looks for directories due.
@@ -66,13 +69,18 @@ func (s *Store) Schedule(ctx context.Context) {
 			return
 		case <-t.C:
 		}
+		started := time.Now()
 		list, err := s.due(ctx)
 		if err != nil {
 			if ctx.Err() == nil {
 				s.log(ctx, "listing directories due failed", "error", err)
 			}
+			s.Tasks.Done(ctx, tasks.DirectorySync, started, 0, err)
 			continue
 		}
+		// The pass fails when a directory's run failed; each run keeps
+		// its own error on the directory's page.
+		ran, failed := 0, 0
 		for _, d := range list {
 			if ctx.Err() != nil {
 				return
@@ -81,10 +89,19 @@ func (s *Store) Schedule(ctx context.Context) {
 			switch {
 			case errors.Is(err, ErrBusy), errors.Is(err, ErrDisabled), errors.Is(err, ErrNotFound):
 			case err != nil:
+				failed++
 				s.log(ctx, "scheduled directory run failed", "directory", d[1].String(), "error", err)
 			case run.Status != RunOK:
+				failed++
 				s.log(ctx, "scheduled directory run did not succeed", "directory", d[1].String(), "error", run.Error)
+			default:
+				ran++
 			}
 		}
+		var passErr error
+		if failed > 0 {
+			passErr = fmt.Errorf("%d of %d directories due did not synchronize: see their runs", failed, len(list))
+		}
+		s.Tasks.Done(ctx, tasks.DirectorySync, started, ran, passErr)
 	}
 }

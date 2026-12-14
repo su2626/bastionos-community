@@ -44,12 +44,13 @@ This repository is **BastionOS Community**: free and open source, under the
 |---|---|
 | Sign-in | local accounts, TOTP and passkeys (MFA for everyone), LDAP and Active Directory with user and group sync and high availability, predefined roles |
 | Inventory | unlimited assets in searchable trees, import of the VMs of Proxmox VE, vCenter or ESXi, accounts whose secrets are write-only in OpenBao, manual and scheduled rotation, zones and jump hosts |
-| Access | access rules (deny wins), command rules (alert, block, review), approval requests, ad hoc commands, panic mode |
+| Access | access rules (deny wins) with an end date announced a week ahead, command rules (alert, block, review), approval requests, ad hoc commands, panic mode |
 | SSH | gateway for OpenSSH clients and the web terminal, SFTP/SCP, Telnet devices, short-lived SSH certificates signed by OpenBao (no secret stored), recordings, command records, session sharing with users or with a guest by link |
 | Databases | native proxy for PostgreSQL, MySQL/MariaDB, ClickHouse, MongoDB, Redis/Valkey and Kubernetes; a SQL workbench in the browser with column masking and exports |
 | Desktops | RDP and VNC in the browser and from native RDP clients |
 | Web interfaces | admin pages (Proxmox, iDRAC/iLO, vCenter, firewalls, NAS) opened in an isolated browser, credentials filled in for the user, recorded like a desktop |
 | Audit | a signed audit chain kept locally, with search and retention; full-text search in recorded sessions, replay from the moment found |
+| Operations | a page of the background tasks (sync, checkpoints, retention, indexing) with their last run, failures and errors |
 | Deployment | Docker Compose, Helm, an air-gapped bundle, backup and restore |
 
 Community covers one organization on one node. The **Enterprise** editions

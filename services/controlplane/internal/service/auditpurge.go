@@ -15,7 +15,9 @@ import (
 	"github.com/su2626/bastionos/libs/go/platform/app"
 	"github.com/su2626/bastionos/libs/go/platform/openbao"
 	"github.com/su2626/bastionos/services/controlplane/internal/audit"
+	"github.com/su2626/bastionos/services/controlplane/internal/auth"
 	"github.com/su2626/bastionos/services/controlplane/internal/store"
+	"github.com/su2626/bastionos/services/controlplane/internal/tasks"
 	"github.com/su2626/bastionos/services/controlplane/internal/vault"
 )
 
@@ -101,11 +103,15 @@ func runAuditPurge(ctx context.Context, env app.CommandEnv, args []string) int {
 			env.Logger.Error("audit purge failed", "error", err.Error())
 			return 1
 		}
+		sessionsOK := purgeConsoleSessions(ctx, env, db, *orgSlug, keep, *apply)
 		if code := writeJSON(env.Stdout, out); code != 0 {
 			return code
 		}
 		if failed {
 			return 3
+		}
+		if !sessionsOK {
+			return 1
 		}
 		return 0
 	}
@@ -114,9 +120,27 @@ func runAuditPurge(ctx context.Context, env app.CommandEnv, args []string) int {
 		// A failed run is logged and tried again at the next interval: the
 		// schedule keeps going, and nothing is purged from a chain that does
 		// not verify.
-		out, _, err := purgeWithOpenBao(ctx, env, db, baoCfg, *orgSlug, keep, *apply)
+		started := time.Now()
+		out, failed, err := purgeWithOpenBao(ctx, env, db, baoCfg, *orgSlug, keep, *apply)
 		if err != nil && ctx.Err() == nil {
 			env.Logger.Error("audit purge failed", "error", err.Error())
+		}
+		if *apply {
+			purged := 0
+			for _, p := range out {
+				purged += int(p.Purged)
+			}
+			runErr := err
+			if runErr == nil && failed {
+				runErr = errors.New("an audit chain does not verify: nothing purged from it, see the log")
+			}
+			// Console sessions follow the audit retention (ADR-0126).
+			if !purgeConsoleSessions(ctx, env, db, *orgSlug, keep, *apply) && runErr == nil {
+				runErr = errors.New("console sessions not purged, see the log")
+			}
+			tasks.New(db, env.Logger).Done(ctx, tasks.AuditRetention, started, purged, runErr)
+		} else {
+			purgeConsoleSessions(ctx, env, db, *orgSlug, keep, *apply)
 		}
 		for _, p := range out {
 			switch {
@@ -127,12 +151,34 @@ func runAuditPurge(ctx context.Context, env app.CommandEnv, args []string) int {
 					"cut", p.Cut, "purged", p.Purged, "due", p.Due, "held_by", p.HeldBy)
 			}
 		}
+		purgeConsoleSessions(ctx, env, db, *orgSlug, keep, *apply)
 		select {
 		case <-ctx.Done():
 			return 0
 		case <-time.After(*repeat):
 		}
 	}
+}
+
+// purgeConsoleSessions removes, with the audit events, the console
+// sessions that ended before the same cut (ADR-0126): they are the
+// trail of sign-ins and follow the audit retention. Sessions belong to the
+// installation, not to an organization: a purge of one organization
+// (--org) leaves them. It reports on the log and returns false on a
+// failure.
+func purgeConsoleSessions(ctx context.Context, env app.CommandEnv, db *store.DB, slug string, keep time.Duration, apply bool) bool {
+	if slug != "" {
+		return true
+	}
+	p, err := auth.PurgeSessions(ctx, db, time.Now().Add(-keep), apply)
+	if err != nil {
+		if ctx.Err() == nil {
+			env.Logger.Error("console sessions not purged", "error", err.Error())
+		}
+		return false
+	}
+	env.Logger.Info("console sessions purge", "applied", apply, "due", p.Due, "kept", p.Kept, "purged", p.Purged)
+	return true
 }
 
 // purgeWithOpenBao logs in to OpenBao, so that a schedule never runs on an

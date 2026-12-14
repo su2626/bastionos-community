@@ -57,6 +57,7 @@ import (
 	"github.com/su2626/bastionos/services/controlplane/internal/radius"
 	"github.com/su2626/bastionos/services/controlplane/internal/sso"
 	"github.com/su2626/bastionos/services/controlplane/internal/store"
+	"github.com/su2626/bastionos/services/controlplane/internal/tasks"
 	"github.com/su2626/bastionos/services/controlplane/internal/updates"
 	"github.com/su2626/bastionos/services/controlplane/internal/vault"
 )
@@ -127,11 +128,14 @@ func licenseSummary(l *licensing.Store) moduleapi.LicenseState {
 }
 
 // purgeGrantsEvery purges ended module grants at start and then hourly.
-func purgeGrantsEvery(ctx context.Context, grants *access.Store, log *slog.Logger) {
+func purgeGrantsEvery(ctx context.Context, grants *access.Store, recorder *tasks.Recorder, log *slog.Logger) {
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
 	for {
-		if n, err := grants.PurgeEndedGrants(ctx, time.Now().Add(-access.GrantPurgeAfter)); err != nil && ctx.Err() == nil {
+		started := time.Now()
+		n, err := grants.PurgeEndedGrants(ctx, started.Add(-access.GrantPurgeAfter))
+		recorder.Done(ctx, tasks.ModuleGrants, started, n, err)
+		if err != nil && ctx.Err() == nil {
 			log.WarnContext(ctx, "module grants not purged", "error", err.Error())
 		} else if n > 0 {
 			log.InfoContext(ctx, "ended module grants purged", "count", n)
@@ -334,7 +338,16 @@ func setup(a *app.App, x ext.Extensions) error {
 		srv.Inventory.Admit = srv.License.AdmitAsset
 		srv.Features = srv.License
 		srv.Panic = panicmode.New(db)
+		// Background tasks record their passes for the console (ADR-0128).
+		recorder := tasks.New(db, a.Logger)
+		srv.Tasks = recorder
+		srv.Updates.Tasks = recorder
 		srv.Access = access.New(db)
+		srv.Access.Tasks = recorder
+		// Access policies that end within a week are announced once
+		// (ADR-0127).
+		policies := srv.Access
+		a.Go(func(ctx context.Context) { policies.AnnounceEndingEvery(ctx, a.Logger.WarnContext) })
 		srv.CommandPolicies = commandpolicy.New(db)
 		srv.MaskingPolicies = maskpolicy.New(db)
 		a.Health.Register("database", func(ctx context.Context) error {
@@ -401,6 +414,7 @@ func setup(a *app.App, x ext.Extensions) error {
 		// LDAP and Active Directory synchronization (EP-IAM-04, ADR-0029):
 		// bind passwords in OpenBao; scheduled runs in the background.
 		srv.Directories = directory.New(db)
+		srv.Directories.Tasks = srv.Tasks
 		if kv != nil {
 			srv.Directories.Vault = kv
 		}
@@ -424,13 +438,14 @@ func setup(a *app.App, x ext.Extensions) error {
 			signer, anchors := vault.NewCheckpointSigner(bao), vault.NewCheckpointAnchors(bao)
 			srv.AuditKeys, srv.AuditAnchors = signer, anchors
 			cp := audit.NewCheckpointer(db, signer, anchors)
-			cp.Every, cp.Log = every, a.Logger.WarnContext
+			cp.Every, cp.Log, cp.Tasks = every, a.Logger.WarnContext, srv.Tasks
 			a.Go(cp.Run)
 		}
 		// The audit export to log platforms (ADR-0050) is the Enterprise
 		// build's (ADR-0098): its Setup sets srv.AuditExport.
 		// Connections through the gateways (EP-SSH-01, EP-SSH-05).
 		srv.Connections = connect.New(db, srv.Inventory)
+		srv.Connections.Tasks = srv.Tasks
 		srv.Connections.Permissions = srv.Authz
 		if kv != nil {
 			srv.Connections.Vault = kv
@@ -522,8 +537,8 @@ func setup(a *app.App, x ext.Extensions) error {
 	}
 	if db != nil {
 		// Ended module grants are purged a week after their end.
-		grants := srv.Access
-		a.Go(func(ctx context.Context) { purgeGrantsEvery(ctx, grants, a.Logger) })
+		grants, recorder := srv.Access, srv.Tasks
+		a.Go(func(ctx context.Context) { purgeGrantsEvery(ctx, grants, recorder, a.Logger) })
 	}
 	srv.Health = func(ctx context.Context) (string, map[string]string, bool) {
 		rep, ready := a.Health.Evaluate(ctx)

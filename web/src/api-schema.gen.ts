@@ -55,6 +55,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/system/tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The background tasks and their last run
+         * @description Needs `installation:operations:read`. Every task the control plane
+         *     and its retention jobs run on a schedule (ADR-0128), in the order
+         *     the console shows them, each with its last run: when it started
+         *     and ended, whether it failed, how many items it handled, and its
+         *     counts of runs and failures since the installation began. A task
+         *     with no run (`ran` false) is turned off, not configured, or not due
+         *     yet. `late` marks a task that has not ended a run for more than
+         *     twice its interval and five minutes. Read-only: tasks run on their
+         *     own.
+         */
+        get: operations["listBackgroundTasks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/system/license": {
         parameters: {
             query?: never;
@@ -5887,6 +5915,37 @@ export interface components {
              */
             checked_at?: string;
         };
+        BackgroundTask: {
+            /**
+             * @description The task (ADR-0128).
+             * @enum {string}
+             */
+            name: "audit_checkpoints" | "directory_sync" | "lost_connections" | "unreported_rotations" | "command_review_expiry" | "recording_text_index" | "access_end_notice" | "module_grant_purge" | "update_check" | "audit_retention" | "recording_retention";
+            /** @description How often it runs. */
+            every_seconds: number;
+            /** @description Whether a run was ever recorded. */
+            ran: boolean;
+            late: boolean;
+            /** Format: date-time */
+            last_started_at?: string;
+            /** Format: date-time */
+            last_ended_at?: string;
+            /** @enum {string} */
+            last_outcome?: "ok" | "failed";
+            /**
+             * Format: int64
+             * @description What the last run handled: rows, events, connections, directories.
+             */
+            last_count?: number;
+            /** Format: date-time */
+            last_failure_at?: string;
+            /** @description The message of the last failure, for administrators. */
+            last_error?: string;
+            /** Format: int64 */
+            runs: number;
+            /** Format: int64 */
+            failures: number;
+        };
         LoginRequest: {
             username: string;
             password: string;
@@ -9132,6 +9191,13 @@ export interface components {
             credential_type: components["schemas"]["CredentialType"];
             privileged: boolean;
             actions: components["schemas"]["PolicyAction"][];
+            /**
+             * Format: date-time
+             * @description When this access ends: the latest end (`valid_until`) of the
+             *     policies that grant it (ADR-0127). Absent when one of them has
+             *     no end. The console shows it when it is less than a week away.
+             */
+            ends_at?: string;
         };
         MyTargetNode: {
             id: components["schemas"]["UUID"];
@@ -10182,6 +10248,31 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpdateCheck"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    listBackgroundTasks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The tasks. */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["NoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["BackgroundTask"][];
+                    };
                 };
             };
             401: components["responses"]["Unauthorized"];

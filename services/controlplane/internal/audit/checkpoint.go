@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/su2626/bastionos/services/controlplane/internal/store"
+	"github.com/su2626/bastionos/services/controlplane/internal/tasks"
 )
 
 // Checkpoints (EP-AUD-04, ADR-0054): at a regular interval, the hash of
@@ -98,7 +99,9 @@ type Checkpointer struct {
 	Anchors Anchors // nil: no rollback check (tests)
 	Every   time.Duration
 	Log     func(ctx context.Context, msg string, args ...any)
-	now     func() time.Time
+	// Tasks records the passes (ADR-0128).
+	Tasks *tasks.Recorder
+	now   func() time.Time
 }
 
 // NewCheckpointer returns a checkpointer signing with s every
@@ -112,7 +115,10 @@ func (c *Checkpointer) Run(ctx context.Context) {
 	t := time.NewTicker(c.Every)
 	defer t.Stop()
 	for {
-		if _, err := c.Pass(ctx); err != nil && ctx.Err() == nil && c.Log != nil {
+		started := time.Now()
+		n, err := c.Pass(ctx)
+		c.Tasks.Done(ctx, tasks.AuditCheckpoints, started, n, err)
+		if err != nil && ctx.Err() == nil && c.Log != nil {
 			c.Log(ctx, "signing audit checkpoints failed", "error", err.Error())
 		}
 		select {

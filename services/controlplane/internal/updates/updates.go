@@ -34,6 +34,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/su2626/bastionos/services/controlplane/internal/tasks"
 )
 
 // DefaultURL is the public installer, whose BASTION_LATEST is the latest
@@ -128,6 +130,8 @@ type Checker struct {
 	// Client does the request; its timeout bounds a check.
 	Client *http.Client
 	Log    *slog.Logger
+	// Tasks records the checks (ADR-0128).
+	Tasks *tasks.Recorder
 
 	mu   sync.Mutex
 	last Report
@@ -171,7 +175,10 @@ func (c *Checker) Run(ctx context.Context) {
 			return
 		case <-time.After(wait):
 		}
-		if err := c.Check(ctx); err != nil {
+		started := time.Now()
+		err := c.Check(ctx)
+		c.Tasks.Done(ctx, tasks.UpdateCheck, started, 0, err)
+		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}

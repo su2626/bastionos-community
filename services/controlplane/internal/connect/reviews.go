@@ -18,6 +18,7 @@ import (
 	"github.com/su2626/bastionos/libs/go/platform/cmdpolicy"
 	"github.com/su2626/bastionos/services/controlplane/internal/audit"
 	"github.com/su2626/bastionos/services/controlplane/internal/iam"
+	"github.com/su2626/bastionos/services/controlplane/internal/tasks"
 )
 
 // Command reviews (ADR-0076). A command policy whose action is review
@@ -566,7 +567,10 @@ func (s *Service) ExpireReviewsEvery(ctx context.Context, log func(ctx context.C
 			return
 		case <-t.C:
 		}
-		if _, err := s.ExpireReviews(ctx); err != nil && ctx.Err() == nil {
+		started := time.Now()
+		n, err := s.ExpireReviews(ctx)
+		s.Tasks.Done(ctx, tasks.CommandReviews, started, n, err)
+		if err != nil && ctx.Err() == nil {
 			log(ctx, "expiring command reviews failed", "error", err.Error())
 		}
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/su2626/bastionos/libs/go/platform/cmdpolicy"
 	"github.com/su2626/bastionos/services/controlplane/internal/audit"
 	"github.com/su2626/bastionos/services/controlplane/internal/iam"
+	"github.com/su2626/bastionos/services/controlplane/internal/tasks"
 )
 
 // Search in session recordings (ADR-0122). The control plane extracts
@@ -103,7 +104,9 @@ func (s *Service) IndexTextEvery(ctx context.Context, log *slog.Logger) {
 	t := time.NewTicker(textTick)
 	defer t.Stop()
 	for {
+		started := time.Now()
 		n, err := s.IndexText(ctx)
+		s.Tasks.Done(ctx, tasks.RecordingText, started, n, err)
 		if err != nil && ctx.Err() == nil {
 			log.WarnContext(ctx, "recording text not indexed", "error", err.Error())
 		}

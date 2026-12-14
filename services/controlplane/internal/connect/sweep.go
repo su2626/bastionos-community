@@ -9,6 +9,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/su2626/bastionos/services/controlplane/internal/tasks"
 )
 
 // ReasonGatewayLost ends a connection whose gateway stopped reporting it
@@ -123,12 +125,14 @@ func (s *Service) SweepLostEvery(ctx context.Context, lostAfter time.Duration, l
 			return
 		case <-t.C:
 		}
+		started := time.Now()
 		after := lostAfter
 		if s.GatewayLossLimit != nil {
 			limit, err := s.GatewayLossLimit(ctx)
 			if err != nil {
 				// Not knowing how long the gateways wait, end nothing.
 				log(ctx, "looking for lost connections skipped: the gateway loss limit is unknown", "error", err.Error())
+				s.Tasks.Done(ctx, tasks.LostConnections, started, 0, err)
 				continue
 			}
 			if after = LostAfterWith(lostAfter, limit); after <= 0 {
@@ -136,6 +140,7 @@ func (s *Service) SweepLostEvery(ctx context.Context, lostAfter time.Duration, l
 			}
 		}
 		n, err := s.SweepLost(ctx, after)
+		s.Tasks.Done(ctx, tasks.LostConnections, started, n, err)
 		if n > 0 {
 			log(ctx, "connections no gateway reports any more were ended", "count", n, "reason", ReasonGatewayLost)
 		}
@@ -156,7 +161,9 @@ func (s *Service) SweepRotationsEvery(ctx context.Context, log func(ctx context.
 			return
 		case <-t.C:
 		}
+		started := time.Now()
 		n, err := s.SweepRotations(ctx)
+		s.Tasks.Done(ctx, tasks.UnreportedRotations, started, n, err)
 		if n > 0 {
 			log(ctx, "password rotations nobody reported were ended", "count", n)
 		}

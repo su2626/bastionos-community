@@ -23,7 +23,7 @@ A policy is a typed record of one organization:
 | `targets` | Nodes (every asset below them, at any depth), assets (every account on them) and accounts; at least one, at most 100. |
 | `protocols` | Protocols it applies to (`ssh`, `rdp`…); empty for all. |
 | `source_cidrs` | Client networks it applies to (IPv4 or IPv6, normalized: `10.1.2.3/8` is stored as `10.0.0.0/8`, and an IPv4-mapped network `::ffff:10.0.0.0/104` as `10.0.0.0/8`); empty for any. An IPv4 client matches a network that contains its address in either notation (`a.b.c.d` or `::ffff:a.b.c.d`). |
-| `valid_from`, `valid_until` | Validity window (until is exclusive): time-bound access. |
+| `valid_from`, `valid_until` | Validity window (until is exclusive): time-bound access. A week before `valid_until`, an active allow is announced once (ADR-0127): audit event `access.policy_ending`, and "My access" shows each member the date. |
 | `time_zone`, `schedule` | Weekly windows (`days`, `start`, `end` as `HH:MM`, end up to `24:00`) in an IANA time zone (default `UTC`); empty for any time. A night shift is two windows. |
 | `actions` | What an allow grants, or what a deny takes away ([ADR-0024](../adr/0024-policy-actions.md)): `connect` (shells and commands), `download` (reading files over SFTP), `export` (downloading tables from the SQL workbench, [ADR-0093](../adr/0093-workbench-exports.md)), `upload` (sending and changing files over SFTP). At least one. Written without any: `connect` for an allow, all four for a deny. |
 

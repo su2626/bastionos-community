@@ -47,6 +47,16 @@ Each purge adds an `admin.audit_retention.purged` event to the chain, with
 the first event kept and the number of events removed. Export destinations
 receive it too.
 
+## Console sessions
+
+The same job removes the console sessions that ended before the cut
+([ADR-0126](../adr/0126-console-session-retention.md)): signed out,
+revoked, or past their lifetime or idle limit. A session still named by a
+terminal ticket, an ad hoc run, a live view or a share join is kept. This
+happens only when no `--org` is given, since sessions belong to the
+installation. Each run logs one line, `console sessions purge`, with
+`due`, `kept` and `purged`. With retention off, every session is kept.
+
 ## Requirements
 
 - **Signing.** Checkpoints must be signed: OpenBao must be configured,

@@ -10,6 +10,34 @@ How to cut a version: [docs/deployment/RELEASING.md](docs/deployment/RELEASING.m
 
 ## [Unreleased]
 
+## [1.5.10] - 2026-12-14
+
+Three additions. Migrations 0094 and 0095, applied at the upgrade.
+
+### Added
+- Background tasks page (ADR-0128, every edition): Console > System >
+  Background tasks lists what BastionOS runs on its own (audit
+  checkpoints, directory runs, lost connections, unreported rotations,
+  expired command reviews, recording indexing, access end notice, module
+  grant purge, update check, audit and recording retention) with the
+  state, time and duration of the last run, what it handled, runs,
+  failures and the last error. A task that stopped shows as late.
+  Installation administrators and auditors see it
+  (`GET /api/v1/system/tasks`).
+- Notice before an access ends (ADR-0127, Community): a week before an
+  access policy's end date, the control plane audits
+  `access.policy_ending` once, with the users and groups it grants, for
+  export destinations and alerts to pick up; if the end moves, it is
+  announced again. "My access" shows each member "Access until <date>"
+  on the accounts whose access ends within a week.
+
+### Changed
+- Console sessions that ended (sign-out, revocation, lifetime or idle
+  limit) are now removed by the daily audit retention job, after the same
+  duration as audit events (400 days by default), instead of being kept
+  forever (ADR-0126). Sessions still named by an ad hoc run, a live view,
+  a share join or a terminal ticket are kept. No new setting.
+
 ## [1.5.9] - 2026-12-13
 
 Seven new features. Migrations 0090 to 0093, applied at the upgrade. A new

@@ -13,6 +13,7 @@ import (
 	"github.com/su2626/bastionos/libs/go/platform/objectstore"
 	"github.com/su2626/bastionos/services/controlplane/internal/connect"
 	"github.com/su2626/bastionos/services/controlplane/internal/store"
+	"github.com/su2626/bastionos/services/controlplane/internal/tasks"
 )
 
 // RecordingsCommand is "recordings purge" (ADR-0082): the retention of
@@ -110,9 +111,22 @@ func runRecordings(ctx context.Context, env app.CommandEnv, args []string) int {
 	env.Logger.Info("recording retention scheduled", "older_than", *olderThan, "repeat", repeat.String(), "apply", *apply)
 	for {
 		// A failed run is logged and tried again at the next interval.
-		out, err := purgeRecordings(ctx, db, objects, *orgSlug, time.Now().Add(-keep), *apply)
+		started := time.Now()
+		out, err := purgeRecordings(ctx, db, objects, *orgSlug, started.Add(-keep), *apply)
 		if err != nil && ctx.Err() == nil {
 			env.Logger.Error("recordings purge failed", "error", err.Error())
+		}
+		purged, refused := 0, 0
+		for _, p := range out {
+			purged += int(p.Purged)
+			refused += int(p.Refused)
+		}
+		if *apply {
+			runErr := err
+			if runErr == nil && refused > 0 {
+				runErr = fmt.Errorf("%d recordings refused by the bucket, kept for the next run", refused)
+			}
+			tasks.New(db, env.Logger).Done(ctx, tasks.RecordingRetention, started, purged, runErr)
 		}
 		for _, p := range out {
 			if p.Refused > 0 {

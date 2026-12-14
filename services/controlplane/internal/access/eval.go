@@ -60,6 +60,11 @@ type Decision struct {
 	// (valid_until) of the allows that matched, nil when none has one. A
 	// connection it authorizes must not outlive it.
 	Until *time.Time
+	// Ends is when the access itself ends, for the member to see
+	// (ADR-0127): the latest end of the allows that still grant an
+	// action, nil when one of them has no end. Until is when one
+	// connection must stop; Ends is when nothing grants it any more.
+	Ends *time.Time
 }
 
 // Evaluate decides req against policies. It is deterministic and pure:
@@ -128,7 +133,8 @@ func Evaluate(policies []Policy, req Request, f Facts) Decision {
 				until = p.ValidUntil
 			}
 		}
-		return Decision{Allowed: true, Reason: ReasonAllowed, Actions: actions, Policies: ids(allows, shaping), Until: until}
+		return Decision{Allowed: true, Reason: ReasonAllowed, Actions: actions, Policies: ids(allows, shaping), Until: until,
+			Ends: ends(allows, granted)}
 	case len(denies) > 0:
 		return Decision{Reason: ReasonDenied, Actions: []string{}, Policies: ids(denies)}
 	}
@@ -210,4 +216,22 @@ func canonPrefix(p netip.Prefix) netip.Prefix {
 		return netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96).Masked()
 	}
 	return p
+}
+
+// ends is the latest end of the allows that grant one of the actions
+// left, nil when one of them never ends.
+func ends(allows []*Policy, granted map[string]bool) *time.Time {
+	var out *time.Time
+	for _, p := range allows {
+		if !slices.ContainsFunc(p.Actions, func(a string) bool { return granted[a] }) {
+			continue
+		}
+		if p.ValidUntil == nil {
+			return nil
+		}
+		if out == nil || p.ValidUntil.After(*out) {
+			out = p.ValidUntil
+		}
+	}
+	return out
 }

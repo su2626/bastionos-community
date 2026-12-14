@@ -489,3 +489,28 @@ func TestEvaluateUntil(t *testing.T) {
 		t.Errorf("denied: %+v", d)
 	}
 }
+
+// TestEvaluateEnds covers ADR-0127: the access ends with the last allow
+// that grants it, and never when one of them has no end.
+func TestEvaluateEnds(t *testing.T) {
+	soon, later := monday.Add(24*time.Hour), monday.Add(72*time.Hour)
+	bounded := func(id byte, until time.Time, actions ...string) Policy {
+		p := pol(id, EffectAllow)
+		p.ValidUntil = &until
+		if len(actions) > 0 {
+			p.Actions = actions
+		}
+		return p
+	}
+	if d := Evaluate([]Policy{bounded(1, soon), bounded(2, later)}, req(), facts); d.Ends == nil || !d.Ends.Equal(later) || !d.Until.Equal(soon) {
+		t.Errorf("two bounded allows: %+v", d)
+	}
+	if d := Evaluate([]Policy{bounded(1, soon), pol(2, EffectAllow)}, req(), facts); d.Ends != nil {
+		t.Errorf("an allow without end: %+v", d)
+	}
+	// An allow whose every action a deny takes away does not extend it.
+	d := Evaluate([]Policy{bounded(1, soon), bounded(2, later, ActionUpload), acts(pol(3, EffectDeny), ActionUpload)}, req(), facts)
+	if !d.Allowed || d.Ends == nil || !d.Ends.Equal(soon) {
+		t.Errorf("allow emptied by a deny: %+v", d)
+	}
+}

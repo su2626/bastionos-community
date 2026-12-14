@@ -33,6 +33,7 @@ import (
 	"github.com/su2626/bastionos/services/controlplane/internal/audit"
 	"github.com/su2626/bastionos/services/controlplane/internal/iam"
 	"github.com/su2626/bastionos/services/controlplane/internal/store"
+	"github.com/su2626/bastionos/services/controlplane/internal/tasks"
 )
 
 // Effects and statuses.
@@ -312,7 +313,11 @@ func decodeSchedule(b []byte) ([]Window, error) {
 }
 
 // Store is the access policy repository and evaluator.
-type Store struct{ db *store.DB }
+type Store struct {
+	db *store.DB
+	// Tasks records the passes of the end notice (ADR-0128).
+	Tasks *tasks.Recorder
+}
 
 // New returns a repository on db.
 func New(db *store.DB) *Store { return &Store{db: db} }

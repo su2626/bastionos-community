@@ -139,6 +139,8 @@ export function useSpaces(): NavSpace[] {
   const compliance = recert && (permissions.has('compliance:read') || permissions.has('compliance:manage'));
   // Operations & HA (premium, ADR-0080): the installation's, for those
   // who read or manage its operations.
+  // Background tasks (ADR-0128): every edition.
+  const tasks = permissions.has('installation:operations:read');
   const operations =
     useOperations() !== undefined && (permissions.has('installation:operations:read') || permissions.has('installation:operations:manage'));
   // Security Intelligence (premium, ADR-0087): the organization's
@@ -222,6 +224,7 @@ export function useSpaces(): NavSpace[] {
             organizations && { code: 'ORG', label: 'rail.orgs', title: 'org.title', icon: 'orgs', to: '/admin/organizations' },
             license && { code: 'LIC', label: 'rail.license', title: 'cls.license', icon: 'license', to: '/admin/license' },
             branding && { code: 'MRQ', label: 'rail.branding', title: 'cls.branding', icon: 'branding', to: '/admin/branding' },
+            tasks && { code: 'TAC', label: 'rail.tasks', title: 'cls.tasks', icon: 'history', to: '/admin/tasks' },
             operations && { code: 'EXL', label: 'rail.operations', title: 'cls.operations', icon: 'operations', to: '/admin/operations' },
             smsAlerts && { code: 'SMS', label: 'rail.smsAlerts', title: 'cls.smsAlerts', icon: 'alerts', to: '/admin/sms-alerts' },
             panic && { code: 'PAN', label: 'rail.panic', title: 'cls.panic', icon: 'panic', to: '/panic' },

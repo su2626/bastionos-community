@@ -26,6 +26,8 @@ type TargetAccount struct {
 	// Actions are the actions granted now, from the user's address: at
 	// least one.
 	Actions []string
+	// Ends is when the access ends, nil when it does not (Decision.Ends).
+	Ends *time.Time
 }
 
 // TargetAsset is an asset with the accounts the user may open on it.
@@ -130,7 +132,7 @@ func (s *Store) TargetsFor(ctx context.Context, org, user uuid.UUID, client neti
 			if !d.Allowed {
 				continue
 			}
-			r.account.Actions = d.Actions
+			r.account.Actions, r.account.Ends = d.Actions, d.Ends
 			if last := len(out.Assets) - 1; last >= 0 && out.Assets[last].ID == r.asset.ID {
 				out.Assets[last].Accounts = append(out.Assets[last].Accounts, r.account)
 				continue

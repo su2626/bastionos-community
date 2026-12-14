@@ -105,6 +105,7 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', /^\/me\/mfa$/, () => ({ totp: true, confirmed_at: D.iso(Date.now() - 90 * 86_400_000), recovery_codes_left: 8, required: true, security_keys: 1, security_key_required: false, webauthn_available: true, radius: false })],
   ['GET', /^\/branding$/, () => ({ customized: true, banner: { text: banner, level: 'info' } })],
   ['GET', /^\/system\/license$/, () => D.license],
+  ['GET', /^\/system\/tasks$/, () => demoTasks()],
   ['GET', /^\/panic$/, () => ({ frozen: false, key_holder: true, openbao: { configured: true, seal_allowed: true, reachable: true, sealed: false } })],
   ['GET', /^\/platforms$/, () => ({ items: D.platforms })],
   ['GET', /^\/orgs$/, () => ({ items: D.orgs })],
@@ -139,6 +140,23 @@ const routes: [string, RegExp, Handler][] = [
     const a = { ...state.assets[0]!, id: uuid(), node_id: (r.body.node_id as string | undefined) ?? state.assets[0]!.node_id, tags: [], description: '', protocols: p.protocols.filter((x) => p.default_protocols.includes(x.name)), active_accounts: 0, created_at: D.iso(Date.now()), updated_at: D.iso(Date.now()), ...r.body } as (typeof state.assets)[number];
     state.assets.unshift(a);
     return a;
+  }],
+  ['GET', new RegExp(`^/orgs/${ORG}/ssh-ca$`), () => D.sshCA],
+  ['POST', new RegExp(`^/orgs/${ORG}/ssh-ca$`), () => D.sshCA],
+  ['POST', new RegExp(`^/orgs/${ORG}/hypervisor-imports/preview$`), (r) => ({ machines: D.hypervisorMachines(r.body.kind === 'vmware' ? 'vmware' : 'proxmox') })],
+  ['POST', new RegExp(`^/orgs/${ORG}/hypervisor-imports$`), (r) => {
+    const machines = (r.body.machines ?? []) as { key: string; name: string; address: string; platform: string; description?: string }[];
+    const results = machines.map((m) => {
+      const known = state.assets.find((a) => a.name === m.name);
+      if (known) return { key: m.key, outcome: 'updated', asset_id: known.id };
+      const p = D.platforms.find((x) => x.id === m.platform) ?? D.platforms[0]!;
+      const a = { ...state.assets[0]!, id: uuid(), name: m.name, address: m.address, platform: p.id, node_id: (r.body.node_id as string | undefined) ?? state.assets[0]!.node_id,
+        tags: (r.body.tags as string[] | undefined) ?? [], description: m.description ?? '', protocols: p.protocols.filter((x) => p.default_protocols.includes(x.name)),
+        active_accounts: 0, created_at: D.iso(Date.now()), updated_at: D.iso(Date.now()) };
+      state.assets.unshift(a);
+      return { key: m.key, outcome: 'created', asset_id: a.id };
+    });
+    return { results };
   }],
   ['GET', new RegExp(`^/orgs/${ORG}/accounts$`), (r) => page(state.accounts, r, (a, q) => a.username.toLowerCase().includes(q) || a.asset_name.includes(q))],
   ['GET', new RegExp(`^/orgs/${ORG}/accounts/([^/]+)$`), (r) => state.accounts.find((a) => a.id === r.m[1]) ?? problem(404, 'NOT_FOUND', 'Not found')],
@@ -361,3 +379,31 @@ export function installFetch(): void {
 }
 
 export { state as demoState };
+
+/** The background tasks (ADR-0128), as a healthy installation shows them. */
+function demoTasks() {
+  const now = Date.now();
+  const run = (name: string, every: number, ago: number, count: number, runs: number) => {
+    const end = new Date(now - ago * 1000);
+    return {
+      name, every_seconds: every, ran: true, late: false,
+      last_started_at: new Date(end.getTime() - 40).toISOString(), last_ended_at: end.toISOString(),
+      last_outcome: 'ok', last_count: count, runs, failures: 0,
+    };
+  };
+  return {
+    items: [
+      run('audit_checkpoints', 60, 12, 2, 20160),
+      run('directory_sync', 60, 25, 0, 20160),
+      run('lost_connections', 60, 31, 0, 20160),
+      run('unreported_rotations', 60, 31, 0, 20160),
+      run('command_review_expiry', 60, 44, 1, 20160),
+      run('recording_text_index', 30, 8, 3, 40320),
+      run('access_end_notice', 3600, 1500, 1, 336),
+      run('module_grant_purge', 3600, 1500, 0, 336),
+      run('update_check', 43200, 20000, 0, 28),
+      run('audit_retention', 86400, 30000, 0, 14),
+      { name: 'recording_retention', every_seconds: 86400, ran: false, late: false, runs: 0, failures: 0 },
+    ],
+  };
+}

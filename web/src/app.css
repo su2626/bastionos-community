@@ -157,6 +157,7 @@ tr.row { cursor: pointer; }
 tr.row:hover td { background: var(--hover); }
 tr.sel td { background: var(--hi); color: var(--on-hi); }
 tr.sel td * { color: var(--on-hi); }
+tr.sel td :is(input, select, textarea) { color: var(--fg); }
 td.empty { color: var(--faint); padding: 12px; white-space: normal; }
 
 /* status labels */
@@ -901,6 +902,7 @@ code.fp { word-break: break-all; }
 .work-name b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .work-meta { display: flex; gap: 10px; color: var(--dim); font-size: 12px; overflow: hidden; white-space: nowrap; }
 .work-meta > * { overflow: hidden; text-overflow: ellipsis; }
+.work-meta .work-ends { color: var(--hi); }
 .work-acct { display: flex; flex-wrap: wrap; gap: 2px; min-width: 0; }
 .work-acct .seg { height: 22px; padding: 0 7px; border: 1px solid var(--rule); color: var(--dim); font-size: 12px; }
 .work-acct .seg.on { color: var(--fg); border-color: var(--hi); }

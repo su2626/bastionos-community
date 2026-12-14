@@ -90,7 +90,7 @@ interface AssetSeed {
 const seeds: AssetSeed[] = [
   { name: 'web-prod-01', address: '10.20.10.11', platform: 'linux', node: nWeb.id, tags: ['env:prod', 'nginx'], description: 'Front web server', accounts: [['deploy', false, 'ssh_key'], ['root', true]] },
   { name: 'web-prod-02', address: '10.20.10.12', platform: 'linux', node: nWeb.id, tags: ['env:prod', 'nginx'], description: 'Front web server', accounts: [['deploy', false, 'ssh_key'], ['root', true]] },
-  { name: 'api-prod-01', address: '10.20.10.21', platform: 'linux', node: nWeb.id, tags: ['env:prod', 'api'], description: 'Orders API', accounts: [['app', false, 'ssh_key'], ['root', true]] },
+  { name: 'api-prod-01', address: '10.20.10.21', platform: 'linux', node: nWeb.id, tags: ['env:prod', 'api'], description: 'Orders API', accounts: [['app', false, 'certificate'], ['root', true]] },
   { name: 'batch-prod-01', address: '10.20.10.31', platform: 'unix', node: nProd.id, tags: ['env:prod'], description: 'Nightly batch jobs', accounts: [['batch', false]] },
   { name: 'pg-orders-01', address: '10.20.20.11', platform: 'postgresql', node: nDb.id, tags: ['env:prod', 'pii'], description: 'Orders database (primary)', accounts: [['app_ro', false], ['postgres', true]] },
   { name: 'pg-orders-02', address: '10.20.20.12', platform: 'postgresql', node: nDb.id, tags: ['env:prod', 'replica'], description: 'Orders database (replica)', accounts: [['app_ro', false]] },
@@ -140,8 +140,9 @@ export const accounts = seeds.flatMap((s, i) =>
     credential_type: type ?? 'password',
     privileged,
     description: '',
-    has_secret: true,
-    secret_updated_at: iso(now - (3 + i) * DAY),
+    // A certificate account keeps no secret: OpenBao signs a key per connection (ADR-0120).
+    has_secret: type !== 'certificate',
+    ...(type === 'certificate' ? {} : { secret_updated_at: iso(now - (3 + i) * DAY) }),
     secret_from_template: false,
     status: 'active',
     created_at: created,
@@ -153,6 +154,9 @@ export const assetByName = (name: string) => assets.find((a) => a.name === name)
 export const accountOf = (asset: string, username: string) => accounts.find((a) => a.asset_name === asset && a.username === username)!;
 
 /** What the demo user can open: everything but the finance database. */
+/** The end of the batch account's access, four days from now (ADR-0127). */
+const endsAt = Math.ceil((now + 4 * DAY) / (3600 * 1000)) * 3600 * 1000;
+
 export function myAccessItems() {
   return assets
     .filter((a) => a.name !== 'oracle-fin-01')
@@ -168,7 +172,9 @@ export function myAccessItems() {
         port: p.port,
         accounts: accounts
           .filter((x) => x.asset_id === a.id)
-          .map((x) => ({ id: x.id, username: x.username, credential_type: x.credential_type, privileged: x.privileged, actions: x.privileged ? ['connect'] : ['connect', 'download', 'upload'] })),
+          .map((x) => ({ id: x.id, username: x.username, credential_type: x.credential_type, privileged: x.privileged, actions: x.privileged ? ['connect'] : ['connect', 'download', 'upload'],
+            // A time-boxed access, shown as "Access until" in the workspace (ADR-0127).
+            ...(a.name === 'batch-prod-01' ? { ends_at: iso(endsAt) } : {}) })),
       })),
     }));
 }
@@ -487,4 +493,47 @@ export function activity() {
     users: 7,
     open: connections.filter((c) => c.status === 'active').length,
   };
+}
+
+/** The organization's SSH certificate authority (ADR-0120), already set up. */
+export const sshCA = {
+  public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDemoCertificateAuthorityOfDemoCorpKeyOnlyNotReal bastionos-ca:demo',
+  sha256: 'SHA256:q3Hd1Yw7m0cC9pXr4vA2eLk8sTn6bZ5uFjG0iOyRDeM',
+  setup_script: [
+    '#!/bin/sh',
+    '# BastionOS: trust the SSH certificate authority of the organization Demo Corp.',
+    'set -eu',
+    "cat > /etc/ssh/bastionos_ca.pub <<'EOF'",
+    'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDemoCertificateAuthorityOfDemoCorpKeyOnlyNotReal bastionos-ca:demo',
+    'EOF',
+    "echo 'TrustedUserCAKeys /etc/ssh/bastionos_ca.pub' > /etc/ssh/sshd_config.d/50-bastionos-ca.conf",
+    'sshd -t && (systemctl reload ssh 2>/dev/null || systemctl reload sshd)',
+    '',
+  ].join('\n'),
+};
+
+/** What a Proxmox VE cluster or a vCenter lists in the import dialog (ADR-0121). */
+export function hypervisorMachines(kind: string) {
+  const vm = (key: string, name: string, address: string, platform: string, type: 'vm' | 'container', power: string, host: string, description: string) => {
+    const known = assets.find((a) => a.name === name);
+    return { key, name, address, platform, type, power, host, description, ...(known ? { asset: { id: known.id, name: known.name } } : {}) };
+  };
+  if (kind === 'proxmox') {
+    return [
+      vm('pve1/qemu/101', 'web-prod-01', '10.20.10.11', 'linux', 'vm', 'running', 'pve1', 'Debian 12'),
+      vm('pve1/qemu/102', 'git-01', '10.20.70.11', 'linux', 'vm', 'running', 'pve1', 'Debian 12, Forgejo'),
+      vm('pve1/qemu/103', 'monitoring-01', '10.20.70.12', 'linux', 'vm', 'running', 'pve1', 'Ubuntu 24.04, Grafana'),
+      vm('pve2/lxc/201', 'dns-01', '10.20.70.21', 'linux', 'container', 'running', 'pve2', 'Alpine, Unbound'),
+      vm('pve2/lxc/202', 'proxy-01', '10.20.70.22', 'linux', 'container', 'running', 'pve2', 'Debian 12, HAProxy'),
+      vm('pve2/qemu/204', 'win-jump-01', '10.20.70.31', 'windows', 'vm', 'running', 'pve2', 'Windows Server 2022'),
+      vm('pve2/qemu/205', 'test-old-01', '', 'linux', 'vm', 'stopped', 'pve2', 'Stopped, no guest agent'),
+    ];
+  }
+  return [
+    vm('vm-1001', 'erp-app-01', '10.20.80.11', 'linux', 'vm', 'poweredOn', 'esx-01', 'Red Hat Enterprise Linux 9'),
+    vm('vm-1002', 'erp-app-02', '10.20.80.12', 'linux', 'vm', 'poweredOn', 'esx-02', 'Red Hat Enterprise Linux 9'),
+    vm('vm-1003', 'file-01', '10.20.80.21', 'windows', 'vm', 'poweredOn', 'esx-01', 'Windows Server 2022'),
+    vm('vm-1004', 'rds-01', '10.20.30.21', 'windows', 'vm', 'poweredOn', 'esx-02', 'Windows Server 2019'),
+    vm('vm-1005', 'backup-01', '10.20.80.31', 'linux', 'vm', 'poweredOn', 'esx-02', 'Ubuntu 22.04, Veeam repository'),
+  ];
 }
