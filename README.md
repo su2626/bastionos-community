@@ -7,6 +7,7 @@ their own tools.**
 [![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-e9a23b)](LICENSE)
 [![Latest release](https://img.shields.io/github/v/release/su2626/bastionos-community?color=e9a23b)](https://github.com/su2626/bastionos-community/releases)
 [![Live demo](https://img.shields.io/badge/demo-in%20your%20browser-e9a23b)](https://bastion-os.com/demo/?lang=en)
+[![Listed on Open Source Alternative](https://opensourcealternative.dev/badges/listed.svg)](https://opensourcealternative.dev/)
 
 [Live demo](https://bastion-os.com/demo/?lang=en) (runs in your browser, no sign-up)
 · [Website](https://bastion-os.com)
