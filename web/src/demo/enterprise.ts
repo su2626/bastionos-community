@@ -16,6 +16,15 @@ const party = (u: (typeof D.users)[number]) => ({ id: u.id, name: u.display_name
 const [camille, lucas, emma, , lea, hugo, sarah] = D.users as [typeof D.me, typeof D.me, typeof D.me, typeof D.me, typeof D.me, typeof D.me, typeof D.me];
 const base = { org_id: D.ORG, created_at: at(-60 * DAY), updated_at: at(-5 * DAY) };
 
+const stages = [
+  { name: 'Team lead', approvers: { users: [camille.id] }, required: 1 },
+  { name: 'Security', approvers: { users: [sarah.id] }, required: 1 },
+];
+const securityChannel = uuid();
+
+// The designer's flow (premium ADR-0012): a copy to security, then the
+// weekend is refused, production goes through the team lead then
+// security, the rest is granted at once.
 export const workflow = {
   ...base,
   id: uuid(),
@@ -28,11 +37,54 @@ export const workflow = {
   actions: ['connect'],
   max_duration_minutes: 240,
   pending_hours: 24,
-  stages: [
-    { name: 'Team lead', approvers: { users: [camille.id] }, required: 1 },
-    { name: 'Security', approvers: { users: [sarah.id] }, required: 1 },
-  ],
+  version: 3,
+  published_at: at(-5 * DAY),
+  published_by: party(camille),
+  flow: {
+    start: 'notify-1',
+    nodes: [
+      { id: 'notify-1', kind: 'notify', name: 'Tell security', channels: [securityChannel], next: 'condition-1' },
+      {
+        id: 'condition-1',
+        kind: 'condition',
+        name: 'Risk',
+        otherwise: 'grant-2',
+        branches: [
+          { name: 'Weekend', match: 'all', rules: [{ field: 'time', op: 'within', window: { days: [6, 7], from: '00:00', to: '23:59', timezone: 'Europe/Zurich' } }], next: 'deny-1' },
+          { name: 'Production or long', match: 'any', rules: [{ field: 'targets', op: 'in', targets: { nodes: [D.nodes[0]!.id] } }, { field: 'duration', op: 'gt', minutes: 120 }], next: 'approval-1' },
+        ],
+      },
+      { id: 'approval-1', kind: 'approval', name: 'Team lead', approvers: { users: [camille.id] }, required: 1, escalate_after_hours: 2, escalate_to: { users: [emma.id] }, next: 'approval-2' },
+      { id: 'approval-2', kind: 'approval', name: 'Security', approvers: { users: [sarah.id] }, required: 1, next: 'grant-1' },
+      { id: 'grant-1', kind: 'grant', name: 'Granted' },
+      { id: 'grant-2', kind: 'grant', name: 'Granted at once' },
+      { id: 'deny-1', kind: 'deny', name: 'Refused', message: 'No production access at the weekend: call the on-call lead.' },
+    ],
+  },
 };
+
+/** A dry run: production on a weekday, through both approvals. */
+export const workflowTry = {
+  applies: true,
+  chosen: true,
+  outcome: 'approval',
+  version: 3,
+  path: [
+    { node: 'notify-1', kind: 'notify', name: 'Tell security' },
+    { node: 'condition-1', kind: 'condition', name: 'Risk', branch: 'Production or long' },
+    { node: 'approval-1', kind: 'approval', name: 'Team lead' },
+    { node: 'approval-2', kind: 'approval', name: 'Security' },
+    { node: 'grant-1', kind: 'grant', name: 'Granted' },
+  ],
+  stages,
+};
+
+export const workflowVersions = [3, 2, 1].map((v) => ({
+  version: v,
+  published_at: at(-(5 + (3 - v) * 9) * DAY),
+  published_by: party(v === 1 ? sarah : camille),
+  definition: { ...workflow, flow: v === 3 ? workflow.flow : { start: 'approval-1', nodes: workflow.flow.nodes.filter((n) => n.kind === 'approval' || n.id === 'grant-1') } },
+}));
 
 function request(u: typeof D.me, asset: string, account: string, status: string, reason: string, ago: number, stage: number, extra: Record<string, unknown> = {}) {
   const acc = D.accountOf(asset, account);
@@ -46,7 +98,15 @@ function request(u: typeof D.me, asset: string, account: string, status: string,
     reason,
     duration_minutes: 60,
     workflow: { id: workflow.id, name: workflow.name },
-    stages: workflow.stages.map((s, i) => ({
+    workflow_version: 3,
+    path: [
+      { node: 'notify-1', kind: 'notify', name: 'Tell security' },
+      { node: 'condition-1', kind: 'condition', name: 'Risk', branch: 'Production or long' },
+      { node: 'approval-1', kind: 'approval', name: 'Team lead' },
+      { node: 'approval-2', kind: 'approval', name: 'Security' },
+      { node: 'grant-1', kind: 'grant', name: 'Granted' },
+    ],
+    stages: stages.map((s, i) => ({
       name: s.name,
       required: 1,
       approvers: s.approvers,
@@ -80,6 +140,7 @@ const schedule = (name: string, description: string, days: number, extra: Record
   window: { start_hour: 2, hours: 3 },
   password_length: 32,
   credential_types: ['password'],
+  systems: ['unix'],
   owner: party(emma),
   scanned_at: at(-6 * H),
   ...extra,
@@ -358,13 +419,17 @@ export const identityProvider = {
   redirect_uri: 'https://bastion.demo.invalid/api/v1/auth/sso/callback',
 };
 
-export const zone = { ...base, id: uuid(), name: 'site-geneva', description: 'Geneva plant, reached through the site connector', connector_id: uuid(), connector_name: 'site-geneva', assets: 0 };
-export const connector = { ...base, id: zone.connector_id, name: 'site-geneva', description: 'Outbound connector at the Geneva plant', status: 'active', connected: true, host_key_fingerprint: 'SHA256:q3Zt0c9P2b8u5mX1dJ7kVwYf4nR6sLaE0hGiT2oCpU', seen_at: at(-9000), seen_address: '198.51.100.7', seen_instance: 'cn-1', zones: 1 };
-export const relay = { ...base, id: uuid(), name: 'relay-dmz', description: 'Access relay in the DMZ for remote staff', status: 'active', address: 'relay.demo.invalid:7443', host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDemoDemoDemoDemoDemoDemoDemoDemoDemoDemo', public_name: 'access.demo.invalid', connected: true, connections: 1, links: [{ instance: 'cp-a', seen_at: at(-7000), connections: 1 }, { instance: 'cp-b', seen_at: at(-6500), connections: 0 }] };
+export const zone = { ...base, id: uuid(), name: 'site-geneva', description: 'Geneva plant, reached through the site gateway', connector_id: uuid(), connector_name: 'site-geneva', assets: 0 };
+export const connector = { ...base, id: zone.connector_id, name: 'site-geneva', description: 'Outbound site gateway at the Geneva plant', status: 'active', connected: true, host_key_fingerprint: 'SHA256:q3Zt0c9P2b8u5mX1dJ7kVwYf4nR6sLaE0hGiT2oCpU', seen_at: at(-9000), seen_address: '198.51.100.7', seen_instance: 'cn-1', zones: 1 };
+export const relay = { ...base, id: uuid(), name: 'relay-dmz', description: 'External access portal in the DMZ for remote staff', status: 'active', address: 'relay.demo.invalid:7443', host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDemoDemoDemoDemoDemoDemoDemoDemoDemoDemo', public_name: 'access.demo.invalid', connected: true, connections: 1, links: [{ instance: 'cp-a', seen_at: at(-7000), connections: 1 }, { instance: 'cp-b', seen_at: at(-6500), connections: 0 }] };
 
 
 /** Where access requests are told (premium ADR-0010). */
 export const notificationChannels = [
+  {
+    ...base, id: securityChannel, name: 'security-oncall', kind: 'teams', status: 'active', language: 'en',
+    events: ['granted'], workflows: [], include_reason: true, config: { host: 'contoso.webhook.office.com' }, has_secret: true,
+  },
   {
     ...base, id: uuid(), name: 'ops-approvals', kind: 'slack', status: 'active', language: 'en',
     events: ['pending', 'granted', 'denied'], workflows: [], include_reason: true, config: { host: 'hooks.slack.com' }, has_secret: true,
@@ -378,3 +443,36 @@ export const notificationChannels = [
     last_sent_at: at(-42 * 60_000),
   },
 ];
+
+// Account discovery (ADR-0140): one job over the Linux assets, what it found.
+const linuxHosts = D.assets.filter((a) => a.platform === 'linux').slice(0, 4);
+const accountRun = { id: uuid(), org_id: D.ORG, job_name: 'Linux servers', trigger: 'schedule', status: 'succeeded', hosts: linuxHosts.length, scanned: linuxHosts.length, failed: 0, found: linuxHosts.length * 24, added: 2, started_at: at(-3 * H), ended_at: at(-3 * H + 50_000) };
+export const accountJobs = [
+  { ...base, id: uuid(), name: 'Linux servers', all_assets: true, node_ids: [], asset_ids: [], status: 'active', interval_minutes: 1440, owner: party(camille), ran_at: accountRun.started_at, last_run: { ...accountRun, job_id: '' } },
+];
+accountJobs[0]!.last_run.job_id = accountJobs[0]!.id;
+export const accountRuns = [{ ...accountRun, job_id: accountJobs[0]!.id }];
+export const discoveredAccounts = linuxHosts.flatMap((h, i) =>
+  [
+    ['root', 0, ['root'], '/bin/bash', true],
+    ['bastionos', 1001, ['sudo'], '/bin/bash', true],
+    ['www-data', 33, ['www-data'], '/usr/sbin/nologin', false],
+    ...(i === 0 ? [['deploy', 1002, ['deploy', 'sudo'], '/bin/bash', false]] : []),
+    ...(i === 1 ? [['jenkins', 1003, ['jenkins'], '/bin/sh', false]] : []),
+  ].map(([u, uid, groups, shell, managed]) => {
+    const username = String(u);
+    const g = groups as string[];
+    return {
+      id: uuid(), asset_id: h.id, asset_name: h.name, username, uid: Number(uid), gid: Number(uid), home: username === 'root' ? '/root' : `/home/${username}`,
+      shell: String(shell), groups: g, login: !String(shell).endsWith('nologin'), privileged: uid === 0 || g.includes('sudo'), system: Number(uid) > 0 && Number(uid) < 1000,
+      managed: Boolean(managed), ignored: false, missing: false, first_seen_at: at(-20 * DAY), seen_at: accountRun.started_at,
+    };
+  }),
+);
+export const accountHosts = linuxHosts.map((h) => {
+  const mine = discoveredAccounts.filter((a) => a.asset_id === h.id);
+  return {
+    asset_id: h.id, asset_name: h.name, account_id: uuid(), username: 'bastionos', status: 'succeeded', scanned_at: accountRun.started_at,
+    accounts: mine.length, unmanaged: mine.filter((a) => !a.managed).length, privileged: mine.filter((a) => a.privileged).length,
+  };
+});

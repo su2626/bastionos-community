@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Lefeuvre IT Systems
 
-import { useRef, useState, type SyntheticEvent } from 'react';
-import { useSearchParams } from 'react-router';
+import { useRef, useState, type ReactNode, type SyntheticEvent } from 'react';
+import { Link, useSearchParams } from 'react-router';
 import { DeleteButton, ErrorLine, Loading } from '../components/ui';
 import { useKeys } from '../lib/keys';
 import { useT } from '../lib/i18n';
 import type { Key } from '../lib/messages';
-import { ROLES, roleHint, roleLabel, useCreateCustomRole, useCustomRoles, useDeleteCustomRole, useUpdateCustomRole, type CustomRole, type Role } from '../lib/roles';
+import { useGroups, useMembers } from '../lib/policies';
+import { IMPLIED, RIGHTS, permsOfLine, unplaced, type RightsLine } from '../lib/rights';
+import { ROLES, roleHint, roleLabel, useCreateCustomRole, useCustomRoles, useDeleteCustomRole, useRoleBindings, useUpdateCustomRole, type CustomRole, type Role } from '../lib/roles';
 import { useSession } from '../lib/session';
 
 /*
@@ -15,44 +17,6 @@ import { useSession } from '../lib/session';
  * the roles an organization defines by ticking rights. Giving a role stays
  * on the panel of a user or a group.
  */
-
-/** The rights, by part of the console, in the order the server lists them. */
-const GROUPS: { title: Key; prefixes: string[] }[] = [
-  {
-    title: 'roles.g.inventory',
-    prefixes: ['assets:', 'accounts:', 'secrets:'],
-  },
-  {
-    title: 'roles.g.identities',
-    prefixes: ['members:', 'groups:', 'roles:', 'directories:', 'identity_providers:'],
-  },
-  { title: 'roles.g.access', prefixes: ['policies:'] },
-  { title: 'roles.g.sessions', prefixes: ['sessions:', 'recordings:'] },
-  { title: 'roles.g.audit', prefixes: ['audit:'] },
-  { title: 'roles.g.org', prefixes: ['organization:'] },
-];
-
-/** A right that is useless without a read: ticking it ticks the read, as the server does. */
-const IMPLIED: Record<string, string> = {
-  'members:write': 'members:read',
-  'groups:write': 'groups:read',
-  'assets:write': 'assets:read',
-  'accounts:write': 'accounts:read',
-  'secrets:write': 'accounts:read',
-  'policies:write': 'policies:read',
-  'sessions:terminate': 'sessions:read',
-  'sessions:monitor': 'sessions:read',
-  'recordings:read': 'sessions:read',
-};
-
-function grouped(perms: readonly string[]) {
-  const out = GROUPS.map((g) => ({
-    title: g.title,
-    perms: perms.filter((p) => g.prefixes.some((x) => p.startsWith(x))),
-  }));
-  const rest = perms.filter((p) => !GROUPS.some((g) => g.prefixes.some((x) => p.startsWith(x))));
-  return [...out, { title: 'roles.g.other' as Key, perms: rest }].filter((g) => g.perms.length > 0);
-}
 
 function usePermName() {
   const t = useT();
@@ -63,31 +27,178 @@ function usePermName() {
   };
 }
 
-/** The rights of a role, read only, by part of the console. */
+/** The short name of an action in the grid, its full sentence in the tooltip. */
+function useShortName() {
+  const t = useT();
+  const name = usePermName();
+  return (p: string) => {
+    const k = `perm.short.${p}` as Key;
+    const s = t(k);
+    return s === k ? name(p) : s;
+  };
+}
+
+/** The rights of a role, read only, as the grid: what it sees, changes and does. */
 function Rights({ perms }: { perms: readonly string[] }) {
   const t = useT();
   const name = usePermName();
+  const short = useShortName();
+  const held = new Set(perms);
+  const lines = RIGHTS.flatMap((b) => b.lines).filter((l) => permsOfLine(l).some((p) => held.has(p)));
+  const other = unplaced(perms);
   return (
-    <div className="kv">
-      {grouped(perms).map((g) => (
-        <RightsLine key={g.title} title={t(g.title)} items={g.perms.map(name)} />
-      ))}
+    <table className="rights-grid" aria-label={t('roles.rights')}>
+      <thead>
+        <tr>
+          <th />
+          <th>{t('roles.col.read')}</th>
+          <th>{t('roles.col.write')}</th>
+          <th>{t('roles.col.more')}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {lines.map((l) => (
+          <tr key={l.title}>
+            <td>{t(l.title)}</td>
+            <Mark p={l.read} held={held} title={l.read && name(l.read)} />
+            <Mark p={l.write} held={held} title={l.write && name(l.write)} />
+            <td className="f">
+              {(l.more ?? [])
+                .filter((p) => held.has(p))
+                .map((p) => (
+                  <span key={p} className="hi" title={name(p)}>
+                    {short(p)}
+                  </span>
+                ))
+                .reduce<ReactNode[]>((acc, x, i) => (i === 0 ? [x] : [...acc, ', ', x]), [])}
+            </td>
+          </tr>
+        ))}
+        {other.length > 0 && (
+          <tr>
+            <td>{t('roles.g.other')}</td>
+            <td colSpan={3}>{other.map(name).join(' · ')}</td>
+          </tr>
+        )}
+      </tbody>
+    </table>
+  );
+}
+
+function Mark({ p, held, title }: { p?: string | undefined; held: Set<string>; title?: string | undefined }) {
+  if (!p) return <td className="f" />;
+  return (
+    <td className={held.has(p) ? 'hi' : 'f'} title={title}>
+      {held.has(p) ? '●' : '·'}
+    </td>
+  );
+}
+
+/** Who holds a role here: members and groups, each a link to their panel. */
+function Holders({ org, row }: { org: string; row: Row }) {
+  const t = useT();
+  const bindings = useRoleBindings(org, true);
+  const members = useMembers(org);
+  const groups = useGroups(org);
+  if (bindings.isPending) return <Loading />;
+  const mine = (bindings.data?.items ?? []).filter((b) => (row.custom ? b.custom_role_id === row.custom.id : b.role === row.builtin && b.custom_role_id === undefined));
+  const users = new Map((members.data?.items ?? []).map((u) => [u.id, u]));
+  const gs = new Map((groups.data?.items ?? []).map((g) => [g.id, g]));
+  return (
+    <div className="holders">
+      <div className="sec">
+        <b>{t('roles.holders')}</b>
+        <span className="d">{mine.length}</span>
+      </div>
+      {mine.length === 0 ? (
+        <p className="f">{t('roles.noHolder')}</p>
+      ) : (
+        <ul className="idn-members">
+          {mine.map((b) => {
+            const u = b.user_id ? users.get(b.user_id) : undefined;
+            const g = b.group_id ? gs.get(b.group_id) : undefined;
+            return (
+              <li key={b.id}>
+                {b.user_id ? (
+                  <Link className="b" to={`/admin/users?u=${b.user_id}`}>{u?.username ?? b.user_id}</Link>
+                ) : (
+                  <Link className="b tag" to={`/admin/groups?g=${b.group_id ?? ''}`}>@{g?.name ?? b.group_id}</Link>
+                )}
+                <span className="d">{u ? u.display_name : t('roles.viaGroup')}</span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </div>
   );
 }
 
-function RightsLine({ title, items }: { title: string; items: string[] }) {
+/** Every role side by side: one column per role, one line per part of the console. */
+function Compare({ rows }: { rows: Row[] }) {
+  const t = useT();
+  const name = usePermName();
+  const lines = RIGHTS.flatMap((b) => b.lines).filter((l) => rows.some((r) => permsOfLine(l).some((p) => r.perms.includes(p))));
+  const cell = (l: RightsLine, r: Row) => {
+    const held = new Set(r.perms);
+    const level = l.write && held.has(l.write) ? '●' : l.read && held.has(l.read) ? '○' : '';
+    const more = (l.more ?? []).filter((p) => held.has(p));
+    const text = `${level}${more.length > 0 ? `+${String(more.length)}` : ''}`;
+    const tip = [l.write && held.has(l.write) ? l.write : l.read && held.has(l.read) ? l.read : undefined, ...more].filter((p): p is string => p !== undefined).map(name).join('\n');
+    return { text, tip };
+  };
   return (
-    <>
-      <span>{title}</span>
-      <span>{items.join(' · ')}</span>
-    </>
+    <div className="wrap pad-top">
+      <p className="f">{t('roles.legend')}</p>
+      <table className="rights-grid compare" aria-label={t('roles.compare')}>
+        <thead>
+          <tr>
+            <th />
+            {rows.map((r) => (
+              <th key={r.key} title={r.hint}>
+                {r.name}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {lines.map((l) => (
+            <tr key={l.title}>
+              <td>{t(l.title)}</td>
+              {rows.map((r) => {
+                const c = cell(l, r);
+                return (
+                  <td key={r.key} className={c.text ? 'hi' : 'f'} title={c.tip || undefined}>
+                    {c.text || '·'}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function Tick({ p, on, label, onChange }: { p: string; on: boolean; label: string; onChange: (p: string, on: boolean) => void }) {
+  return (
+    <input
+      type="checkbox"
+      aria-label={label}
+      title={`${label} (${p})`}
+      checked={on}
+      onChange={(e) => {
+        onChange(p, e.target.checked);
+      }}
+    />
   );
 }
 
 function RoleForm({ org, assignable, role, from, onDone }: { org: string; assignable: string[]; role?: CustomRole; from?: { name: string; permissions: string[] }; onDone: (id?: string) => void }) {
   const t = useT();
   const name = usePermName();
+  const short = useShortName();
   const create = useCreateCustomRole(org);
   const update = useUpdateCustomRole(org);
   const start = role?.permissions ?? from?.permissions ?? [];
@@ -101,13 +212,15 @@ function RoleForm({ org, assignable, role, from, onDone }: { org: string; assign
     setPicked((s) => {
       const next = new Set(s);
       if (on) {
-        next.add(p);
-        const read = IMPLIED[p];
-        if (read) next.add(read);
+        // Down the chain: export needs replay, which needs the sessions.
+        for (let q: string | undefined = p; q; q = IMPLIED[q]) next.add(q);
       } else {
-        next.delete(p);
-        // A read goes with what needs it.
-        for (const [w, r] of Object.entries(IMPLIED)) if (r === p) next.delete(w);
+        // A read goes with what needs it, up the chain.
+        const drop = (q: string) => {
+          next.delete(q);
+          for (const [w, r] of Object.entries(IMPLIED)) if (r === q && next.has(w)) drop(w);
+        };
+        drop(p);
       }
       return next;
     });
@@ -182,25 +295,46 @@ function RoleForm({ org, assignable, role, from, onDone }: { org: string; assign
         />
         <span className="d">{t('roles.rights')}</span>
         <div>
-          <p className="f">{t('roles.pick')}</p>
-          {grouped(assignable).map((g) => (
-            <fieldset key={g.title} className="roles rights">
-              <legend className="d">{t(g.title)}</legend>
-              {g.perms.map((p) => (
-                <label key={p} className="role-row">
-                  <input
-                    type="checkbox"
-                    checked={picked.has(p)}
-                    onChange={(e) => {
-                      toggle(p, e.target.checked);
-                    }}
-                  />
-                  <b>{name(p)}</b>
-                  <span className="f">{p}</span>
-                </label>
+          <table className="rights-grid pick">
+            <thead>
+              <tr>
+                <th />
+                <th>{t('roles.col.read')}</th>
+                <th>{t('roles.col.write')}</th>
+                <th>{t('roles.col.more')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {RIGHTS.flatMap((b) => b.lines)
+                .filter((l) => permsOfLine(l).some((p) => assignable.includes(p)))
+                .map((l) => (
+                  <tr key={l.title}>
+                    <td>{t(l.title)}</td>
+                    {[l.read, l.write].map((p, i) => (
+                      <td key={i}>{p && assignable.includes(p) && <Tick p={p} on={picked.has(p)} label={name(p)} onChange={toggle} />}</td>
+                    ))}
+                    <td>
+                      {(l.more ?? [])
+                        .filter((p) => assignable.includes(p))
+                        .map((p) => (
+                          <label key={p} className="tick-more" title={name(p)}>
+                            <Tick p={p} on={picked.has(p)} label={name(p)} onChange={toggle} />
+                            {short(p)}
+                          </label>
+                        ))}
+                    </td>
+                  </tr>
+                ))}
+              {unplaced(assignable).map((p) => (
+                <tr key={p}>
+                  <td>{name(p)}</td>
+                  <td colSpan={3}>
+                    <Tick p={p} on={picked.has(p)} label={name(p)} onChange={toggle} />
+                  </td>
+                </tr>
               ))}
-            </fieldset>
-          ))}
+            </tbody>
+          </table>
           <p className="f">{t('roles.reserved')}</p>
           {dropped > 0 && <p className="hi">{t('roles.notAssignable', { n: dropped })}</p>}
           {role && role.bindings > 0 && <p className="hi">{t('roles.appliesNow')}</p>}
@@ -279,6 +413,7 @@ export function RolesPage() {
   const shown = rows.filter((r) => needle === '' || r.name.toLowerCase().includes(needle) || r.hint.toLowerCase().includes(needle));
   const selected = rows.find((r) => r.key === params.get('r'));
   const mode = params.get('m');
+  const comparing = params.get('v') === 'compare';
   const creating = write && (mode === 'new' || mode === 'from');
   const editing = write && mode === 'edit' && selected?.custom;
   const open = (key?: string) => {
@@ -304,8 +439,18 @@ export function RolesPage() {
       <div className="head">
         <h1>{t('roles.title')}</h1>
         <span className="d">{t('roles.sub')}</span>
-        {write && (
-          <span className="r actions">
+        <span className="r actions">
+          <button
+            className="btn"
+            type="button"
+            aria-pressed={comparing}
+            onClick={() => {
+              setParams(comparing ? {} : { v: 'compare' }, { replace: true });
+            }}
+          >
+            {t(comparing ? 'roles.list' : 'roles.compare')}
+          </button>
+          {write && (
             <button
               className="btn pri"
               type="button"
@@ -315,8 +460,8 @@ export function RolesPage() {
             >
               + {t('roles.new')}
             </button>
-          </span>
-        )}
+          )}
+        </span>
       </div>
       <div className="filter">
         <span aria-hidden="true">/</span>
@@ -342,7 +487,9 @@ export function RolesPage() {
         />
       )}
       {list.isError && <ErrorLine error={list.error} />}
-      {list.isPending ? (
+      {comparing && !creating && list.data ? (
+        <Compare rows={shown} />
+      ) : list.isPending ? (
         <Loading />
       ) : (
         <div className={selected && !creating ? 'idn-split' : undefined}>
@@ -463,7 +610,7 @@ export function RolesPage() {
                 {!selected.custom && <p className="f">{t('roles.builtInNote')}</p>}
                 {selected.hint && <p>{selected.hint}</p>}
                 <Rights perms={selected.perms} />
-                <p className="f">{t('roles.heldCount', { n: selected.bindings })}</p>
+                <Holders org={id} row={selected} />
               </section>
             ))}
         </div>

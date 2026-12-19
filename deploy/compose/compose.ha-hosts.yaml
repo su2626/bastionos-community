@@ -1,0 +1,115 @@
+# BastionOS - one of two (or more) hosts behind a virtual IP (ADR-0143),
+# guide: docs/deployment/HA-TWO-HOSTS.md.
+#
+# Enterprise only, with compose.enterprise.yaml and
+# compose.external-openbao.yaml (the hosts share one OpenBao cluster). Put
+# this file last. Every host runs the same stack and shares:
+#   - one PostgreSQL (a cluster of your own, reached by one address),
+#   - one S3 bucket for the recordings,
+#   - one OpenBao,
+#   - the same deploy/compose/.secrets directory (SSH host key, listener
+#     certificates, internal CA, MFA seed key): copy it from the first host.
+# The bundled PostgreSQL and SeaweedFS are not started.
+#
+# Required environment (.env of each host):
+#   BASTION_NODE           this host's name, different on each: a, b...
+#   BASTION_HA_DATABASE_URL  postgres://bastionos@db.example:5432/bastionos?sslmode=verify-full&sslrootcert=/run/secrets/postgres_ca
+#   BASTION_HA_S3_ENDPOINT   https://s3.example
+#   BASTION_HA_S3_BUCKET     bastionos-recordings
+# Files in deploy/compose/.secrets: postgres_password (the runtime role's),
+#   postgres_ca.pem (the CA of the PostgreSQL certificate), s3_access_key,
+#   s3_secret_key.
+#
+# The license decides which host serves: Ultimate, both; Standard, the one
+# whose control plane holds the lease, the other on standby with all its
+# services; Basic or a lapsed license, one.
+#
+# The virtual IP (ADR-0145): set it in the console (Administration, High
+# availability). Each host's control plane writes the keepalived
+# configuration of its machine into the ha-vip volume; the keepalived
+# container below applies it, and the address follows the host whose
+# control plane is ready. Nothing is held until it is set: with a
+# keepalived of your own, leave the virtual IP unset in the console.
+
+x-ha-database: &ha-database
+  BASTION_DATABASE_URL: ${BASTION_HA_DATABASE_URL:?set BASTION_HA_DATABASE_URL to the shared PostgreSQL}
+  BASTION_DATABASE_ALLOW_PLAINTEXT: "false"
+
+x-ha-s3: &ha-s3
+  BASTION_S3_ENDPOINT: ${BASTION_HA_S3_ENDPOINT:?set BASTION_HA_S3_ENDPOINT to the shared S3}
+  BASTION_S3_ALLOW_HTTP: "false"
+  BASTION_S3_BUCKET: ${BASTION_HA_S3_BUCKET:-bastionos-recordings}
+
+secrets:
+  postgres_ca:
+    file: ./.secrets/postgres_ca.pem
+
+services:
+  migrate:
+    environment:
+      <<: *ha-database
+    secrets: [postgres_password, postgres_ca]
+    depends_on: !reset {}
+
+  controlplane:
+    environment:
+      <<: [*ha-database, *ha-s3]
+      BASTION_NODE: ${BASTION_NODE:?set BASTION_NODE to this host's name}
+      BASTION_HA_KEEPALIVED_DIR: /var/lib/bastionos/ha
+    secrets: [postgres_ca]
+    volumes:
+      - ha-vip:/var/lib/bastionos/ha
+    # compose.external-openbao.yaml's, without the bundled SeaweedFS.
+    depends_on: !override
+      migrate: {condition: service_completed_successfully}
+      valkey: {condition: service_healthy}
+      nats: {condition: service_healthy}
+
+  audit-retention:
+    environment:
+      <<: *ha-database
+    secrets: [postgres_ca]
+
+  recording-retention:
+    environment:
+      <<: [*ha-database, *ha-s3]
+    secrets: [postgres_ca]
+
+  ssh-gateway:
+    environment:
+      <<: *ha-s3
+      BASTION_NODE: ${BASTION_NODE:?set BASTION_NODE to this host's name}
+
+  db-gateway:
+    environment:
+      <<: *ha-s3
+      BASTION_NODE: ${BASTION_NODE:?set BASTION_NODE to this host's name}
+
+  postgres:
+    profiles: [bundled-postgres-disabled]
+  seaweedfs:
+    profiles: [bundled-seaweedfs-disabled]
+
+  # VRRP on the host's own network: root in the container, with the
+  # network capabilities only, configuration read-only.
+  keepalived:
+    image: ${BASTION_REGISTRY:-bastionos}/keepalived:${BASTION_VERSION:-dev}
+    network_mode: host
+    restart: unless-stopped
+    cap_drop: [ALL]
+    # DAC_OVERRIDE: the volume belongs to the control plane's user.
+    # SETUID, SETGID: keepalived drops to script_user for the check.
+    cap_add: [NET_ADMIN, NET_RAW, NET_BROADCAST, DAC_OVERRIDE, SETUID, SETGID]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/run/keepalived, /tmp]
+    environment:
+      BASTION_HA_KEEPALIVED_CONF: /etc/bastionos-ha/keepalived.conf
+      BASTION_HA_CHECK_URL: ${BASTION_HA_CHECK_URL:-http://127.0.0.1:${BASTION_API_PORT:-8080}/readyz}
+    volumes:
+      - ha-vip:/etc/bastionos-ha:ro
+    depends_on:
+      controlplane: {condition: service_started}
+
+volumes:
+  ha-vip:

@@ -20,6 +20,16 @@
 #                       test only: the Enterprise control plane IMAGE built
 #                       here with the devlicense tag (ADR-0081), which takes
 #                       a development license and nothing else
+#   bastionos join-finish                      run by install.sh join on a new
+#                       host of a highly available installation, once the
+#                       console sent its shared files (ADR-0144): the
+#                       Enterprise archive, then the stack, on standby
+#   bastionos ha init NAME=ADDRESS NAME=ADDRESS NAME=ADDRESS
+#                       "everything included" (ADR-0146), on the first
+#                       host: this host, the other full host, the witness;
+#                       its PostgreSQL, OpenBao and storage become the
+#                       first members of replicated ones (data kept); the
+#                       others join from the console with the same names
 #   bastionos status                           services, version, health,
 #                       certificate expiry
 #   bastionos apply                            starts again after an edit of
@@ -30,6 +40,9 @@
 #   bastionos restore   [--allow-unauthenticated] [--allow-plain-secrets] <dir>
 #                                      into an empty installation
 #   bastionos admin-password [user]            sets a password (break-glass)
+#   bastionos usage export [file]              writes the usage report of an
+#                       Enterprise installation without Internet access,
+#                       to upload in the customer portal (ADR-0133)
 #   bastionos certificate <crt> <key>          replaces the console's
 #                       certificate (ADR-0096)
 #   bastionos logs      [service...]           follows the logs
@@ -320,8 +333,24 @@ wait_healthy() {
   web="http://$(loopback WEB):$(envget BASTION_WEB_PORT)/api/v1/system/health"
   for _ in $(seq 60); do
     if http_ok "$api" && http_ok "$web"; then return 0; fi
+    # A control plane on standby (ADR-0143) is healthy: another host's
+    # serves.
+    if on_standby; then
+      say "$(t "This host is on standby: another one is active." "Cette machine est en attente : une autre est active.")"
+      return 0
+    fi
     sleep 2
   done
+  return 1
+}
+
+# on_standby: the local control plane waits on standby (ADR-0143).
+on_standby() {
+  local url body
+  url="http://$(loopback API):$(envget BASTION_API_PORT)/readyz"
+  if command -v curl >/dev/null; then body=$(curl -sS --max-time 5 "$url" 2>/dev/null || true)
+  else body=$(wget -q -O - -T 5 "$url" 2>/dev/null || true); fi
+  case $body in *'"status":"standby"'*) return 0 ;; esac
   return 1
 }
 
@@ -348,6 +377,32 @@ installed_compose_files() {
   local m=no
   [ -z "$(envget BASTION_ENTERPRISE_MODULES_IMAGES)" ] || m=yes
   compose_files "$(envget BASTION_INSTALL_OPENBAO)" "$(envget BASTION_INSTALL_PREMIUM)" "$(envget BASTION_INSTALL_DEMOS)" "$(envget BASTION_TLS_MODE)" "$(edition)" "$m"
+  # One of several hosts behind a virtual IP (ADR-0143,
+  # docs/deployment/HA-TWO-HOSTS.md): last, it replaces the bundled
+  # PostgreSQL and SeaweedFS by the shared ones.
+  [ "$(envget BASTION_HA_HOSTS)" != yes ] || printf ':compose.ha-hosts.yaml'
+  # Everything included (ADR-0146): the replicated services, after it.
+  [ "$(envget BASTION_HA_BUNDLED)" != yes ] || printf ':compose.ha-bundled.yaml'
+  # Its HTTPS front, unless an existing reverse proxy serves the console.
+  if [ "$(envget BASTION_HA_BUNDLED)" = yes ]; then
+    case $(envget BASTION_TLS_MODE) in ''|proxy) ;; *) printf ':compose.ha-bundled-tls.yaml' ;; esac
+  fi
+}
+# The full hosts' addresses (ADR-0147), from the hosts of ha init less the
+# witness: a host made by an earlier version has none in its .env.
+ha_bundled_env() {
+  local entry full=
+  [ "$(envget BASTION_HA_BUNDLED)" = yes ] && [ -z "$(envget BASTION_HA_FULL_ADDRESSES)" ] || return 0
+  for entry in $(printf '%s' "$(envget BASTION_HA_NODES)" | tr ',' ' '); do
+    [ "$entry" != "$(envget BASTION_HA_WITNESS)" ] || continue
+    full="${full:+$full,}${entry#*=}"
+  done
+  [ -z "$full" ] || envset BASTION_HA_FULL_ADDRESSES "$full"
+}
+# The witness of everything included runs its own file only (ADR-0146).
+ha_witness_here() {
+  [ "$(envget BASTION_HA_BUNDLED)" = yes ] && [ -n "$(envget BASTION_NODE)" ] &&
+    [ "$(envget BASTION_HA_WITNESS)" = "$(envget BASTION_NODE)=$(envget BASTION_HA_ADDRESS)" ]
 }
 # The control plane's edition: community unless upgrade --edition enterprise ran.
 edition() { local e; e=$(envget BASTION_EDITION); printf '%s' "${e:-community}"; }
@@ -886,11 +941,13 @@ link_command() {
 cmd_apply() {
   need_installed
   check_prerequisites
+  if ha_witness_here; then ha_witness_start; return; fi
   # An upgrade started by an earlier CLI loaded the archive but named only
   # its control plane: the other Enterprise images are named here.
   [ "$(edition)" != enterprise ] || enterprise_env_loaded
   # The premium modules of the Enterprise archive (ADR-0117).
   enterprise_modules_env
+  ha_bundled_env
   envset COMPOSE_FILE "$(installed_compose_files)"
   # Installed before the update check (ADR-0107): an air-gapped host
   # never makes the outbound call.
@@ -898,7 +955,60 @@ cmd_apply() {
   "$BASTION_HOME/scripts/dev-secrets.sh" >/dev/null
   start_stack
   enterprise_modules_sync
+  ha_publish
   link_command
+}
+
+# ha_publish: on a host of several (BASTION_HA_HOSTS=yes, Enterprise), the
+# shared files (.env and .secrets/) are stored in OpenBao for the hosts
+# that join from the console (ADR-0144). Each apply updates them.
+ha_publish() {
+  [ "$(envget BASTION_HA_HOSTS)" = yes ] && [ "$(edition)" = enterprise ] || return 0
+  if tar -C "$COMPOSE_DIR" -cf - .env .secrets 2>/dev/null |
+    compose exec -T controlplane service ha publish --version "$(envget BASTION_VERSION)" >/dev/null 2>&1; then
+    say "$(t "shared files published: other hosts can join from the console" "fichiers partagés publiés : d'autres machines peuvent rejoindre depuis la console")"
+  else
+    warn "$(t "the shared files could not be stored in OpenBao: no host can join from the console until the next bastionos apply" "les fichiers partagés n'ont pas pu être rangés dans OpenBao : aucune machine ne peut rejoindre depuis la console avant le prochain bastionos apply")"
+  fi
+}
+
+# cmd_join_finish: a host that joined from the console (install.sh join,
+# ADR-0144) holds the installation's .env and .secrets with its own
+# BASTION_NODE. The Enterprise archive of the same version is fetched with
+# the Community control plane (the imported license is in the shared
+# PostgreSQL), then the stack starts: on standby with Standard.
+cmd_join_finish() {
+  need_installed
+  check_prerequisites
+  [ "$(envget BASTION_HA_HOSTS)" = yes ] && [ -n "$(envget BASTION_NODE)" ] ||
+    die "$(t "join-finish runs on a host that joined from the console (install.sh join)" "join-finish se lance sur une machine qui a rejoint depuis la console (install.sh join)")"
+  local ver
+  ver=$(envget BASTION_VERSION)
+  # Everything included (ADR-0146): this host's address and certificate,
+  # from the names the first host listed; a witness starts its own file.
+  if [ "$(envget BASTION_HA_BUNDLED)" = yes ]; then
+    ha_joined_env
+    if ha_witness_here; then ha_witness_start; return; fi
+  fi
+  local cp
+  cp=$(envget BASTION_ENTERPRISE_CONTROLPLANE_IMAGE)
+  if [ "$(edition)" = enterprise ] && [ -n "$cp" ] && docker image inspect "$cp" >/dev/null 2>&1; then
+    # The Enterprise images are on this host already (loaded by hand on an
+    # air-gapped host, or a test build): nothing to fetch.
+    say "$(t "Enterprise images already here: $cp" "images Enterprise déjà présentes : $cp")"
+  elif [ "$(edition)" = enterprise ]; then
+    # The Community files for the fetch only: the .env keeps Enterprise,
+    # so that a failed fetch is retried by running join-finish again.
+    local files
+    files="$(compose_files "$(envget BASTION_INSTALL_OPENBAO)" "$(envget BASTION_INSTALL_PREMIUM)" "$(envget BASTION_INSTALL_DEMOS)" "$(envget BASTION_TLS_MODE)" community no):compose.ha-hosts.yaml"
+    step "$(t "Enterprise archive $ver" "Archive Enterprise $ver")"
+    COMPOSE_FILE=$files enterprise_fetch "$ver" "" ||
+      die "$(t "no Enterprise archive: run bastionos join-finish again once the Control Center answers" "pas d'archive Enterprise : relancez bastionos join-finish quand le Control Center répond")"
+    step "$(t "Loading the Enterprise images" "Chargement des images Enterprise")"
+    COMPOSE_FILE=$files enterprise_load
+    enterprise_env
+  fi
+  exec "$BASTION_HOME/bastionos" apply
 }
 
 cmd_upgrade() {
@@ -979,6 +1089,7 @@ cmd_upgrade() {
     enterprise_env
   fi
   # Overlays the installer chose stay chosen.
+  ha_bundled_env
   envset COMPOSE_FILE "$(installed_compose_files)"
   # New secrets of the new version; the others are kept.
   "$BASTION_HOME/scripts/dev-secrets.sh" >/dev/null
@@ -1277,6 +1388,157 @@ cmd_admin_password() {
   printf '%s\n' "$pw" | compose exec -T controlplane service admin set-password --username "$user"
 }
 
+# cmd_usage: `usage export [file]` writes the usage report the control
+# plane would send the Control Center (ADR-0133), for an installation that
+# cannot reach it: the customer uploads the file in the portal.
+cmd_usage() {
+  need_installed
+  [ "${1:-}" = export ] || die "bastionos usage export [file]"
+  local file=${2:-bastionos-usage-$(date -u +%Y-%m-%d).json} out
+  out=$(compose exec -T controlplane service license usage export) || die "$(t "no usage report (is an Enterprise license imported?)" "pas de relevé d'usage (une licence Enterprise est-elle importée ?)")"
+  printf '%s\n' "$out" >"$file"
+  echo "$(t "Usage report written to $file: upload it under Installations in the customer portal." "Relevé d'usage écrit dans $file : à déposer dans le portail client, rubrique Installations.")"
+}
+
+# ------------------------------------------------------------------ HA, everything included
+# ADR-0146: two full hosts and a witness replicate PostgreSQL (Patroni,
+# etcd), OpenBao (raft) and the recordings (SeaweedFS) themselves. The
+# hosts are named and addressed once, on the first host
+# (BASTION_HA_NODES=a=IP,b=IP,w=IP in the shared .env); each one's
+# certificate for the links between them is made here, from the internal
+# CA, and travels in the shared files.
+
+# ha_node_address NAME: its address in BASTION_HA_NODES.
+ha_node_address() {
+  printf '%s' "$(envget BASTION_HA_NODES)" | tr ',' '\n' | sed -n "s/^$1=//p" | head -1
+}
+
+# ha_node_cert NAME ADDRESS: .secrets/ha-nodes/NAME.pem and .key, for the
+# address, signed by the internal CA (serverAuth and clientAuth).
+ha_node_cert() {
+  local name=${1:?} addr=${2:?} d="${SECRETS:?}/ha-nodes" tls="${SECRETS:?}/internal-tls"
+  [ -s "$tls/ca.key" ] || die "$(t "$tls/ca.key is missing" "$tls/ca.key manque")"
+  mkdir -p "$d"
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$name" \
+    -keyout "$d/$name.key" -out "$d/$name.csr" 2>/dev/null
+  printf 'subjectAltName=IP:%s,IP:127.0.0.1,DNS:%s\nextendedKeyUsage=serverAuth,clientAuth\nkeyUsage=critical,digitalSignature\nbasicConstraints=critical,CA:FALSE\n' \
+    "$addr" "$name" >"$d/$name.ext"
+  openssl x509 -req -in "$d/$name.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca.key" -CAcreateserial \
+    -days 365 -extfile "$d/$name.ext" -out "$d/$name.pem" 2>/dev/null ||
+    die "$(t "cannot sign the certificate of $name" "impossible de signer le certificat de $name")"
+  rm -f -- "${d:?}/${name:?}.csr" "${d:?}/${name:?}.ext"
+  # Read by etcd and PostgreSQL (uid 70), OpenBao and SeaweedFS: the
+  # directory keeps the other accounts of the host out (dev-secrets.sh).
+  chmod 644 "$d/$name.pem" "$d/$name.key"
+}
+
+# ha_local_files: this host's certificate where the Compose files read it,
+# and the internal CA as PostgreSQL's (compose.ha-hosts.yaml).
+ha_local_files() {
+  local node
+  node=$(envget BASTION_NODE)
+  [ -s "$SECRETS/ha-nodes/$node.pem" ] ||
+    die "$(t "no certificate for host $node: the console token must name one of the hosts of bastionos ha init ($(envget BASTION_HA_NODES))" "pas de certificat pour la machine $node : le jeton de la console doit nommer une des machines de bastionos ha init ($(envget BASTION_HA_NODES))")"
+  cp "$SECRETS/ha-nodes/$node.pem" "$SECRETS/ha-node.pem"
+  cp "$SECRETS/ha-nodes/$node.key" "$SECRETS/ha-node.key"
+  cp "$SECRETS/internal-tls/ca.pem" "$SECRETS/postgres_ca.pem"
+  chmod 644 "$SECRETS/ha-node.pem" "$SECRETS/ha-node.key" "$SECRETS/postgres_ca.pem"
+}
+
+# ha_joined_env: a host that joined holds the first host's .env; its own
+# address, the other full host, and the join of etcd and OpenBao.
+ha_joined_env() {
+  local node addr first entry name peer=
+  node=$(envget BASTION_NODE)
+  addr=$(ha_node_address "$node")
+  [ -n "$addr" ] ||
+    die "$(t "host $node is not one of those of bastionos ha init ($(envget BASTION_HA_NODES)): make a token with one of their names" "la machine $node n'est pas une de celles de bastionos ha init ($(envget BASTION_HA_NODES)) : créez un jeton avec un de leurs noms")"
+  first=$(envget BASTION_HA_FIRST)
+  envset BASTION_HA_ADDRESS "$addr"
+  envset BASTION_HA_JOINED yes
+  envset BASTION_HA_ETCD_JOIN "https://$(ha_node_address "$first"):2379"
+  # The other full host: neither this one nor the witness.
+  for entry in $(printf '%s' "$(envget BASTION_HA_NODES)" | tr ',' ' '); do
+    name=${entry%%=*}
+    [ "$name" != "$node" ] && [ "$(envget BASTION_HA_WITNESS)" != "$entry" ] && peer=${entry#*=}
+  done
+  envset BASTION_HA_STORAGE_PEER "$peer"
+  ha_local_files
+}
+
+# ha_witness_start: the witness's etcd and OpenBao, nothing else.
+ha_witness_start() {
+  envset COMPOSE_FILE compose.ha-witness.yaml
+  ha_local_files
+  step "$(t "Witness of the replicated services" "Témoin des services répliqués")"
+  if [ -z "${BASTION_INSTALL_NO_PULL:-}" ] && ! airgap; then
+    pull_images || die "$(t "pull failed (login, version, network?)" "le téléchargement a échoué (connexion, version, réseau ?)")"
+  fi
+  compose_loud up -d --no-build --remove-orphans --wait --wait-timeout "${BASTION_INSTALL_WAIT:-900}" ||
+    die "$(t "the witness did not join: bastionos logs etcd openbao" "le témoin n'a pas rejoint : bastionos logs etcd openbao")"
+  say "${G}$(t "witness running: etcd and OpenBao joined the full hosts" "témoin en marche : etcd et OpenBao ont rejoint les machines complètes")$N"
+  link_command
+}
+
+# cmd_ha init a=IP b=IP w=IP: this host (first), the other full host, the
+# witness. The data stay: the bundled PostgreSQL, OpenBao and SeaweedFS of
+# this host become the first members.
+cmd_ha() {
+  local sub=${1:-} me other wit n
+  [ "$sub" = init ] || die "bastionos ha init NAME=ADDRESS NAME=ADDRESS NAME=ADDRESS"
+  shift
+  [ $# -eq 3 ] || die "$(t "bastionos ha init THIS=ADDRESS OTHER=ADDRESS WITNESS=ADDRESS (this host, the other full host, the witness)" "bastionos ha init CETTE=ADRESSE AUTRE=ADRESSE TÉMOIN=ADRESSE (cette machine, l'autre machine complète, le témoin)")"
+  need_installed
+  check_prerequisites
+  for n in "$@"; do
+    [[ $n =~ ^[a-z0-9][a-z0-9.-]{0,62}=[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] ||
+      die "$(t "$n: NAME=IPv4 address (name: lowercase letters, digits, '-', '.')" "$n : NOM=adresse IPv4 (nom : minuscules, chiffres, '-', '.')")"
+  done
+  me=$1 other=$2 wit=$3
+  [ "${me%%=*}" != "${other%%=*}" ] && [ "${me%%=*}" != "${wit%%=*}" ] && [ "${other%%=*}" != "${wit%%=*}" ] ||
+    die "$(t "three different names" "trois noms différents")"
+  [ "$(edition)" = enterprise ] ||
+    die "$(t "high availability is an Enterprise function: import the license, then bastionos upgrade --edition enterprise" "la haute disponibilité est une fonction Enterprise : importez la licence, puis bastionos upgrade --edition enterprise")"
+  [ "$(envget BASTION_INSTALL_OPENBAO)" != external ] ||
+    die "$(t "this installation uses an OpenBao of your own: keep compose.ha-hosts.yaml with your services (docs/deployment/HA-TWO-HOSTS.md)" "cette installation utilise votre propre OpenBao : gardez compose.ha-hosts.yaml avec vos services (docs/deployment/HA-TWO-HOSTS.md)")"
+  # Run again with the same hosts, it finishes what an interrupted run
+  # left (the certificates and secrets made are kept).
+  if [ "$(envget BASTION_HA_BUNDLED)" = yes ]; then
+    [ "$(envget BASTION_HA_NODES)" = "$me,$other,$wit" ] ||
+      die "$(t "already done with $(envget BASTION_HA_NODES): the other hosts join from the console (Administration, High availability)" "déjà fait avec $(envget BASTION_HA_NODES) : les autres machines rejoignent depuis la console (Administration, Haute disponibilité)")"
+  elif [ "$(envget BASTION_HA_HOSTS)" = yes ]; then
+    die "$(t "this installation already shares services of your own (BASTION_HA_HOSTS=yes)" "cette installation partage déjà vos propres services (BASTION_HA_HOSTS=yes)")"
+  fi
+
+  step "$(t "Everything included: $me (this host), $other, witness $wit" "Tout compris : $me (cette machine), $other, témoin $wit")"
+  for n in ha_replication_password ha_patroni_password ha_seaweed_jwt_key; do
+    [ -s "$SECRETS/$n" ] || { od -An -N32 -tx1 /dev/urandom | tr -d ' \n' >"$SECRETS/$n"; chmod 644 "$SECRETS/$n"; }
+  done
+  for n in "$me" "$other" "$wit"; do
+    [ -s "$SECRETS/ha-nodes/${n%%=*}.pem" ] || ha_node_cert "${n%%=*}" "${n#*=}"
+  done
+  envset BASTION_HA_HOSTS yes
+  envset BASTION_HA_BUNDLED yes
+  envset BASTION_HA_NODES "$me,$other,$wit"
+  envset BASTION_HA_FIRST "${me%%=*}"
+  envset BASTION_NODE "${me%%=*}"
+  envset BASTION_HA_ADDRESS "${me#*=}"
+  envset BASTION_HA_JOINED no
+  envset BASTION_HA_ETCD_JOIN ""
+  envset BASTION_HA_ETCD_HOSTS "${me#*=}:2379,${other#*=}:2379,${wit#*=}:2379"
+  envset BASTION_HA_OPENBAO_PEERS "${me#*=},${other#*=},${wit#*=}"
+  envset BASTION_HA_WITNESS "$wit"
+  envset BASTION_HA_STORAGE_PEER "${other#*=}"
+  envset BASTION_HA_FULL_ADDRESSES "${me#*=},${other#*=}"
+  envset BASTION_HA_S3_ENDPOINT http://seaweedfs:8333
+  envset BASTION_HA_DATABASE_URL "postgres://bastionos@${me#*=}:5432,${other#*=}:5432/bastionos?sslmode=verify-full&sslrootcert=/run/secrets/postgres_ca&target_session_attrs=read-write"
+  ha_local_files
+  step "$(t "Stopping, then starting with the replicated services" "Arrêt, puis démarrage avec les services répliqués")"
+  compose_loud down --remove-orphans
+  cmd_apply
+  say "$(t "Next: in the console (Administration, High availability), add host ${other%%=*} (full), then ${wit%%=*} (witness), and paste each command on its machine. Open between the three hosts only: 2379, 2380, 8200, 8201; and between the full hosts: 5432, 8008, 8444, 8888, 18888." "Ensuite : dans la console (Administration, Haute disponibilité), ajoutez la machine ${other%%=*} (complète), puis ${wit%%=*} (témoin), et collez chaque commande sur sa machine. Ouvrez entre les trois machines seulement : 2379, 2380, 8200, 8201 ; et entre les machines complètes : 5432, 8008, 8444, 8888, 18888.")"
+}
+
 main() {
   local cmd=${1:-help}
   [ $# -eq 0 ] || shift
@@ -1284,11 +1546,14 @@ main() {
     install) cmd_install "$@" ;;
     upgrade|update) cmd_upgrade "$@" ;;
     apply|start) cmd_apply ;;
+    join-finish) cmd_join_finish ;;
+    ha) cmd_ha "$@" ;;
     status) cmd_status ;;
     certificate) cmd_certificate "$@" ;;
     backup) cmd_backup "$@" ;;
     restore) cmd_restore "$@" ;;
     admin-password) cmd_admin_password "$@" ;;
+    usage) cmd_usage "$@" ;;
     logs) need_installed; compose_loud logs -f --tail 200 "$@" ;;
     compose) need_installed; compose_loud "$@" ;;
     stop) need_installed; compose_loud stop ;;

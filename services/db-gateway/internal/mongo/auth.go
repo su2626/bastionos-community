@@ -37,6 +37,12 @@ func (s *Server) open(ctx context.Context, g dbcore.Grant, meta bson.Raw) (net.C
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	return s.openWith(ctx, g, meta, creds)
+}
+
+// openWith is open with creds: a rotation signs in with the password it
+// is given (ADR-0139).
+func (s *Server) openWith(ctx context.Context, g dbcore.Grant, meta bson.Raw, creds dbcore.Credentials) (net.Conn, *bufio.Reader, bson.Raw, error) {
 	addr := net.JoinHostPort(g.Address, strconv.Itoa(g.Port))
 	dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

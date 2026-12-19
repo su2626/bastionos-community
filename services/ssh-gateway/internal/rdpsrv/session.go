@@ -70,6 +70,9 @@ const (
 	// (minimized).
 	Suppress
 	Resume
+	// Channel: a whole message (Data) on the static virtual channel
+	// Channel (lower case: cliprdr, rdpdr), ADR-0135.
+	Channel
 )
 
 // Pointer flags of mouse events (2.2.8.1.1.3.1.1.3).
@@ -104,6 +107,9 @@ type Event struct {
 	X, Y                         int
 	Locks                        uint32
 	Rect                         image.Rectangle
+	// Channel and Data are those of a Channel event.
+	Channel string
+	Data    []byte
 }
 
 // sendIO sends payload on the I/O channel (MCS Send Data Indication).
@@ -324,6 +330,14 @@ func (c *Conn) ReadEvent() (Event, error) {
 				if err := c.slow(payload); err != nil {
 					return Event{}, err
 				}
+				continue
+			}
+			name, msg, err := c.channelChunk(ch, payload)
+			if err != nil {
+				return Event{}, err
+			}
+			if name != "" {
+				return Event{Kind: Channel, Channel: name, Data: msg}, nil
 			}
 		case 8: // disconnectProviderUltimatum
 			return Event{}, io.EOF

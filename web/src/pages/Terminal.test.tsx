@@ -7,6 +7,7 @@ import { fakeServer, on, ORG, sessionInfo } from '../test/server';
 import { renderApp } from '../test/render';
 
 const base = `/orgs/${ORG.id}`;
+const RAIL = 'navigation de la console';
 
 /** A WebSocket to a fake gateway, as in Connect.test.tsx. */
 class FakeSocket {
@@ -167,17 +168,40 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** The session panel is closed on arrival: the terminals take the room. */
+const openPanel = () => {
+  const toggle = screen.getByRole('button', { name: 'afficher ou masquer le panneau de session' });
+  expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  fireEvent.click(toggle);
+};
+
 const names = (tree: HTMLElement) =>
   within(tree)
     .getAllByRole('treeitem')
     .map((li) => li.textContent.replace(/[☆★]/g, '').replace(/\s+/g, ' ').trim());
 
 describe('terminal space', () => {
+  it('takes the whole page, without the menu, in both skins', async () => {
+    for (const skin of ['amber', 'classic'] as const) {
+      server(targets, skin);
+      const { unmount } = renderApp('/terminal');
+      await screen.findByRole('tree', { name: 'mes accès' });
+      expect(screen.queryByRole('navigation', { name: RAIL })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'afficher ou masquer le panneau de session' })).toHaveAttribute('aria-pressed', 'false');
+      unmount();
+    }
+    // Elsewhere, the menu is there.
+    server();
+    renderApp('/shares');
+    expect(await screen.findByRole('navigation', { name: RAIL })).toBeInTheDocument();
+  });
+
   it('shows the allowed assets in their nodes, and filters them', async () => {
     server();
     const user = userEvent.setup();
     renderApp('/terminal');
     const tree = await screen.findByRole('tree', { name: 'mes accès' });
+    openPanel();
     expect(names(tree)).toEqual([
       '▾ production/ 3',
       '▾ bases/ 1',
@@ -201,6 +225,7 @@ describe('terminal space', () => {
     const user = userEvent.setup();
     renderApp('/terminal');
     const tree = await screen.findByRole('tree', { name: 'mes accès' });
+    openPanel();
     await user.dblClick(within(tree).getByText('web-01'));
     const dialog = screen.getByRole('dialog', { name: 'se connecter à web-01' });
     // deploy only has files: it is not offered for a shell.
@@ -299,6 +324,7 @@ describe('terminal space', () => {
     const user = userEvent.setup();
     renderApp('/terminal');
     const tree = await screen.findByRole('tree', { name: 'mes accès' });
+    openPanel();
     tree.focus();
     // production, bases, pg-01: Enter on an asset opens the window.
     fireEvent.keyDown(tree, { key: 'ArrowDown' });
@@ -322,6 +348,7 @@ describe('terminal space', () => {
     const user = userEvent.setup();
     const first = renderApp('/terminal');
     let tree = await screen.findByRole('tree', { name: 'mes accès' });
+    openPanel();
     expect(screen.getByText('Aucune pour l’instant.')).toBeInTheDocument();
     // ☆ files an asset in the favourites.
     await user.click(screen.getByRole('button', { name: 'ajouter lab aux favoris' }));
@@ -342,6 +369,7 @@ describe('terminal space', () => {
     // A new page keeps them all.
     renderApp('/terminal');
     tree = await screen.findByRole('tree', { name: 'mes accès' });
+    openPanel();
     expect(within(screen.getByRole('region', { name: 'favoris' })).getByText('lab')).toBeInTheDocument();
     await user.dblClick(within(tree).getByText('web-02'));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -364,6 +392,7 @@ describe('terminal space', () => {
     const user = userEvent.setup();
     renderApp('/terminal');
     const tree = await screen.findByRole('tree', { name: 'mes accès' });
+    openPanel();
     const card = async (asset: string, button: string) => {
       await user.click(within(tree).getByText(asset));
       await user.click(within(screen.getByRole('region', { name: `fiche de ${asset}` })).getByRole('button', { name: button }));
@@ -436,11 +465,126 @@ describe('terminal space', () => {
     expect(FakeSocket.all.some((w) => w.closed)).toBe(false);
   });
 
+  it('broadcasts what is typed in a source to the targets chosen, each as its own keys (ADR-0148)', async () => {
+    server();
+    const panel = (name: RegExp) => document.getElementById(screen.getByRole('tab', { name }).getAttribute('aria-controls') ?? '') as HTMLElement;
+    const user = userEvent.setup();
+    renderApp('/terminal');
+    const tree = await screen.findByRole('tree', { name: 'mes accès' });
+    openPanel();
+    const card = async (asset: string, button: string) => {
+      await user.click(within(tree).getByText(asset));
+      await user.click(within(screen.getByRole('region', { name: `fiche de ${asset}` })).getByRole('button', { name: button }));
+    };
+    await card('pg-01', 'terminal SSH (postgres)');
+    await user.click(screen.getByRole('button', { name: 'nouvelle session' }));
+    await card('lab', 'terminal SSH (me)');
+    await user.click(screen.getByRole('button', { name: 'nouvelle session' }));
+    await card('web-02', 'terminal SSH (root)');
+    await waitFor(() => {
+      expect(FakeSocket.all).toHaveLength(3);
+    });
+    const [pg, lab, web] = FakeSocket.all as [FakeSocket, FakeSocket, FakeSocket];
+    for (const w of [pg, lab, web]) w.control({ type: 'ready' });
+    const keysOf = (w: FakeSocket) => w.sent.filter((d) => typeof d !== 'string').map((d) => new TextDecoder().decode(d)).join('');
+
+    // The menu of a tab: broadcast from it, to two of the others.
+    fireEvent.contextMenu(screen.getByRole('tab', { name: /me@lab/ }));
+    const menu = screen.getByRole('menu', { name: /me@lab/ });
+    await user.click(within(menu).getByRole('menuitem', { name: 'Diffuser depuis cet onglet…' }));
+    const dialog = screen.getByRole('dialog', { name: 'Diffuser depuis me@lab' });
+    expect(within(dialog).getByText('cibles 0/3')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'diffuser' })).toBeDisabled();
+    await user.click(within(dialog).getByRole('checkbox', { name: /postgres@pg-01/ }));
+    await user.click(within(dialog).getByRole('checkbox', { name: /root@web-02/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'diffuser' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // All three on screen, the source with the keys; the gateway of each is told the group.
+    expect(screen.getByRole('button', { name: 'quatre en grille' })).toHaveAttribute('aria-pressed', 'true');
+    for (const n of [/postgres@pg-01/, /me@lab/, /root@web-02/]) expect(panel(n)).toBeVisible();
+    const group = lab.last()?.group as string;
+    expect(group).toMatch(/^[0-9a-f-]{36}$/);
+    expect(pg.last()).toEqual({ type: 'broadcast', group });
+    expect(web.last()).toEqual({ type: 'broadcast', group });
+    expect(screen.getByText('diffusion me@lab → 2')).toBeInTheDocument();
+
+    // Typed in the source: sent to each target as keys of its own.
+    const src = screen.getByLabelText('clavier du terminal sur me@lab');
+    fireEvent.input(src, { target: { value: 'uptime' } });
+    fireEvent.keyDown(src, { key: 'Enter' });
+    expect(keysOf(lab)).toBe('uptime\r');
+    expect(keysOf(pg)).toBe('uptime\r');
+    expect(keysOf(web)).toBe('uptime\r');
+    // An arrow is encoded as each terminal expects it.
+    web.binary('\x1b[?1h');
+    await waitFor(() => {
+      fireEvent.keyDown(src, { key: 'ArrowUp' });
+      expect(keysOf(web)).toContain('\x1bOA');
+    });
+    expect(keysOf(pg)).toContain('\x1b[A');
+    // Typed in a target: only there.
+    fireEvent.input(screen.getByLabelText('clavier du terminal sur postgres@pg-01'), { target: { value: 'id' } });
+    expect(keysOf(pg).endsWith('id')).toBe(true);
+    expect(keysOf(lab)).not.toContain('id');
+
+    // A target leaves: told to its gateway, no longer typed in.
+    await user.click(within(panel(/root@web-02/)).getByRole('button', { name: 'Ne plus recevoir la diffusion' }));
+    expect(web.last()).toEqual({ type: 'broadcast', group: '' });
+    const before = keysOf(web);
+    fireEvent.input(screen.getByLabelText('clavier du terminal sur me@lab'), { target: { value: 'w' } });
+    expect(keysOf(web)).toBe(before);
+    expect(keysOf(pg).endsWith('w')).toBe(true);
+
+    // The source's session ends: so does the broadcast, and what is still
+    // typed in the source reaches no target.
+    lab.control({ type: 'exit', status: 0, reason: 'target_closed' });
+    await waitFor(() => {
+      expect(pg.last()).toEqual({ type: 'broadcast', group: '' });
+    });
+    expect(screen.queryByText(/diffusion me@lab/)).not.toBeInTheDocument();
+    const after = keysOf(pg);
+    fireEvent.input(screen.getByLabelText('clavier du terminal sur me@lab'), { target: { value: 'reboot' } });
+    expect(keysOf(pg)).toBe(after);
+  });
+
+  it('ends a broadcast when its source tab is closed (ADR-0148)', async () => {
+    server();
+    const panel = (name: RegExp) => document.getElementById(screen.getByRole('tab', { name }).getAttribute('aria-controls') ?? '') as HTMLElement;
+    const user = userEvent.setup();
+    renderApp('/terminal');
+    const tree = await screen.findByRole('tree', { name: 'mes accès' });
+    openPanel();
+    const card = async (asset: string, button: string) => {
+      await user.click(within(tree).getByText(asset));
+      await user.click(within(screen.getByRole('region', { name: `fiche de ${asset}` })).getByRole('button', { name: button }));
+    };
+    await card('pg-01', 'terminal SSH (postgres)');
+    await user.click(screen.getByRole('button', { name: 'nouvelle session' }));
+    await card('lab', 'terminal SSH (me)');
+    await waitFor(() => {
+      expect(FakeSocket.all).toHaveLength(2);
+    });
+    const [pg, lab] = FakeSocket.all as [FakeSocket, FakeSocket];
+    for (const w of [pg, lab]) w.control({ type: 'ready' });
+    // The button beside the layouts starts one from the terminal in front.
+    await user.click(screen.getByRole('button', { name: 'diffuser la saisie' }));
+    const dialog = screen.getByRole('dialog', { name: 'Diffuser depuis me@lab' });
+    await user.click(within(dialog).getByRole('checkbox', { name: /postgres@pg-01/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'diffuser' }));
+    expect(screen.getByRole('button', { name: 'deux côte à côte' })).toHaveAttribute('aria-pressed', 'true');
+    await user.click(within(panel(/me@lab/)).getByRole('button', { name: 'déconnecter' }));
+    expect(pg.last()).toEqual({ type: 'broadcast', group: '' });
+    expect(screen.queryByText(/diffusion me@lab/)).not.toBeInTheDocument();
+    expect(lab.closed).toBe(true);
+  });
+
   it('resizes the panes with the divider and finds the layout again on the next visit', async () => {
     server();
     const user = userEvent.setup();
     const first = renderApp('/terminal');
     let tree = await screen.findByRole('tree', { name: 'mes accès' });
+    openPanel();
     await user.click(within(tree).getByText('pg-01'));
     await user.click(within(screen.getByRole('region', { name: 'fiche de pg-01' })).getByRole('button', { name: 'terminal SSH (postgres)' }));
     await user.click(screen.getByRole('button', { name: 'deux côte à côte' }));
@@ -474,6 +618,7 @@ describe('terminal space', () => {
     // Next visit: no session survives, the layout and the sizes do.
     renderApp('/terminal');
     tree = await screen.findByRole('tree', { name: 'mes accès' });
+    openPanel();
     expect(screen.getByRole('button', { name: 'quatre en grille' })).toHaveAttribute('aria-pressed', 'true');
     // With nothing open, the space is the new session page, not four empty panes.
     expect(screen.queryByRole('region', { name: /volet libre/ })).not.toBeInTheDocument();
@@ -495,6 +640,7 @@ describe('terminal space', () => {
     const user = userEvent.setup();
     renderApp('/terminal');
     const tree = await screen.findByRole('tree', { name: 'mes accès' });
+    openPanel();
     await user.dblClick(within(tree).getByText('web-01'));
     const dialog = screen.getByRole('dialog', { name: 'se connecter à web-01' });
     await user.click(within(dialog).getByRole('tab', { name: /SFTP/ }));
@@ -556,7 +702,7 @@ describe('terminal space', () => {
       expect(ws.last()).toEqual({ type: 'list', id: 3, path: '/home/deploy/logs' });
     });
     ws.control({ type: 'result', id: 3, ok: false, error: 'denied' });
-    expect(await within(files).findByRole('alert')).toHaveTextContent("Refusé par les politiques d'accès.");
+    expect(await within(files).findByRole('alert')).toHaveTextContent("Refusé par les règles d'accès.");
     expect(within(files).getByLabelText('chemin')).toHaveValue('/home/deploy/logs');
     // The rows still shown are those of /home/deploy: their actions stay there.
     await user.click(within(files).getByRole('button', { name: 'télécharger app.log' }));
@@ -576,6 +722,7 @@ describe('terminal space', () => {
     const user = userEvent.setup();
     renderApp('/terminal');
     const tree = await screen.findByRole('tree', { name: 'mes accès' });
+    openPanel();
     await user.click(within(tree).getByText('web-01'));
     const card = screen.getByRole('region', { name: 'fiche de web-01' });
     // The direct button opens the first account with files.
@@ -673,6 +820,7 @@ describe('terminal space', () => {
     const user = userEvent.setup();
     renderApp('/terminal');
     const tree = await screen.findByRole('tree', { name: 'mes accès' });
+    openPanel();
     // A device reached by Telnet only: its card opens Telnet.
     await user.click(within(tree).getByText('sw-01'));
     const card = screen.getByRole('region', { name: /sw-01/ });
@@ -741,6 +889,7 @@ describe('terminal space', () => {
     const user = userEvent.setup();
     renderApp('/terminal');
     const tree = await screen.findByRole('tree', { name: 'mes accès' });
+    openPanel();
     // One tree, whatever the protocol, each asset with the icon of its kind.
     expect(within(tree).getByRole('img', { name: 'Windows' })).toBeInTheDocument();
     expect(within(tree).getByRole('img', { name: 'PostgreSQL' })).toBeInTheDocument();

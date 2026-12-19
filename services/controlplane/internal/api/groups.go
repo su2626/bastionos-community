@@ -175,6 +175,14 @@ func (s *Server) UpdateGroup(ctx context.Context, req apigen.UpdateGroupRequestO
 		} else if denied {
 			return apigen.UpdateGroup403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: forbidden()}, nil
 		}
+		// Made active again, the group gives its roles back to its members.
+		if st == iam.StatusActive {
+			if denied, err := s.tokenGroupDenied(ctx, c, req.OrgId, req.GroupId); err != nil {
+				return nil, err
+			} else if denied {
+				return apigen.UpdateGroup403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: browserOnlyForbidden()}, nil
+			}
+		}
 	}
 	g, err := s.IAM.UpdateGroup(ctx, req.OrgId, req.GroupId, up)
 	switch {
@@ -236,6 +244,13 @@ func (s *Server) AddGroupMember(ctx context.Context, req apigen.AddGroupMemberRe
 		return nil, err
 	} else if denied {
 		return apigen.AddGroupMember403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: forbidden()}, nil
+	}
+	// A token gives no role that holds more than it does (ADR-0141), by a
+	// group either.
+	if denied, err := s.tokenGroupDenied(ctx, c, req.OrgId, req.GroupId); err != nil {
+		return nil, err
+	} else if denied {
+		return apigen.AddGroupMember403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: browserOnlyForbidden()}, nil
 	}
 	// A user outside the organization or a group of another one violates a
 	// foreign key: reported as not found.

@@ -28,6 +28,9 @@ type TargetAccount struct {
 	Actions []string
 	// Ends is when the access ends, nil when it does not (Decision.Ends).
 	Ends *time.Time
+	// Policies are the rules behind the access (Decision.Policies): the
+	// allows that matched and the denies that took actions away.
+	Policies []uuid.UUID
 }
 
 // TargetAsset is an asset with the accounts the user may open on it.
@@ -132,7 +135,7 @@ func (s *Store) TargetsFor(ctx context.Context, org, user uuid.UUID, client neti
 			if !d.Allowed {
 				continue
 			}
-			r.account.Actions, r.account.Ends = d.Actions, d.Ends
+			r.account.Actions, r.account.Ends, r.account.Policies = d.Actions, d.Ends, d.Policies
 			if last := len(out.Assets) - 1; last >= 0 && out.Assets[last].ID == r.asset.ID {
 				out.Assets[last].Accounts = append(out.Assets[last].Accounts, r.account)
 				continue

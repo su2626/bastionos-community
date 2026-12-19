@@ -306,6 +306,13 @@
         "error"
       ]
     },
+    "highAvailability": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {"enum": ["active-active", "active-passive"]}
+      }
+    },
     "auditRetention": {
       "type": "object",
       "additionalProperties": false,
@@ -446,6 +453,14 @@
           "properties": {
             "enabled": {"type": "boolean"},
             "url": {"type": "string", "pattern": "^(https://[^\\s]+)?$"}
+          }
+        },
+        "usageReport": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": ["boolean", "null"]},
+            "controlCenter": {"type": "string", "pattern": "^(https://[^\\s]+)?$"}
           }
         },
         "trustedProxies": {
@@ -667,6 +682,14 @@
                 "repository": {"type": "string", "minLength": 1},
                 "tag": {"type": "string", "minLength": 1},
                 "resources": {"type": "object"}
+              }
+            },
+            "drive": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "maxFileMB": {"type": "integer", "minimum": 1, "maximum": 4096},
+                "sizeLimit": {"type": "string", "minLength": 1}
               }
             }
           }

@@ -144,3 +144,44 @@ func normalizeAddress(s string) (string, bool) {
 	}
 	return s, true
 }
+
+// Rotation methods: how a gateway changes the password of an account,
+// chosen by its asset's platform (ADR-0139).
+const (
+	// RotationPasswd: passwd over SSH, keys in authorized_keys (ADR-0070,
+	// ADR-0085).
+	RotationPasswd = "passwd"
+	// RotationWindows: PowerShell over OpenSSH for Windows.
+	RotationWindows = "windows"
+	// RotationDatabase: a statement of the server's own dialect, made by
+	// the database gateway.
+	RotationDatabase = "database"
+)
+
+// RotationMethod returns how the passwords of accounts of platform are
+// rotated, "" when they are not (web interfaces, Kubernetes, Redis,
+// ClickHouse, and Oracle Database, whose accounts sign in to a service the
+// asset does not name).
+func RotationMethod(platform string) string {
+	switch platform {
+	case "linux", "unix", "macos", "network":
+		return RotationPasswd
+	case "windows":
+		return RotationWindows
+	case "postgresql", "mysql", "mariadb", "sqlserver", "mongodb":
+		return RotationDatabase
+	}
+	return ""
+}
+
+// RotationProtocol is the protocol a rotation of an account of platform
+// signs in with, the one the access decision is made for: the database
+// protocol of a database platform, ssh otherwise.
+func RotationProtocol(platform string) string {
+	if RotationMethod(platform) == RotationDatabase {
+		if p, ok := PlatformByID(platform); ok {
+			return p.Protocols[0].Name
+		}
+	}
+	return "ssh"
+}

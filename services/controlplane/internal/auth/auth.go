@@ -19,6 +19,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"log/slog"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/su2626/bastionos/libs/go/platform/config"
 	"github.com/su2626/bastionos/services/controlplane/internal/audit"
 	"github.com/su2626/bastionos/services/controlplane/internal/iam"
+	"github.com/su2626/bastionos/services/controlplane/internal/signin"
 	"github.com/su2626/bastionos/services/controlplane/internal/store"
 )
 
@@ -149,6 +151,8 @@ type Service struct {
 	// password, whether or not they have an authenticator app. nil means
 	// none.
 	RemoteFactor func(ctx context.Context) (bool, error)
+	// Rules are the sign-in rules (ADR-0137); nil means none.
+	Rules *signin.Store
 }
 
 // refusal is the shape of an external refusal: a reason for the audit
@@ -190,6 +194,17 @@ type Client struct {
 	// Terminal marks a sign-in from an SSH client through the gateway,
 	// where no security key can answer (ADR-0062).
 	Terminal bool
+	// SSH marks a request of the SSH gateway on behalf of an SSH client:
+	// the sign-in rules name it client ssh (ADR-0137).
+	SSH bool
+}
+
+// signInClient is the client the sign-in rules see (ADR-0137).
+func (c Client) signInClient() string {
+	if c.SSH {
+		return signin.ClientSSH
+	}
+	return signin.ClientConsole
 }
 
 // Session is an authenticated browser session.
@@ -210,6 +225,12 @@ type Session struct {
 	// RelayID is the access relay the session was opened through
 	// (ADR-0043), for its whole life; nil for a session opened inside.
 	RelayID *uuid.UUID
+	// SignInReview is the review a sign-in rule held the session for
+	// (ADR-0137), nil when none did. Until it is approved, the session is
+	// in the state MFAApproval.
+	SignInReview *uuid.UUID
+	// reviewStatus is the status of SignInReview, as of the lookup.
+	reviewStatus string
 }
 
 // Second-factor states of a session (ADR-0022).
@@ -224,6 +245,10 @@ const (
 	// key and signed in with a code of the app: the session may only
 	// register a key (ADR-0062).
 	MFAEnrollKey = "enroll_key"
+	// MFAApproval: every factor was given, but a sign-in rule holds the
+	// session until a reviewer confirms it (ADR-0137): the session may
+	// only read its state and its review, or log out.
+	MFAApproval = "approval"
 )
 
 // How a session's second factor was checked (sessions.second_factor).
@@ -246,6 +271,17 @@ type Principal struct {
 	// MFA is the session's second-factor state: until it is MFAComplete,
 	// the session may only complete it (or log out).
 	MFA string
+	// Token is the API token the request was made with (ADR-0141), nil
+	// for a browser session. Session is then empty: nothing that belongs
+	// to a browser session (tickets, second-factor steps) is open to it.
+	Token *TokenRef
+}
+
+// TokenRef names the API token of a request.
+type TokenRef struct {
+	ID     uuid.UUID
+	Name   string
+	Prefix string
 }
 
 type credential struct {
@@ -387,7 +423,11 @@ func (s *Service) loginOpened(ctx context.Context, user iam.User, cred credentia
 	if c.Relay != uuid.Nil && state != MFAVerify {
 		return fail(relayNoSecondFactor, "user_id", user.ID, "relay_id", c.Relay)
 	}
-	cookie, sess, err := s.openSession(ctx, user, cred.changedAt, newHash, c, state != MFAComplete, method, nil, nil, "")
+	rule, err := s.signInRule(ctx, user, method, nil, c)
+	if err != nil {
+		return "", Principal{}, err
+	}
+	cookie, sess, err := s.openSession(ctx, user, cred.changedAt, newHash, c, state != MFAComplete, method, nil, nil, "", rule)
 	switch {
 	case errors.Is(err, errPasswordChanged):
 		return fail("password changed during login", "user_id", user.ID)
@@ -397,7 +437,7 @@ func (s *Service) loginOpened(ctx context.Context, user iam.User, cred credentia
 		return "", Principal{}, err
 	}
 	s.log.Info("login succeeded", "user_id", user.ID, "session_id", sess.ID, "client_address", c.Address, "mfa", state, "method", method)
-	return cookie, Principal{Session: sess, User: user, MFA: state}, nil
+	return cookie, Principal{Session: sess, User: user, MFA: approvalState(state, sess)}, nil
 }
 
 // OpenExternal opens the session of user, whom an identity provider has
@@ -445,7 +485,11 @@ func (s *Service) OpenExternal(ctx context.Context, user iam.User, method string
 	if delegated {
 		factor = FactorProvider
 	}
-	cookie, sess, err := s.openSession(ctx, user, time.Time{}, "", c, state != MFAComplete, method, mfaAt, data, factor)
+	rule, err := s.signInRule(ctx, user, method, extra, c)
+	if err != nil {
+		return "", Principal{}, err
+	}
+	cookie, sess, err := s.openSession(ctx, user, time.Time{}, "", c, state != MFAComplete, method, mfaAt, data, factor, rule)
 	switch {
 	case errors.Is(err, errUserDisabled):
 		return "", Principal{}, s.Refused(ctx, method, "user disabled during login", &user, "", extra, c)
@@ -453,7 +497,7 @@ func (s *Service) OpenExternal(ctx context.Context, user iam.User, method string
 		return "", Principal{}, err
 	}
 	s.log.Info("login succeeded", "user_id", user.ID, "session_id", sess.ID, "client_address", c.Address, "mfa", state, "method", method)
-	return cookie, Principal{Session: sess, User: user, MFA: state}, nil
+	return cookie, Principal{Session: sess, User: user, MFA: approvalState(state, sess)}, nil
 }
 
 // Refused audits a login refused by method for reason (user when known,
@@ -638,8 +682,13 @@ func (s *Service) recordFailure(ctx context.Context, user uuid.UUID, changedAt t
 // and inserts the session, in one transaction that only succeeds if the
 // password did not change since it was verified. A partial session waits for its second factor and lasts
 // PartialLifetime at most.
+//
+// review, when not nil, is the sign-in rule that holds a complete session
+// for a reviewer (ADR-0137): the review is asked in the same transaction.
+// A partial session asks nothing yet: the rules decide again when its
+// second factor completes.
 func (s *Service) openSession(ctx context.Context, u iam.User, changedAt time.Time, newHash string, c Client, partial bool, method string,
-	mfaAt *time.Time, extra map[string]any, factor string) (string, Session, error) {
+	mfaAt *time.Time, extra map[string]any, factor string, review *signin.Rule) (string, Session, error) {
 	user := u.ID
 	token, sess, err := s.newSession(user, partial, mfaAt)
 	sess.SecondFactor = factor
@@ -680,6 +729,14 @@ func (s *Service) openSession(ctx context.Context, u iam.User, changedAt time.Ti
 				return errPasswordChanged
 			}
 		}
+		if review != nil && !partial {
+			id, err := s.Rules.OpenReview(ctx, tx, review, signin.Held{User: u, Client: c.signInClient(), ClientAddress: c.Address,
+				UserAgent: c.UserAgent, Method: method})
+			if err != nil {
+				return err
+			}
+			sess.SignInReview, sess.reviewStatus = &id, signin.ReviewPending
+		}
 		if err := insertSession(ctx, tx, sess, token, c); err != nil {
 			return err
 		}
@@ -689,6 +746,9 @@ func (s *Service) openSession(ctx context.Context, u iam.User, changedAt time.Ti
 		}
 		if partial {
 			data["second_factor"] = "pending"
+		}
+		if sess.SignInReview != nil {
+			data["sign_in_review_id"] = sess.SignInReview.String()
 		}
 		actor := audit.UserActor(u.ID, u.Username)
 		return appendLogin(ctx, tx, audit.Event{
@@ -729,10 +789,10 @@ func (s *Service) newSession(user uuid.UUID, partial bool, mfaAt *time.Time) ([]
 func insertSession(ctx context.Context, tx pgx.Tx, sess Session, token []byte, c Client) error {
 	digest := sha256.Sum256(token)
 	_, err := tx.Exec(ctx, `INSERT INTO sessions (id, user_id, token_hash, csrf_token, created_at,
-			last_seen_at, idle_expires_at, expires_at, client_address, user_agent, mfa_at, relay_id, second_factor)
-		VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11, NULLIF($12, ''))`,
+			last_seen_at, idle_expires_at, expires_at, client_address, user_agent, mfa_at, relay_id, second_factor, sign_in_review_id)
+		VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11, NULLIF($12, ''), $13)`,
 		sess.ID, sess.UserID, digest[:], sess.CSRFToken, sess.CreatedAt, sess.IdleExpiresAt, sess.ExpiresAt,
-		truncate(c.Address, 64), truncate(c.UserAgent, 512), sess.MFAAt, sess.RelayID, sess.SecondFactor)
+		truncate(c.Address, 64), truncate(c.UserAgent, 512), sess.MFAAt, sess.RelayID, sess.SecondFactor, sess.SignInReview)
 	return err
 }
 
@@ -760,6 +820,17 @@ func (s *Service) CompleteMFA(ctx context.Context, p Principal, c Client, method
 	if sess.RelayID != nil {
 		c.Relay = *sess.RelayID
 	}
+	// The sign-in rules decide again now that every factor is given
+	// (ADR-0137): a deny ends the partial session.
+	rule, err := s.signInRule(ctx, p.User, "local", nil, c)
+	if errors.Is(err, ErrInvalidCredentials) {
+		if lerr := s.Logout(ctx, p.Session); lerr != nil {
+			return "", Principal{}, lerr
+		}
+		return "", Principal{}, ErrSessionEnded
+	} else if err != nil {
+		return "", Principal{}, err
+	}
 	err = s.db.InSystem(ctx, func(tx pgx.Tx) error {
 		var status string
 		if err := tx.QueryRow(ctx, "SELECT status FROM users WHERE id = $1 FOR SHARE", p.User.ID).Scan(&status); err != nil {
@@ -778,6 +849,14 @@ func (s *Service) CompleteMFA(ctx context.Context, p Principal, c Client, method
 		}
 		if err := proof(ctx, tx); err != nil {
 			return err
+		}
+		if rule != nil {
+			id, err := s.Rules.OpenReview(ctx, tx, rule, signin.Held{User: p.User, Client: c.signInClient(), ClientAddress: c.Address,
+				UserAgent: c.UserAgent, Method: method})
+			if err != nil {
+				return err
+			}
+			sess.SignInReview, sess.reviewStatus = &id, signin.ReviewPending
 		}
 		if _, err := tx.Exec(ctx, `UPDATE local_credentials SET failed_attempts = 0, locked_until = NULL WHERE user_id = $1`, p.User.ID); err != nil {
 			return err
@@ -804,6 +883,7 @@ func (s *Service) CompleteMFA(ctx context.Context, p Principal, c Client, method
 	if next.MFA, err = s.mfaState(ctx, p.User.ID, sess, nil); err != nil {
 		return "", Principal{}, err
 	}
+	next.MFA = approvalState(next.MFA, sess)
 	return base64.RawURLEncoding.EncodeToString(token), next, nil
 }
 
@@ -909,12 +989,15 @@ func (s *Service) principal(ctx context.Context, cond string, arg any) (Principa
 		var lastSeen time.Time
 		err := tx.QueryRow(ctx, `SELECT s.id, s.user_id, s.csrf_token, s.created_at, s.idle_expires_at, s.expires_at, s.last_seen_at,
 				s.mfa_at, EXISTS (SELECT 1 FROM user_totp t WHERE t.user_id = s.user_id AND t.confirmed_at IS NOT NULL), s.relay_id,
-				COALESCE(s.second_factor, '')
+				COALESCE(s.second_factor, ''), s.sign_in_review_id,
+				CASE WHEN r.status = 'pending' AND r.expires_at <= $2 THEN 'expired' ELSE COALESCE(r.status, '') END
 			FROM sessions s JOIN users u ON u.id = s.user_id AND u.status = 'active'
+				LEFT JOIN sign_in_reviews r ON r.id = s.sign_in_review_id
 			WHERE `+cond+` AND s.revoked_at IS NULL AND s.expires_at > $2 AND s.idle_expires_at > $2`, // #nosec G202 -- cond is one of the constant conditions of this file, its value bound as $1
 			arg, now).
 			Scan(&p.Session.ID, &p.Session.UserID, &p.Session.CSRFToken, &p.Session.CreatedAt,
-				&p.Session.IdleExpiresAt, &p.Session.ExpiresAt, &lastSeen, &p.Session.MFAAt, &hasTOTP, &p.Session.RelayID, &p.Session.SecondFactor)
+				&p.Session.IdleExpiresAt, &p.Session.ExpiresAt, &lastSeen, &p.Session.MFAAt, &hasTOTP, &p.Session.RelayID, &p.Session.SecondFactor,
+				&p.Session.SignInReview, &p.Session.reviewStatus)
 		if err != nil {
 			return err
 		}
@@ -939,6 +1022,7 @@ func (s *Service) principal(ctx context.Context, cond string, arg any) (Principa
 	if p.MFA, err = s.mfaState(ctx, p.User.ID, p.Session, &hasTOTP); err != nil {
 		return Principal{}, err
 	}
+	p.MFA = approvalState(p.MFA, p.Session)
 	return p, nil
 }
 
@@ -961,7 +1045,8 @@ func (s *Service) Logout(ctx context.Context, sess Session) error {
 
 // SetPassword sets a user's local password after checking the policy,
 // unlocks the account and revokes all of its sessions, with the database
-// connection tokens and terminal tickets they handed out.
+// connection tokens and terminal tickets they handed out, and its API
+// tokens.
 func (s *Service) SetPassword(ctx context.Context, user iam.User, password string) error {
 	if err := CheckPolicy(user.Username, password); err != nil {
 		return err
@@ -988,11 +1073,17 @@ func (s *Service) SetPassword(ctx context.Context, user iam.User, password strin
 		if err != nil {
 			return err
 		}
+		// A new password ends the user's API tokens too (ADR-0141): a
+		// reset follows a doubt about the account.
+		apiTokens, err := tx.Exec(ctx, `UPDATE api_tokens SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL`, user.ID, now)
+		if err != nil {
+			return err
+		}
 		return audit.Append(ctx, tx, audit.Event{
 			Schema: audit.AdminChange, Org: store.SystemOrgID, Outcome: audit.Success,
 			Target: map[string]string{"user_id": user.ID.String()},
 			Data: audit.Change("user", "set_password", user.ID, map[string]any{"sessions_revoked": tag.RowsAffected(),
-				"database_tokens_revoked": tokens, "terminal_tickets_revoked": tickets}),
+				"database_tokens_revoked": tokens, "terminal_tickets_revoked": tickets, "api_tokens_revoked": apiTokens.RowsAffected()}),
 		})
 	})
 }
@@ -1056,3 +1147,49 @@ func (s *Service) SetRequireAdminKeys(on bool) { s.cfg.RequireAdminKeys = on }
 // SetRequireUserMFA turns the second factor requirement of every user
 // (RequireUserMFA) on or off, for tests.
 func (s *Service) SetRequireUserMFA(on bool) { s.cfg.RequireUserMFA = on }
+
+// approvalState is the state of sess, whose second-factor state is state:
+// MFAApproval while a sign-in rule holds it for a review not approved
+// (ADR-0137); the second factor comes first.
+func approvalState(state string, sess Session) string {
+	if state == MFAComplete && sess.SignInReview != nil && sess.reviewStatus != signin.ReviewApproved {
+		return MFAApproval
+	}
+	return state
+}
+
+// ReviewStatus is the status of the review that holds sess, as of its
+// lookup: "" when none does.
+func (sess Session) ReviewStatus() string { return sess.reviewStatus }
+
+// reasonSignInRule is the audited reason of a sign-in a rule refused.
+const reasonSignInRule = "sign_in_rule"
+
+// signInRule decides user's sign-in by the sign-in rules (ADR-0137). A
+// deny is audited (login.failed, reason sign_in_rule, with method and
+// extra) and returned as ErrInvalidCredentials; a review returns the rule
+// that holds the sign-in; an allow returns nil.
+func (s *Service) signInRule(ctx context.Context, user iam.User, method string, extra map[string]any, c Client) (*signin.Rule, error) {
+	if s.Rules == nil {
+		return nil, nil
+	}
+	ip, err := netip.ParseAddr(c.Address)
+	if err != nil {
+		ip = netip.Addr{}
+	}
+	d, err := s.Rules.Decide(ctx, user.ID, c.signInClient(), ip)
+	if err != nil {
+		return nil, err
+	}
+	switch d.Action {
+	case signin.ActionDeny:
+		data := map[string]any{"rule_id": d.Rule.ID.String(), "rule_name": d.Rule.Name, "client": c.signInClient()}
+		for k, v := range extra {
+			data[k] = v
+		}
+		return nil, s.Refused(ctx, method, reasonSignInRule, &user, "", data, c)
+	case signin.ActionReview:
+		return d.Rule, nil
+	}
+	return nil, nil
+}

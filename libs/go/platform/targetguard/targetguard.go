@@ -166,6 +166,23 @@ func (g *Guard) Deny(entry, what string) error {
 		g.prefixes = append(g.prefixes, deniedPrefix{netip.PrefixFrom(p.Addr().Unmap(), unmappedBits(p)).Masked(), what})
 		return nil
 	}
+	// A PostgreSQL URL may list several hosts (host1:5432,host2:5432,
+	// ADR-0146): each is denied.
+	if scheme, rest, ok := strings.Cut(entry, "://"); ok {
+		authority, _, _ := strings.Cut(rest, "/")
+		authority, _, _ = strings.Cut(authority, "?")
+		if at := strings.LastIndex(authority, "@"); at >= 0 {
+			authority = authority[at+1:]
+		}
+		if strings.Contains(authority, ",") {
+			for _, h := range strings.Split(authority, ",") {
+				if err := g.Deny(scheme+"://"+h, what); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
 	host := hostOf(entry)
 	if host == "" {
 		return fmt.Errorf("%q: not an IP address, a CIDR, a host name or a URL", entry)

@@ -79,10 +79,10 @@ describe('audit', () => {
     const calls = server();
     const user = userEvent.setup();
     renderApp('/admin/audit');
-    expect(await screen.findByText('bastionos.audit.admin.change/v1')).toBeInTheDocument();
+    expect(await screen.findByTitle('bastionos.audit.admin.change/v1')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'connexions' }));
-    await waitFor(() => { expect(screen.queryByText('bastionos.audit.admin.change/v1')).not.toBeInTheDocument(); });
+    await waitFor(() => { expect(screen.queryByTitle('bastionos.audit.admin.change/v1')).not.toBeInTheDocument(); });
     expect(lastAuditQuery(calls).get('category')).toBe('auth');
 
     await user.selectOptions(screen.getByLabelText('résultat'), 'success');
@@ -130,7 +130,29 @@ describe('audit', () => {
     await user.click(screen.getByRole('button', { name: 'connexions' }));
     expect(screen.getByRole('button', { name: /suivant/ })).toBeDisabled();
     await user.click(screen.getByRole('button', { name: /suivant/ }));
-    await waitFor(() => { expect(screen.queryByText('bastionos.audit.admin.change/v1')).not.toBeInTheDocument(); });
+    await waitFor(() => { expect(screen.queryByTitle('bastionos.audit.admin.change/v1')).not.toBeInTheDocument(); });
     expect(calls.some((c) => c.path.includes('category=auth') && c.path.includes('cursor'))).toBe(false);
+  });
+
+  it('says in words what happened, and what it was about', async () => {
+    const cmd = event(3, 'bastionos.audit.session.command/v1', { type: 'user', id: BOB, display: 'bob' }, 'failure');
+    cmd.envelope.data = { command: 'rm -rf /var/log', channel: 1 };
+    const pol = event(4, 'bastionos.audit.admin.change/v1', { type: 'user', id: BOB, display: 'bob' });
+    pol.envelope.data = { resource: 'access_policy', action: 'update', resource_id: 'p-1', fields: ['schedule'] };
+    fakeServer([
+      on('GET', '/auth/session', () => ({ status: 200, body: sessionInfo() })),
+      on('GET', /^\/orgs\?/, () => ({ status: 200, body: { items: [ORG] } })),
+      on('GET', `/orgs/${ORG.id}/permissions`, () => ({ status: 200, body: { permissions: ['assets:read', 'audit:read', 'policies:read'] } })),
+      on('GET', new RegExp(`^/orgs/${ORG.id}/access-policies`), () => ({ status: 200, body: { items: [{ id: 'p-1', name: 'web-prod', effect: 'allow' }] } })),
+      on('GET', new RegExp(`^/orgs/${ORG.id}/assets`), () => ({ status: 200, body: { items: [] } })),
+      on('GET', new RegExp(`^/orgs/${ORG.id}/audit-events`), () => ({ status: 200, body: { items: [cmd, pol] } })),
+    ]);
+    renderApp('/admin/audit');
+    const refused = await screen.findByText('Commande refusée');
+    expect(refused).toHaveAttribute('title', 'bastionos.audit.session.command/v1');
+    expect(refused.closest('tr')).toHaveTextContent('rm -rf /var/log');
+    const change = screen.getByText('Règle d’accès : modification');
+    expect(await screen.findByText('web-prod · schedule')).toBeInTheDocument();
+    expect(change.closest('tr')).toHaveTextContent('web-prod · schedule');
   });
 });

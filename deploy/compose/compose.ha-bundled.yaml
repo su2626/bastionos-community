@@ -1,0 +1,248 @@
+# BastionOS - "everything included": the hosts replicate the shared
+# services themselves (ADR-0146), instead of a PostgreSQL, an OpenBao and
+# an S3 storage of your own. Put this file after compose.ha-hosts.yaml,
+# without compose.external-openbao.yaml; `bastionos` does it when the
+# host's .env holds BASTION_HA_BUNDLED=yes (`sudo bastionos ha init` on
+# the first host, then the join command on the others).
+#
+# Each full host runs, on its own network (network_mode: host, bound to
+# BASTION_HA_ADDRESS): etcd (2379, 2380), PostgreSQL under Patroni (5432,
+# 8008), OpenBao (8200, 8201) and SeaweedFS's filer (8888, 18888). The
+# witness runs etcd and OpenBao only (compose.ha-witness.yaml). Open these ports between the hosts only.
+# Every link is TLS with the installation's internal CA; each host has its
+# own certificate (.secrets/ha-node.pem), made by `bastionos`.
+#
+# Environment (.env, written by `bastionos ha init` and the join):
+#   BASTION_HA_ADDRESS        this host's address
+#   BASTION_HA_ETCD_HOSTS     a:2379,b:2379,w:2379 (addresses)
+#   BASTION_HA_ETCD_JOIN      https://<first host>:2379 on a joining host
+#   BASTION_HA_OPENBAO_PEERS  the addresses of the OpenBao members
+#   BASTION_HA_WITNESS        w=address: the witness host
+#   BASTION_HA_STORAGE_PEER   the address of the other full host
+#   BASTION_HA_S3_ENDPOINT    http://seaweedfs:8333
+#   BASTION_HA_DATABASE_URL   postgres://bastionos@a:5432,b:5432/bastionos
+#                             ?sslmode=verify-full&sslrootcert=/run/secrets/postgres_ca
+#                             &target_session_attrs=read-write
+
+# (postgres keeps compose.yaml's security_opt: a list is merged, not
+# replaced, so it is not repeated here.)
+x-ha-node: &ha-node
+  image: ${BASTION_REGISTRY:-bastionos}/ha-node:${BASTION_VERSION:-dev}
+  network_mode: host
+  restart: unless-stopped
+  environment: &ha-node-env
+    BASTION_NODE: ${BASTION_NODE:?set BASTION_NODE to the name of this host}
+    BASTION_HA_ADDRESS: ${BASTION_HA_ADDRESS:?set BASTION_HA_ADDRESS to the address of this host}
+
+# Each full host's own SeaweedFS (BASTION_HA_S3_ENDPOINT=http://seaweedfs:8333
+# in .env, written by `bastionos`), copied to the other full host.
+x-bundled-s3: &bundled-s3
+  BASTION_S3_ENDPOINT: http://seaweedfs:8333
+  BASTION_S3_ALLOW_HTTP: "true"
+
+x-bundled-openbao: &bundled-openbao
+  BASTION_OPENBAO_ADDR: https://${BASTION_HA_ADDRESS}:8200
+  BASTION_OPENBAO_ALLOW_HTTP: "false"
+  BASTION_OPENBAO_CA_FILE: /run/secrets/internal_ca
+
+secrets:
+  internal_ca:
+    file: ./.secrets/internal-tls/ca.pem
+  ha_node_cert:
+    file: ./.secrets/ha-node.pem
+  ha_node_key:
+    file: ./.secrets/ha-node.key
+  ha_replication_password:
+    file: ./.secrets/ha_replication_password
+  ha_patroni_password:
+    file: ./.secrets/ha_patroni_password
+  ha_seaweed_jwt_key:
+    file: ./.secrets/ha_seaweed_jwt_key
+
+services:
+  etcd:
+    <<: *ha-node
+    security_opt: ["no-new-privileges:true"]
+    entrypoint: ["/usr/local/bin/bastionos-etcd"]
+    environment:
+      <<: *ha-node-env
+      BASTION_HA_ETCD_JOIN: ${BASTION_HA_ETCD_JOIN:-}
+    secrets: [internal_ca, ha_node_cert, ha_node_key]
+    volumes:
+      - etcd-data:/var/lib/etcd
+    healthcheck:
+      test: ["CMD-SHELL", "etcdctl --endpoints=https://$${BASTION_HA_ADDRESS}:2379 --cacert=/run/secrets/internal_ca --cert=/run/secrets/ha_node_cert --key=/run/secrets/ha_node_key endpoint health >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+
+  postgres:
+    <<: *ha-node
+    profiles: !reset []
+    entrypoint: ["/usr/local/bin/bastionos-patroni"]
+    environment:
+      <<: *ha-node-env
+      BASTION_HA_ETCD_HOSTS: ${BASTION_HA_ETCD_HOSTS:?set BASTION_HA_ETCD_HOSTS to the etcd members}
+      POSTGRES_USER: bastionos
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets: [postgres_password, internal_ca, ha_node_cert, ha_node_key, ha_replication_password, ha_patroni_password]
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    tmpfs: [/tmp]
+    depends_on:
+      etcd: {condition: service_healthy}
+    healthcheck:
+      # Running and answering, primary or replica.
+      test: ["CMD-SHELL", "pg_isready -h $${BASTION_HA_ADDRESS} -p 5432 >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 120
+
+  openbao:
+    network_mode: host
+    entrypoint: ["/bin/sh", "/openbao/ha.sh"]
+    command: !reset []
+    environment:
+      BAO_ADDR: https://${BASTION_HA_ADDRESS}:8200
+      BAO_CACERT: /run/secrets/internal_ca
+      BASTION_NODE: ${BASTION_NODE}
+      BASTION_HA_ADDRESS: ${BASTION_HA_ADDRESS}
+      BASTION_HA_OPENBAO_PEERS: ${BASTION_HA_OPENBAO_PEERS:?set BASTION_HA_OPENBAO_PEERS to the addresses of the OpenBao members}
+    secrets: [openbao_unseal_key, internal_ca, ha_node_cert, ha_node_key]
+    volumes:
+      - ./openbao/ha.sh:/openbao/ha.sh:ro
+
+  openbao-bootstrap:
+    network_mode: host
+    environment:
+      BAO_ADDR: https://${BASTION_HA_ADDRESS}:8200
+      BAO_CACERT: /run/secrets/internal_ca
+      # A joining host's OpenBao joins the cluster, never starts one.
+      BASTION_OPENBAO_JOIN_ONLY: ${BASTION_HA_JOINED:-no}
+    secrets: [openbao_dev_root_token, internal_ca]
+
+  # This host's SeaweedFS; its filer is published on the host's address
+  # for the other host's synchronization (mutual TLS, signed tokens).
+  seaweedfs:
+    profiles: !reset []
+    entrypoint: ["/bin/sh", "/seaweedfs/ha.sh", "server"]
+    environment:
+      BASTION_HA_ADDRESS: ${BASTION_HA_ADDRESS}
+    secrets: [s3_access_key, s3_secret_key, internal_ca, ha_node_cert, ha_node_key, ha_seaweed_jwt_key]
+    volumes:
+      - ./seaweedfs/ha.sh:/seaweedfs/ha.sh:ro
+    ports:
+      - "${BASTION_HA_ADDRESS}:8888:8888"
+      - "${BASTION_HA_ADDRESS}:18888:18888"
+
+  # What is written here, copied to the other full host.
+  seaweedfs-sync:
+    image: chrislusf/seaweedfs:4.54@sha256:4b42c212543a0acd4c0e675215ecdcaf62a186ef98def76c7e12701871222d15
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/seaweedfs/ha.sh", "sync"]
+    environment:
+      BASTION_HA_ADDRESS: ${BASTION_HA_ADDRESS}
+      BASTION_HA_STORAGE_PEER: ${BASTION_HA_STORAGE_PEER:?set BASTION_HA_STORAGE_PEER to the address of the other full host}
+    secrets: [internal_ca, ha_node_cert, ha_node_key, ha_seaweed_jwt_key]
+    volumes:
+      - ./seaweedfs/ha.sh:/seaweedfs/ha.sh:ro
+    depends_on:
+      seaweedfs: {condition: service_healthy}
+
+  migrate:
+    depends_on: !override
+      postgres: {condition: service_healthy}
+
+  controlplane:
+    environment:
+      <<: [*bundled-openbao, *bundled-s3]
+      BASTION_S3_CREATE_BUCKET: "true"
+      # The console offers the witness role, and checks the witness
+      # (name=address) through its OpenBao.
+      BASTION_HA_BUNDLED: "yes"
+      BASTION_HA_WITNESS: ${BASTION_HA_WITNESS:-}
+      # The ports the load balancer takes on the virtual IP (ADR-0147):
+      # name=port, as this host publishes them. The console's 443 and 80
+      # join them in compose.ha-bundled-tls.yaml (not with an existing
+      # reverse proxy, BASTION_TLS_MODE=proxy).
+      BASTION_HA_BALANCED_PORTS: ssh=${BASTION_SSH_PORT:-2222},rdp=${BASTION_RDP_PORT:-3389},postgresql=${BASTION_PG_PORT:-15432},mysql=${BASTION_MYSQL_PORT:-13306},redis=${BASTION_REDIS_PORT:-16379},mongodb=${BASTION_MONGODB_PORT:-17017},kubernetes=${BASTION_KUBERNETES_PORT:-16443},sqlserver=${BASTION_SQLSERVER_PORT:-11433},oracle=${BASTION_ORACLE_PORT:-12484},connector=${BASTION_CONNECTOR_PORT:-8022}
+    secrets: [internal_ca]
+    depends_on: !override
+      migrate: {condition: service_completed_successfully}
+      seaweedfs: {condition: service_healthy}
+      openbao-bootstrap: {condition: service_completed_successfully}
+      valkey: {condition: service_healthy}
+      nats: {condition: service_healthy}
+
+  recording-retention:
+    environment:
+      <<: *bundled-s3
+
+  audit-retention:
+    environment:
+      <<: *bundled-openbao
+    secrets: [internal_ca]
+
+  # The gateways listen on this host's address only: the load balancer
+  # holds the virtual IP's ports (ADR-0147) and names each client in a
+  # PROXY header, read from the full hosts only. Each SSH gateway has its
+  # host in its name, and the other host's gateway reaches it on 8444 for
+  # the live views of the sessions it holds (ADR-0038).
+  ssh-gateway:
+    environment:
+      <<: [*bundled-openbao, *bundled-s3]
+      BASTION_PROXY_PROTOCOL_FROM: ${BASTION_HA_FULL_ADDRESSES:?set BASTION_HA_FULL_ADDRESSES to the full hosts' addresses}
+      BASTION_GATEWAY_INSTANCE: ${BASTION_NODE}-ssh-gateway
+      BASTION_GATEWAY_PEER_ADDR: ":8444"
+      BASTION_GATEWAY_PEER_URL: https://${BASTION_HA_ADDRESS}:8444
+    secrets: [internal_ca]
+    ports: !override
+      - "${BASTION_HA_ADDRESS}:${BASTION_SSH_PORT:-2222}:2222"
+      - "${BASTION_HA_ADDRESS}:${BASTION_RDP_PORT:-3389}:3389"
+      - "${BASTION_HA_ADDRESS}:8444:8444"
+      - "${BASTION_HA_ADDRESS}:${BASTION_CONNECTOR_PORT:-8022}:8022"
+
+  db-gateway:
+    environment:
+      <<: [*bundled-openbao, *bundled-s3]
+      BASTION_PROXY_PROTOCOL_FROM: ${BASTION_HA_FULL_ADDRESSES:?set BASTION_HA_FULL_ADDRESSES to the full hosts' addresses}
+    secrets: [internal_ca]
+    ports: !override
+      - "${BASTION_HA_ADDRESS}:${BASTION_PG_PORT:-15432}:15432"
+      - "${BASTION_HA_ADDRESS}:${BASTION_MYSQL_PORT:-13306}:13306"
+      - "${BASTION_HA_ADDRESS}:${BASTION_REDIS_PORT:-16379}:16379"
+      - "${BASTION_HA_ADDRESS}:${BASTION_MONGODB_PORT:-17017}:17017"
+      - "${BASTION_HA_ADDRESS}:${BASTION_KUBERNETES_PORT:-16443}:16443"
+      - "${BASTION_HA_ADDRESS}:${BASTION_SQLSERVER_PORT:-11433}:11433"
+      - "${BASTION_HA_ADDRESS}:${BASTION_ORACLE_PORT:-12484}:12484"
+
+  # The load balancer (ADR-0147): on the host that holds the virtual IP,
+  # HAProxy takes its ports and passes each connection, as it is (TLS and
+  # SSH end on the services), to a full host that serves. The control
+  # plane writes haproxy.cfg next to keepalived.conf; nothing listens
+  # until a virtual IP is set.
+  haproxy:
+    image: ${BASTION_HAPROXY_IMAGE:-haproxy:3.2.29-alpine@sha256:eb3d4d5e5fa85cdcd6411e6408c059503c4cdfb51482845cd50c4e38a54b69cc}
+    network_mode: host
+    restart: unless-stopped
+    user: "0:0"
+    entrypoint: ["/bin/sh", "/etc/bastionos-haproxy/run.sh"]
+    cap_drop: [ALL]
+    # Root for ports below 1024 (443, 80), NET_ADMIN to listen on the
+    # virtual IP while the other host holds it (IP_TRANSPARENT), and
+    # DAC_OVERRIDE: the volume belongs to the control plane's user.
+    cap_add: [NET_BIND_SERVICE, NET_ADMIN, DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/tmp, /run]
+    environment:
+      BASTION_HA_HAPROXY_CONF: /etc/bastionos-ha/haproxy.cfg
+    volumes:
+      - ha-vip:/etc/bastionos-ha:ro
+      - {type: bind, source: ./haproxy, target: /etc/bastionos-haproxy, read_only: true}
+    depends_on:
+      controlplane: {condition: service_started}
+
+volumes:
+  etcd-data:

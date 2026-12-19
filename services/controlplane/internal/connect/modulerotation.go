@@ -64,16 +64,23 @@ func (s *Service) BeginModuleRotation(ctx context.Context, org, account uuid.UUI
 	if err := s.member(ctx, user.ID, org); err != nil {
 		return inventory.Rotation{}, err
 	}
-	var exists bool
-	if err := s.db.InOrg(ctx, org, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM accounts WHERE org_id = $1 AND id = $2)", org, signIn).Scan(&exists)
-	}); err != nil {
+	var platform string
+	err := s.db.InOrg(ctx, org, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT a.platform FROM accounts ac JOIN assets a ON a.org_id = ac.org_id AND a.id = ac.asset_id
+			WHERE ac.org_id = $1 AND ac.id = $2`, org, signIn).Scan(&platform)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return inventory.Rotation{}, ErrTargetNotFound
+	} else if err != nil {
 		return inventory.Rotation{}, err
 	}
-	if !exists {
-		return inventory.Rotation{}, ErrTargetNotFound
+	if inventory.RotationMethod(platform) == "" {
+		return inventory.Rotation{}, inventory.ErrNotRotatable
 	}
-	d, err := s.access.Decide(ctx, org, access.Request{User: user.ID, Account: signIn, Protocol: "ssh", SourceIP: netip.Addr{}, At: s.now()})
+	// Decided for the protocol the gateway signs in with: a database's
+	// own for a database account (ADR-0139), SSH otherwise.
+	d, err := s.access.Decide(ctx, org, access.Request{User: user.ID, Account: signIn, Protocol: inventory.RotationProtocol(platform),
+		SourceIP: netip.Addr{}, At: s.now()})
 	if errors.Is(err, iam.ErrNotFound) {
 		return inventory.Rotation{}, ErrTargetNotFound
 	} else if err != nil {
@@ -121,6 +128,9 @@ type ClaimedRotation struct {
 	NewPassword openbao.WrappedSecret
 	// Push is set for a pushed rotation (ADR-0086).
 	Push *Push
+	// Method is how the gateway makes it and Protocol what it signs in
+	// with (ADR-0139).
+	Method, Protocol string
 }
 
 // ClaimRotation hands the oldest module rotation waiting for a gateway to
@@ -148,11 +158,11 @@ func (s *Service) ClaimRotation(ctx context.Context, r Request) (ClaimedRotation
 			}
 			// A gateway leaves what it does not make (keys, pushes) to
 			// one that does.
-			makes, err := s.GatewayMakes(ctx, r, q.Org, q.ID)
+			kind, err := s.RotationKind(ctx, q.Org, q.ID)
 			if err != nil && !errors.Is(err, iam.ErrNotFound) {
 				return ClaimedRotation{}, false, err
 			}
-			if !makes || err != nil {
+			if err != nil || !gatewayMakes(r, kind) {
 				skipped[q.ID] = true
 				continue
 			}
@@ -202,7 +212,14 @@ func (s *Service) ClaimRotation(ctx context.Context, r Request) (ClaimedRotation
 				signIn = *rot.Via
 			}
 			req.User, req.Session, req.Org, req.Account, req.Target = user, uuid.Nil, rot.Org, signIn, Target{}
-			req.Protocol, req.Client, req.Relay, req.NeedsConnect = "ssh", netip.Addr{}, nil, true
+			req.Protocol, req.Client, req.Relay, req.NeedsConnect = kind.Protocol, netip.Addr{}, nil, true
+			if kind.Method == inventory.RotationDatabase {
+				// As a client's session (ADR-0139): actions enforced, and
+				// no certificate account (never rotated).
+				req.EnforcesActions = true
+			}
+			// A rotation is no one's connection: nobody confirms it (ADR-0138).
+			req.Confirmed = true
 			g, err := s.Authorize(ctx, req)
 			if err != nil {
 				reason := RotationRefused
@@ -232,7 +249,7 @@ func (s *Service) ClaimRotation(ctx context.Context, r Request) (ClaimedRotation
 				}
 				continue
 			}
-			return ClaimedRotation{Grant: g, Rotation: rot, NewPassword: w.NewSecret, Push: w.Push}, true, nil
+			return ClaimedRotation{Grant: g, Rotation: rot, NewPassword: w.NewSecret, Push: w.Push, Method: kind.Method, Protocol: kind.Protocol}, true, nil
 		}
 		if len(queued) < limit || len(skipped) == 0 || limit >= maxQueueScan {
 			return ClaimedRotation{}, false, nil

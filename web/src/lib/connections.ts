@@ -18,7 +18,7 @@ export function isOpen(c: Connection): boolean {
  * The organization's connections, newest first. The open ones are
  * refreshed every 5 seconds, the pace of the gateways' heartbeats.
  */
-export function useConnections(org: string, open: boolean, cursor?: string, limit = 50) {
+export function useConnections(org: string, open: boolean, cursor?: string, limit = 50, enabled = true) {
   return useQuery({
     queryKey: ['connections', org, open, cursor, limit],
     queryFn: ({ signal }) =>
@@ -30,7 +30,7 @@ export function useConnections(org: string, open: boolean, cursor?: string, limi
       ),
     placeholderData: keepPreviousData,
     refetchInterval: open ? 5000 : false,
-    enabled: org !== '',
+    enabled: enabled && org !== '',
   });
 }
 

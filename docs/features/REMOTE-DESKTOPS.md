@@ -103,13 +103,30 @@ Compose). The user never sees the account's secret:
    native ticket (`client: native`): single use, five minutes, bound to the
    console session that passed MFA.
 2. The file carries the gateway's address and the ticket as the user name,
-   asks for no credentials and redirects nothing (no clipboard, drives,
-   printers or sound).
+   asks for no credentials and redirects the clipboard and drives only (no
+   printers, smart cards, ports or sound).
 3. The gateway speaks RDP to the client (TLS only, no NLA), redeems the
    ticket, then opens the desktop through guacd exactly as the browser does:
    same policy checks, same recording (fail closed), same end of session.
 
-Without the file: `xfreerdp /v:bastion.example:3389 /u:<ticket> /p:x`.
+Without the file: `xfreerdp /v:bastion.example:3389 /u:<ticket> /p:x
++clipboard /drive:BastionOS,<folder>`.
+
+Clipboard and exchange drive ([ADR-0135](../adr/0135-native-rdp-clipboard-drive-and-certificate-checks.md)):
+
+- Text copied on the client is pasted on the desktop if the access allows
+  `upload`, text copied on the desktop reaches the client if it allows
+  `download`. Each copy is audited as a transfer `paste` or `copy` (size
+  and SHA-256, never the text). Files and images are not carried.
+- The desktop shows a drive `BastionOS`. On the client, it is the folder
+  given to FreeRDP (`/drive:BastionOS,<folder>`), otherwise `\BastionOS`
+  on the first redirected drive (`C:\BastionOS` with mstsc). Files are
+  copied both ways every three seconds once they stop changing, under the
+  same rights, each copy audited as an upload or download; deletions are
+  not carried. 256 MiB per file at most (`BASTION_SSH_RDP_DRIVE_MAX_MB`).
+- The drive needs `BASTION_SSH_RDP_DRIVE_DIR`, a folder shared by the
+  gateway and guacd, which must run as the same user (Compose and Helm do
+  it: volume `ssh-gateway-drives`, guacd as 65532).
 
 - The listener's certificate is self-signed and derived from the SSH host
   key (its SHA-256 is logged at start), unless
@@ -125,10 +142,14 @@ Without the file: `xfreerdp /v:bastion.example:3389 /u:<ticket> /p:x`.
 
 - No live view or sharing of a desktop yet.
 - Command policies do not apply: a desktop has no command lines.
-- No file transfer to or from a desktop.
-- RDP certificates are trusted on first use, then required
-  ([ADR-0083](../adr/0083-rdp-certificate-pinning.md)): a renewed certificate
-  refuses the desktop until an administrator forgets the old one on the
-  asset's page. A server that offers only standard RDP security is refused.
+- Files reach a desktop only through the exchange drive of a native client.
+- The target's RDP certificate is checked as the asset says (« vérification
+  RDP » on its page): trusted on first use, then required
+  ([ADR-0083](../adr/0083-rdp-certificate-pinning.md)), the default; a
+  fingerprint given beforehand; or a certificate authority (the asset's or
+  the system's) for the asset's name, renewals then accepted and audited
+  ([ADR-0135](../adr/0135-native-rdp-clipboard-drive-and-certificate-checks.md)).
+  A server that offers only standard RDP security is refused.
+- No RemoteApp.
 - RDP is tested up to guacd's parameters, not against a Windows server; VNC
   is tested against guacd 1.6.0 with a VNC server using VNC authentication.

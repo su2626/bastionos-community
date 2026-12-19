@@ -81,19 +81,29 @@ const ICONS: Record<IconName | 'fold' | 'unfold' | 'chev', string> = {
 /** The menu of the open space, folded to its icons on request. */
 function SideMenu() {
   const t = useT();
-  const { spaces, space, collapsed, toggle, open } = useNav();
+  const { spaces, space, collapsed, toggle, open, shut, fold } = useNav();
   return (
     <nav className={`cside${collapsed ? ' folded' : ''}`} aria-label={t('rail.label')}>
       <SpaceSwitch spaces={spaces} space={space} collapsed={collapsed} onOpen={open} />
       <div className="cmenu">
-        {space.sections.map((g, i) => (
-          <div key={g.title ?? i}>
-            {g.title && !collapsed ? <div className="grp">{t(g.title)}</div> : i > 0 && <div className="cgap" />}
-            {g.items.map((i) => (
-              <MenuLink key={i.to} item={i} collapsed={collapsed} />
-            ))}
-          </div>
-        ))}
+        {space.sections.map((g, i) => {
+          const hidden = !collapsed && shut(g);
+          return (
+            <div key={g.title ?? i} className={hidden ? 'shut' : undefined}>
+              {g.title && !collapsed ? (
+                <button type="button" className="grp" aria-expanded={!hidden} onClick={() => { fold(g); }}>
+                  {t(g.title)}
+                  <Icon d={ICONS.chev} />
+                </button>
+              ) : (
+                i > 0 && <div className="cgap" />
+              )}
+              {g.items.map((i) => (
+                <MenuLink key={i.to} item={i} collapsed={collapsed} />
+              ))}
+            </div>
+          );
+        })}
       </div>
       <div className="cfoot">
         <MenuLink item={SETTINGS} collapsed={collapsed} />
@@ -118,6 +128,11 @@ function MenuLink({ item, collapsed }: { item: NavItem; collapsed: boolean }) {
     >
       <Icon d={ICONS[item.icon]} />
       {!collapsed && label}
+      {item.count && (
+        <span className="nc num" aria-label={t('nav.waiting', { n: item.count })}>
+          {item.count}
+        </span>
+      )}
     </NavLink>
   );
 }
@@ -313,8 +328,9 @@ function Crumbs() {
 export function ClassicLayout() {
   const t = useT();
   const { session } = useSession();
+  const full = useLocation().pathname === '/terminal';
   return (
-    <div className="app classic">
+    <div className={`app classic${full ? ' app-full' : ''}`}>
       <BrandBanner />
       <TopBar />
       {session.admin_without_mfa && (
@@ -325,9 +341,9 @@ export function ClassicLayout() {
       <PanicBanner />
       <LicenseBanner />
       <div className="body">
-        <SideMenu />
+        {!full && <SideMenu />}
         <main className="main">
-          <Crumbs />
+          {!full && <Crumbs />}
           <Outlet />
         </main>
       </div>

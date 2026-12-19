@@ -401,3 +401,17 @@ func TestMessageFor(t *testing.T) {
 		t.Errorf("other error: %q", got)
 	}
 }
+
+// A PostgreSQL URL listing several hosts denies each (ADR-0146).
+func TestDenyMultiHostURL(t *testing.T) {
+	g := &Guard{}
+	if err := g.Deny("postgres://bastionos@10.0.0.1:5432,10.0.0.2:5432,db-c:5432/bastionos?sslmode=verify-full", "the BastionOS database"); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.prefixes) != 2 || g.prefixes[0].prefix.String() != "10.0.0.1/32" || g.prefixes[1].prefix.String() != "10.0.0.2/32" {
+		t.Fatalf("%+v", g.prefixes)
+	}
+	if len(g.hosts) != 1 || g.hosts[0].name != "db-c" {
+		t.Fatalf("%+v", g.hosts)
+	}
+}

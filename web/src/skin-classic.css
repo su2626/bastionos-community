@@ -41,9 +41,13 @@
 
 /* side menu: space selector, the open space's groups, foot; folded to the icons */
 .cside { flex: 0 0 208px; width: 208px; background: var(--side); border-right: 1px solid var(--rule); padding: 0; display: flex; flex-direction: column;
-  position: sticky; top: 0; align-self: flex-start; height: calc(100vh - 40px); }
+  position: sticky; top: 0; align-self: flex-start; height: calc(100vh - 40px); max-height: 100vh; }
 .cside.folded { flex-basis: 44px; width: 44px; }
-.cside .grp { padding: 12px 14px 4px; font-size: 11.5px; font-weight: 600; color: var(--faint); }
+.cside .grp { padding: 12px 14px 4px; font-size: 11.5px; font-weight: 600; color: var(--faint); display: flex; align-items: center; width: 100%; text-align: left; cursor: pointer; }
+.cside .grp:hover { color: var(--fg); }
+.cside .grp svg { margin-left: auto; width: 12px; height: 12px; transition: transform .15s; }
+.cside .grp[aria-expanded='false'] svg { transform: rotate(-90deg); }
+.cside .shut a { display: none; }
 .cside .cgap { height: 1px; margin: 6px 0; background: var(--rule); }
 .cside a, .cfold { display: flex; align-items: center; gap: 9px; padding: 0 14px 0 11px; height: 28px; border-left: 3px solid transparent; color: var(--soft); text-decoration: none !important; white-space: nowrap; overflow: hidden; }
 .cside a:hover, .cfold:hover { background: var(--hover); color: var(--fg); }
@@ -107,7 +111,7 @@ button.cspace:hover { background: var(--hover); }
 .classic td { padding: 0 10px; height: 30px; border-bottom: 1px solid var(--line2); }
 .classic tbody tr:last-child td { border-bottom: 0; }
 .classic tr.row:hover td { background: var(--hover); }
-.classic tr.sel td, .classic tr.sel td * { background: var(--sel); color: var(--fg); }
+.classic tr.sel td, .classic tr.sel td *, .classic tr.row.sel:hover td { background: var(--sel); color: var(--fg); }
 .classic tr.sel td:first-child { box-shadow: inset 3px 0 0 var(--mark); }
 .classic tr.sel td.num:last-child:has(.btn) { background: var(--sel); }
 .classic td .chips { flex-wrap: nowrap; }
@@ -179,6 +183,7 @@ button.cspace:hover { background: var(--hover); }
 @media (max-width: 900px) {
   .cside, .cside.folded { flex-basis: 100%; width: 100%; height: auto; position: static; border-right: 0; border-bottom: 1px solid var(--rule); flex-direction: row; flex-wrap: wrap; gap: 4px; padding: 8px; }
   .cside .grp, .cside .cgap, .cfold { display: none; }
+  .cside .shut a { display: flex; }
   .cmenu, .cmenu > div, .cfoot { display: contents; }
   .cspace-box { flex: 0 0 100%; }
   .cside.folded a { padding: 0 10px; }
@@ -241,7 +246,7 @@ button.cspace:hover { background: var(--hover); }
 .cd-ev { display: flex; gap: 10px; align-items: baseline; padding: 4px 0; border-bottom: 1px solid var(--line2); }
 .cd-ev:last-child { border-bottom: 0; }
 .cd-ev time { width: 40px; flex: none; font-variant-numeric: tabular-nums; }
-.cd-ev .st { flex: none; }
+.cd-ev > span:first-of-type { flex: none; white-space: nowrap; }
 .cd-hbars { display: flex; flex-direction: column; gap: 4px; }
 .cd-hb { display: grid; grid-template-columns: minmax(0, 130px) minmax(0, 1fr) 44px; gap: 10px; align-items: center; padding: 3px 0; }
 .cd-hb-l { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -355,9 +360,55 @@ button.cspace:hover { background: var(--hover); }
 .classic .ws-pane-head {
   text-transform: uppercase; letter-spacing: .07em; font-size: 11.5px; font-weight: 600; }
 .classic .cside .grp { color: var(--faint); padding-top: 14px; }
+/* Short screens (a laptop at 125 %): tighter lines, so the menu fits. */
+@media (max-height: 820px) { .cside a, .cfold { height: 24px; } .classic .cside .grp { padding-top: 8px; } }
 .classic th { text-transform: none; }
 .classic .head h1, .classic .head h2 { font-size: 19px; font-weight: 600; }
 
 /* branding (ADR-0104): the installation's logo in the top bar */
 .clogo .brand-logo { height: 22px; max-width: 150px; }
 .clogo .brand-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* workflow designer: panels on a light canvas, rounded only where the
+ * classic layout rounds (buttons, pills) */
+.classic .wfd { min-height: calc(100vh - 80px); background: var(--panel); border: 1px solid var(--rule); }
+.classic .wfd-bar { background: var(--head); padding: 8px 12px; }
+.classic .wfd-bar b { font-size: 15px; font-weight: 600; }
+.classic .wfd-bar .tag { background: var(--side); border: 1px solid var(--rule); padding: 1px 8px; border-radius: 10px; color: var(--dim); }
+.classic .wfd-bar .tag.wfd-warn { background: var(--acc-l); border-color: var(--acc-m); color: var(--warn) !important; }
+.classic .wfd-canvas { background-color: var(--side); background-image: radial-gradient(var(--rule-2) 1px, transparent 1px); background-size: 18px 18px; }
+.classic .wfd-node { background: var(--panel); border-color: var(--rule-2); border-left-width: 4px; border-radius: 3px; box-shadow: var(--sh2); }
+.classic .wfd-node:hover { background: var(--hover); }
+.classic .wfd-node.sel { outline: 2px solid var(--amber); border-color: var(--amber); }
+.classic .wfd-node.lit { box-shadow: 0 0 0 3px var(--go); }
+.classic .wfd-start { background: var(--panel); border-color: var(--rule-2); color: var(--dim); }
+.classic .wfd-label { background: var(--side); color: var(--cyan); font-weight: 500; }
+.classic .wfd-add > button { background: var(--panel); }
+.classic .wfd-menu { background: var(--panel); border-color: var(--rule-2); box-shadow: var(--sh2); }
+.classic .wfd-side { background: var(--panel); }
+.classic .wfd-tabs { background: var(--head); }
+.classic .wfd-tabs button { text-transform: uppercase; font-size: 12px; letter-spacing: .06em; font-weight: 600; }
+.classic .wfd-tabs button.on { color: var(--fg); border-bottom-color: var(--amber); background: var(--panel); }
+.classic .wfd-branch { background: var(--side); border-color: var(--rule); }
+.classic .wfd-node i, .classic .wfd-menu i, .classic .wfd-legend i { font-family: var(--mono); border-radius: 2px; }
+.classic .info-btn { font-family: inherit; font-style: italic; font-weight: 600; }
+.classic .info-pop { border-radius: 6px; box-shadow: 0 6px 18px rgb(0 0 0 / .14); }
+
+/* Broadcast of the web terminal (ADR-0148). */
+.classic .tab-menu { background: var(--panel); border-color: var(--rule-2); box-shadow: var(--sh2); border-radius: 6px; }
+.classic .tab-menu button { font-family: inherit; }
+.classic .cast-chip { border-radius: 3px; font-family: inherit; }
+.classic .cast-list label { border-radius: 4px; }
+
+.classic .more-list { background: var(--panel); border-color: var(--rule-2); border-radius: 2px; box-shadow: 0 2px 6px rgb(0 0 0 / 12%); }
+.classic .more-list button { padding: 6px 12px; }
+.classic .more-list button:hover:not(:disabled), .classic .more-list button:focus-visible { background: var(--hover); color: var(--fg); }
+.classic .more-list button.on { color: var(--link, var(--fg)); font-weight: 600; }
+
+.classic .todo { padding: 10px 16px; }
+.classic .todo .sec { margin-bottom: 6px; }
+.classic .todo a { color: var(--fg); }
+
+.cmenu a .nc { margin-left: auto; min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--amber); color: var(--on-amber); font-size: 12px; font-weight: 600; text-align: center; }
+.folded .cmenu a .nc { display: none; }
+.classic .apv.with-side { gap: 10px; }

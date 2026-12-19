@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -52,7 +53,7 @@ type Rotations interface {
 	QueuedRotations(ctx context.Context, limit int) ([]inventory.QueuedRotation, error)
 	ClaimQueuedRotation(ctx context.Context, org, id uuid.UUID) (inventory.Rotation, bool, error)
 	GetRotation(ctx context.Context, org, id uuid.UUID) (inventory.Rotation, error)
-	RotationKind(ctx context.Context, org, id uuid.UUID) (string, bool, error)
+	RotationKind(ctx context.Context, org, id uuid.UUID) (inventory.RotationKind, error)
 	RotationTarget(ctx context.Context, org, id uuid.UUID) (string, string, error)
 }
 
@@ -95,14 +96,20 @@ func (s *Service) BeginRotation(ctx context.Context, user iam.User, session, org
 		return RotationTicket{}, err
 	}
 	var t Ticket
+	var platform string
 	err := s.db.InOrg(ctx, org, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `SELECT ac.id, a.name, ac.username FROM accounts ac JOIN assets a ON a.org_id = ac.org_id AND a.id = ac.asset_id
-			WHERE ac.org_id = $1 AND ac.id = $2`, org, signIn).Scan(&t.Account, &t.AssetName, &t.Username)
+		return tx.QueryRow(ctx, `SELECT ac.id, a.name, ac.username, a.platform FROM accounts ac JOIN assets a ON a.org_id = ac.org_id AND a.id = ac.asset_id
+			WHERE ac.org_id = $1 AND ac.id = $2`, org, signIn).Scan(&t.Account, &t.AssetName, &t.Username, &platform)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return RotationTicket{}, ErrTargetNotFound
 	} else if err != nil {
 		return RotationTicket{}, err
+	}
+	// A ticket opens an SSH gateway: a database account is rotated by a
+	// module's schedule, which the database gateway claims (ADR-0139).
+	if m := inventory.RotationMethod(platform); m != inventory.RotationPasswd && m != inventory.RotationWindows {
+		return RotationTicket{}, inventory.ErrNotRotatable
 	}
 	now := s.now()
 	d, err := s.access.Decide(ctx, org, access.Request{User: user.ID, Account: signIn, Protocol: "ssh", SourceIP: client, At: now})
@@ -188,28 +195,43 @@ func (s *Service) RotationOpened(ctx context.Context, org, rotation, connection 
 	return OpenedRotation{NewSecret: w, Push: push}, nil
 }
 
-// RotationNeeds reports what a gateway must know to make rotation: SSH
-// keys (ADR-0085, the KeyRotations capability) or account push
-// (ADR-0086, the AccountPush capability, which covers keys too).
-func (s *Service) RotationNeeds(ctx context.Context, org, rotation uuid.UUID) (key, push bool, err error) {
+// RotationKind reports what a gateway must know to make rotation: SSH
+// keys (ADR-0085), account push (ADR-0086), the method and the protocol
+// (ADR-0139).
+func (s *Service) RotationKind(ctx context.Context, org, rotation uuid.UUID) (inventory.RotationKind, error) {
 	if s.rotations == nil {
-		return false, false, ErrRotationsUnavailable
+		return inventory.RotationKind{}, ErrRotationsUnavailable
 	}
-	t, push, err := s.rotations.RotationKind(ctx, org, rotation)
-	return t == inventory.CredentialSSHKey, push, err
+	return s.rotations.RotationKind(ctx, org, rotation)
 }
 
 // GatewayMakes reports whether a gateway with the capabilities of r makes
 // rotation.
 func (s *Service) GatewayMakes(ctx context.Context, r Request, org, rotation uuid.UUID) (bool, error) {
-	if r.AccountPush {
-		return true, nil
-	}
-	key, push, err := s.RotationNeeds(ctx, org, rotation)
+	k, err := s.RotationKind(ctx, org, rotation)
 	if err != nil {
 		return false, err
 	}
-	return !push && (!key || r.KeyRotations), nil
+	return gatewayMakes(r, k), nil
+}
+
+// gatewayMakes reports whether a gateway with the capabilities of r makes
+// a rotation of kind k: a database rotation by a database gateway that
+// rotates its protocol (ADR-0139); any other by an SSH gateway, one that
+// rotates Windows passwords for Windows (ADR-0139), keys for keys
+// (ADR-0085), pushes for pushes (ADR-0086, which covers keys too).
+func gatewayMakes(r Request, k inventory.RotationKind) bool {
+	switch {
+	case k.Method == inventory.RotationDatabase:
+		return r.DatabaseRotations && !k.Push && slices.Contains(r.DatabaseProtocols, k.Protocol)
+	case r.DatabaseRotations || k.Method == "":
+		return false
+	case k.Method == inventory.RotationWindows && !r.WindowsRotations:
+		return false
+	case r.AccountPush:
+		return true
+	}
+	return !k.Push && (k.CredentialType != inventory.CredentialSSHKey || r.KeyRotations)
 }
 
 // RotationResult records the outcome a gateway reports for the rotation

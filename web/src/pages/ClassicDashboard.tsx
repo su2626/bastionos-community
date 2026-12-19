@@ -5,8 +5,9 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { SystemStatus } from "../components/SystemStatus";
 import { UpdateInline } from "../components/UpdateNotice";
+import { ToDo } from "../components/ToDo";
 import { ErrorLine, Gauge } from "../components/ui";
-import { describeEvent } from "../lib/audit";
+import { useEventWords } from "../lib/auditText";
 import {
   useConnectionActivity,
   useConnections,
@@ -113,6 +114,7 @@ export function ClassicDashboard() {
   const activity = useConnectionActivity(orgId, days, canSessions);
   const live = useConnections(canSessions ? orgId : "", true, undefined, 5);
   const events = useAuditEvents(orgId, 6, undefined, canAudit);
+  const words = useEventWords();
   const assets = useAssets(orgId, { status: "active" }, 500);
   const platforms = usePlatforms();
   const s = summary.data;
@@ -192,15 +194,8 @@ export function ClassicDashboard() {
             />
           </>
         )}
-        {s && s.assets_without_account > 0 && (
-          <Gauge
-            k={t("dash.noAccount")}
-            v={fmt.number(s.assets_without_account)}
-            s={t("dash.noAccountHint")}
-            tone="bad"
-          />
-        )}
       </div>
+      <ToDo className="cd-todo" />
 
       <div className="cd-row cd-row-2">
         <section className="pn">
@@ -239,12 +234,12 @@ export function ClassicDashboard() {
           )}
           <div className="cd-evs">
             {events.data?.items.map((ev) => {
-              const d = describeEvent(ev);
+              const d = words(ev);
               return (
                 <div className="cd-ev" key={ev.envelope.id}>
                   <time className="f">{fmt.time(ev.envelope.time)}</time>
-                  <span className={`st ${d.tone}`}>{d.tag}</span>
-                  <span>{d.text}</span>
+                  <span className={d.tone || undefined} title={d.schema}>{d.what}</span>
+                  <span className="d">{[d.actor, d.detail].filter(Boolean).join(" · ")}</span>
                 </div>
               );
             })}

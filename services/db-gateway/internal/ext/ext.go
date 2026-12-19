@@ -36,8 +36,8 @@ type Extensions struct {
 	// Community.
 	Build string
 	// Replicas is true for a build that runs several instances of the
-	// gateway (ADR-0114). False: one instance serves, the one holding the
-	// gateway's lease.
+	// gateway (ADR-0114). How many serve is the control plane's answer to
+	// the gateway's lease, whatever the build (ADR-0143).
 	Replicas bool
 	// Setup runs once the core's listeners are started, before the SQL
 	// workbench serves. It registers what the build adds. Nil: nothing.
@@ -67,6 +67,9 @@ type Host struct {
 	ParamValues dbcore.ParamValues
 	// Workbench is the SQL workbench; nil without BASTION_DB_WEB_ADDR.
 	Workbench *workbench.Server
+	// Rotation registers the engine that rotates the passwords of a
+	// protocol's accounts (ADR-0139).
+	Rotation func(protocol string, e dbcore.RotationEngine)
 }
 
 // Name is the build's name, Community when unset.

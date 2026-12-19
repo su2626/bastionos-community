@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Lefeuvre IT Systems
 
-import { useId, useState, type SyntheticEvent } from 'react';
+import { useEffect, useId, useState, type SyntheticEvent } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Navigate, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { BrandBanner } from '../components/Brand';
 import { Clock } from '../components/Clock';
@@ -13,6 +14,7 @@ import { useAddSecurityKey, useMFAStatus, useSecurityKeySignIn, useVerifySecondF
 import { webauthnSupported } from '../lib/webauthn';
 import { useLogin, useLogout, useSessionQuery, type SessionInfo } from '../lib/session';
 import { ssoError, startURL, useLoginProviders } from '../lib/sso';
+import { useMySignInReview } from '../lib/signIn';
 
 const LOGO = `┏┓ ┏┓ ┏┓ ━┳━ ┳ ┏┓ ┏┓┓  ┏┓ ┏┓
 ┣┫ ┣┫ ┗┓  ┃  ┃ ┃┃ ┃┃┃  ┃┃ ┗┓
@@ -72,7 +74,60 @@ function FirstKey({ available }: { available: boolean }) {
  * The second step of a sign-in (ADR-0022): a code of the app, or setting up
  * the app when an administrator has none yet. Leaving signs out.
  */
+/**
+ * A sign-in held by a review rule (ADR-0137): waits for a reviewer, then
+ * goes on by itself once the session is complete.
+ */
+function ApprovalStep({ session }: { session: SessionInfo }) {
+  const t = useT();
+  const logout = useLogout();
+  const qc = useQueryClient();
+  const review = useMySignInReview(true);
+  const r = review.data;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => { setNow(Date.now()); }, 1000);
+    return () => { window.clearInterval(id); };
+  }, []);
+  useEffect(() => {
+    if (r?.status === 'approved') void qc.invalidateQueries({ queryKey: ['session'] });
+  }, [r?.status, qc]);
+  const s = r ? Math.max(0, Math.round((Date.parse(r.expires_at) - now) / 1000)) : 0;
+  return (
+    <div className="frm" role="group" aria-label={t('srev.wait')}>
+      <div className="sec">
+        <b>{t('srev.wait')}</b>
+      </div>
+      {r?.status === 'pending' && (
+        <p className="callout" role="status">
+          {t('srev.waiting')} <span className="num">{`${String(Math.floor(s / 60))}:${String(s % 60).padStart(2, '0')}`}</span>
+        </p>
+      )}
+      {r?.status === 'approved' && <p className="callout go" role="status">{t('srev.approved', { user: r.decided_by_username ?? '' })}</p>}
+      {r?.status === 'denied' && (
+        <p className="callout bad" role="alert">
+          {t('srev.denied', { user: r.decided_by_username ?? '' })}
+          {r.comment && <span className="f"> · {r.comment}</span>}
+        </p>
+      )}
+      {r?.status === 'expired' && <p className="callout bad" role="alert">{t('srev.expired')}</p>}
+      {review.isError && <p className="callout bad">{t('login.unavailable')}</p>}
+      <div className="actions">
+        <span className="d">{session.user.username}</span>
+        <button type="button" className="btn r" onClick={() => { logout.mutate(); }}>
+          {t('mfa.cancel')}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function SecondStep({ session, onCodes }: { session: SessionInfo; onCodes: (c: string[]) => void }) {
+  if (session.mfa_state === 'approval') return <ApprovalStep session={session} />;
+  return <FactorStep session={session} onCodes={onCodes} />;
+}
+
+function FactorStep({ session, onCodes }: { session: SessionInfo; onCodes: (c: string[]) => void }) {
   const t = useT();
   const verify = useVerifySecondFactor();
   const status = useMFAStatus();

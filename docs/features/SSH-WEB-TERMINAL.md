@@ -93,6 +93,19 @@ organization in the browser (like recent connections and favourites) and
 come back on the next visit; sessions never do, and with no session open
 the space shows the new session page whatever the layout.
 
+**Broadcast** ([ADR-0148](../adr/0148-broadcast-input.md)). The menu of a
+tab (right-click, or the menu key) offers to broadcast from it: a window
+chooses up to three other open SSH or Telnet terminals, and what is then
+typed in the source goes to each target too, as if typed there, encoded
+for each (cursor keys, bracketed paste). Source and targets are shown side
+by side or in the grid; the source has a waves mark and a "→ n" chip that
+stops the broadcast, each target a "receives" chip that leaves it. What is
+typed in a target stays there. Each terminal keeps its own connection, so
+its command policies, reviews, recording and command records apply as to
+any key; the gateway is told the broadcast's ID and marks the lines
+reported meanwhile. The same menu duplicates the connection, reconnects
+and closes the tab.
+
 **Files** (mode SFTP, needs `download` or `upload`): the tab is a file
 browser. It opens in the account's home directory and lists the folder,
 folders first; a click on a folder (or `../`, ↑) moves (the rows' actions,
@@ -173,7 +186,10 @@ what the browser asks.
    the connection ID and whether the session is recorded, shown in the
    session pane.
 3. Binary messages: what the user types, and what the terminal displays.
-   Text messages from the browser: `{"type":"resize","cols","rows"}`.
+   Text messages from the browser: `{"type":"resize","cols","rows"}`, and
+   `{"type":"broadcast","group"}` when the terminal joins a broadcast (a
+   UUID) or leaves it (`""`): the lines reported meanwhile carry it
+   (ADR-0148). Any other group is ignored.
 4. The end: `{"type":"exit","status"?,"reason"}` (`target_closed`,
    `client_disconnected`, `expired`, `terminated`, `gateway_shutdown`),
    then the socket closes. A refusal is `{"type":"error","code","message"}`
@@ -235,6 +251,8 @@ reported `interrupted`.
 |---|---|
 | Ticket issued for an allowed account, refused (403, nothing audited) or unknown (404); redeemed once for a grant; used, forged, tampered and expired tickets refused; refused after the console session ends; a deny between issue and redemption is refused and audited once; only the hash stored | `service.TestTerminalTickets` |
 | Terminal opened with the ticket, `ready` with the connection ID and recording flag, typed lines echoed, resize, command lines reported, recording with the start size and the resize; a ticket used twice is refused | `proxy.TestWebTerminal` |
+| Lines typed during a broadcast carry its group, before and after none; a bad group is ignored; a broadcast line is still refused by a policy | `proxy.TestWebTerminalBroadcast`, `proxy.TestBroadcastMarksLines`, `proxy.TestBroadcastRefusesBadGroups`, `proxy.TestBroadcastKeepsPolicies` |
+| Console: menu of a tab, at most three targets, all shown, the group told to each gateway, keys typed in each target and encoded for it, a target that leaves, the source closed | `Terminal.test.tsx`, `broadcast.test.ts` |
 | Foreign origin refused at the handshake; a first message that is not `start`; an unknown ticket; a decision for files only opens no shell and ends as `shell_not_allowed` | `proxy.TestWebTerminalRefusals` |
 | An administrator's termination and an expired grant end the terminal with an `exit` message | `proxy.TestWebTerminalEnds` |
 | The shell's exit status always reaches the browser (20 runs) | `proxy.TestWebTerminalExitStatus` |

@@ -95,7 +95,9 @@ describe('preferences', () => {
       'Bases de données',
       'Commandes ad hoc',
       'Sessions partagées',
+      'À approuver',
       'Commandes à valider',
+      'Connexions à confirmer',
       'Paramètres',
     ]);
     expect(within(menu).getByText('Outils')).toBeInTheDocument();

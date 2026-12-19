@@ -35,9 +35,10 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
         -X github.com/su2626/bastionos/libs/go/platform/version.Commit=${COMMIT} \
         -X github.com/su2626/bastionos/libs/go/platform/version.BuildDate=${BUILD_DATE}" \
       -o /out/service ./services/${SERVICE}/cmd/${SERVICE}
-# An empty directory for the little a service keeps (recordings/, the SSH
-# gateway's recordings, ADR-0052): a volume mounted there takes its owner.
-RUN mkdir -p /out/state/recordings
+# Empty directories for the little a service keeps (recordings/, the SSH
+# gateway's recordings, ADR-0052; drives/, the exchange drives of native
+# RDP clients, ADR-0135): a volume mounted there takes their owner.
+RUN mkdir -p /out/state/recordings /out/state/drives /out/state/ha
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 ARG SERVICE

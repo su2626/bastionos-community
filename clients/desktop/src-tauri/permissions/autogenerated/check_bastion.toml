@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-check-bastion"
+description = "Enables the check_bastion command without any pre-configured scope."
+commands.allow = ["check_bastion"]
+
+[[permission]]
+identifier = "deny-check-bastion"
+description = "Denies the check_bastion command without any pre-configured scope."
+commands.deny = ["check_bastion"]

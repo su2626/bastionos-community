@@ -8,6 +8,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
+	"time"
+
+	openapi_types "github.com/oapi-codegen/runtime/types"
 
 	"github.com/su2626/bastionos/services/controlplane/internal/api/apigen"
 	"github.com/su2626/bastionos/services/controlplane/internal/audit"
@@ -93,4 +97,83 @@ func (p rawAuditPage) VisitListAuditEventsResponse(w http.ResponseWriter) error 
 	w.WriteHeader(http.StatusOK)
 	_, err = w.Write(body)
 	return err
+}
+
+// GetAuditSummary implements GET /orgs/{orgId}/audit-summary.
+func (s *Server) GetAuditSummary(ctx context.Context, req apigen.GetAuditSummaryRequestObject) (apigen.GetAuditSummaryResponseObject, error) {
+	c, err := s.caller(ctx, req.OrgId)
+	if err != nil {
+		return nil, err
+	}
+	if !c.visible() {
+		return apigen.GetAuditSummary404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse: notFound()}, nil
+	}
+	if !c.may(authz.AuditRead, authz.InstallAuditRead) {
+		return apigen.GetAuditSummary403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: forbidden()}, nil
+	}
+	days := 7
+	if req.Params.Days != nil {
+		days = *req.Params.Days
+	}
+	if days < 1 || days > audit.MaxSummaryDays {
+		return apigen.GetAuditSummary400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse: badRequest("days must be between 1 and 31.")}, nil
+	}
+	loc := time.UTC
+	if tz := deref(req.Params.Tz); tz != "" && tz != "UTC" {
+		// Only names from the time zone database: LoadLocation also reads
+		// files, so a path is refused before it gets there.
+		if len(tz) > 64 || strings.ContainsAny(tz, ".\\") || strings.HasPrefix(tz, "/") {
+			return apigen.GetAuditSummary400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse: badRequest("Unknown time zone.")}, nil
+		}
+		if loc, err = time.LoadLocation(tz); err != nil {
+			return apigen.GetAuditSummary400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse: badRequest("Unknown time zone.")}, nil
+		}
+	}
+	sum, err := s.Audit.Summarize(ctx, req.OrgId, days, loc, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	counts := func(x audit.SummaryCounts) apigen.AuditCounts {
+		return apigen.AuditCounts{Sessions: x.Sessions, Commands: x.Commands, CommandsRefused: x.CommandsRefused, Transfers: x.Transfers,
+			AccessDenied: x.AccessDenied, Logins: x.Logins, LoginsFailed: x.LoginsFailed, AdminChanges: x.AdminChanges, Events: x.Events}
+	}
+	out := apigen.AuditSummary{Totals: counts(sum.Totals)}
+	for _, d := range sum.Days {
+		k := counts(d.SummaryCounts)
+		out.Days = append(out.Days, struct {
+			AccessDenied    int                `json:"access_denied"`
+			AdminChanges    int                `json:"admin_changes"`
+			Commands        int                `json:"commands"`
+			CommandsRefused int                `json:"commands_refused"`
+			Day             openapi_types.Date `json:"day"`
+			Events          int                `json:"events"`
+			Logins          int                `json:"logins"`
+			LoginsFailed    int                `json:"logins_failed"`
+			Sessions        int                `json:"sessions"`
+			Transfers       int                `json:"transfers"`
+		}{k.AccessDenied, k.AdminChanges, k.Commands, k.CommandsRefused,
+			openapi_types.Date{Time: time.Date(d.Day.Year(), d.Day.Month(), d.Day.Day(), 0, 0, 0, 0, time.UTC)},
+			k.Events, k.Logins, k.LoginsFailed, k.Sessions, k.Transfers})
+	}
+	for _, a := range sum.Top {
+		u := struct {
+			CommandsRefused int     `json:"commands_refused"`
+			Display         *string `json:"display,omitempty"`
+			Id              string  `json:"id"`
+			Sessions        int     `json:"sessions"`
+		}{CommandsRefused: a.Refused, Id: a.ID, Sessions: a.Sessions}
+		if a.Display != "" {
+			u.Display = &a.Display
+		}
+		out.TopUsers = append(out.TopUsers, u)
+	}
+	if out.TopUsers == nil {
+		out.TopUsers = []struct {
+			CommandsRefused int     `json:"commands_refused"`
+			Display         *string `json:"display,omitempty"`
+			Id              string  `json:"id"`
+			Sessions        int     `json:"sessions"`
+		}{}
+	}
+	return apigen.GetAuditSummary200JSONResponse{Body: out, Headers: apigen.GetAuditSummary200ResponseHeaders{CacheControl: &noStore}}, nil
 }

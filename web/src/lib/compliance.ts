@@ -32,6 +32,7 @@ export type ComplianceReport = Schemas['ComplianceReport'];
 export type ReportSettings = Schemas['ComplianceReportSettings'];
 export type ReportSettingsInput = Schemas['ComplianceReportSettingsInput'];
 export type ReportLanguage = ReportSettingsInput['language'];
+export type RecordingExport = Schemas['RecordingExport'];
 
 /** Languages a report is written in. */
 export const REPORT_LANGUAGES: readonly ReportLanguage[] = ['en', 'fr', 'de', 'it', 'es', 'pt'];
@@ -202,6 +203,55 @@ export function useReportSettings(org: string, enabled = true) {
 /** Where a report's PDF is downloaded from. */
 export function reportContentURL(org: string, id: string): string {
   return `/api/v1/orgs/${org}/compliance-reports/${id}/content`;
+}
+
+/** The video exports of recorded sessions (premium ADR-0014), newest first. */
+export function useRecordingExports(org: string, connection = '', enabled = true) {
+  return useInfiniteQuery({
+    queryKey: ['compliance', org, 'exports', connection],
+    queryFn: ({ signal, pageParam }) =>
+      api<Schemas['RecordingExportPage']>(
+        'GET',
+        `/orgs/${org}/recording-exports${query({ connection_id: connection, limit: 50, cursor: pageParam })}`,
+        undefined,
+        signal,
+      ),
+    initialPageParam: '',
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
+    enabled: enabled && org !== '',
+    refetchInterval: (q) =>
+      q.state.data?.pages.some((p) => p.items.some((x) => x.status === 'queued' || x.status === 'running')) ? 3_000 : 60_000,
+  });
+}
+
+/** Where an export's video is downloaded from; each download is audited. */
+export function exportContentURL(org: string, id: string): string {
+  return `/api/v1/orgs/${org}/recording-exports/${id}/content`;
+}
+
+/** Asks and removes video exports. */
+export function useExportActions(org: string) {
+  const qc = useQueryClient();
+  const onSettled = () => qc.invalidateQueries({ queryKey: ['compliance', org, 'exports'] });
+  return {
+    create: useMutation({
+      mutationFn: (body: Schemas['RecordingExportInput']) => api<RecordingExport>('POST', `/orgs/${org}/recording-exports`, body),
+      onSettled,
+    }),
+    remove: useMutation({
+      mutationFn: (id: string) => api<undefined>('DELETE', `/orgs/${org}/recording-exports/${id}`),
+      onSettled,
+    }),
+  };
+}
+
+/** The browser's time zone, for the clock above the picture. */
+export function localZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch {
+    return 'UTC';
+  }
 }
 
 /** The month before the current one, as YYYY-MM. */

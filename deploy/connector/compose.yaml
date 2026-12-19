@@ -18,7 +18,10 @@
 #   4. In the console: the connector shows as connected. Put a zone behind
 #      it (Zones), then the site's assets in that zone.
 #
-# Outbound: one TCP connection to BASTION_CONNECTOR_GATEWAY, TLS 1.3.
+# Outbound: one TLS 1.3 connection per link to BASTION_CONNECTOR_GATEWAY,
+# usually the console's name on 443 (ADR-0134), or the public name of an
+# external access portal on 443 (ADR-0142), directly or through the site's
+# HTTP proxy.
 # Keep the volume: it holds the connector's host key, which the central
 # BastionOS trusts on the first link and requires afterwards. After a
 # reinstall without it, an administrator clears the trusted key in the
@@ -33,14 +36,18 @@ services:
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
     environment:
-      # The central gateway's connector listener, by the name of its
-      # certificate.
-      BASTION_CONNECTOR_GATEWAY: ${BASTION_CONNECTOR_GATEWAY:?host:port of the central gateway}
+      # The central BastionOS, by the name of its certificate: its
+      # console's name on 443 (bastion.example.com:443), the gateway's own
+      # connector port (8022), or an external access portal's public name
+      # on 443 (ADR-0142). Several, comma-separated, for availability:
+      # portal-a.example.com:443,portal-b.example.com:443.
+      BASTION_CONNECTOR_GATEWAY: ${BASTION_CONNECTOR_GATEWAY:?host:port of the central BastionOS, for example bastion.example.com:443}
       # What the central BastionOS may reach here, and nothing else:
       # networks or addresses with a port or a range of ports.
       BASTION_CONNECTOR_ALLOW: ${BASTION_CONNECTOR_ALLOW:?for example 10.20.0.0/16:22}
       BASTION_CONNECTOR_TOKEN_FILE: /run/secrets/connector_token
-      # One link per replica of the central gateway is a good number.
+      # One link per replica of the central gateway is a good number, and
+      # at least one per address above.
       BASTION_CONNECTOR_LINKS: ${BASTION_CONNECTOR_LINKS:-2}
       # Health only, never published: the connector listens to nobody.
       BASTION_HTTP_ADDR: 127.0.0.1:8080
@@ -48,6 +55,12 @@ services:
       # A private certificate authority for the gateway's certificate:
       # mount it and name it here.
       # BASTION_CONNECTOR_CA_FILE: /run/secrets/gateway_ca
+      # The site's HTTP proxy, when it lets nothing else out. Unset, the
+      # connector follows HTTPS_PROXY and NO_PROXY; "direct" ignores them.
+      BASTION_CONNECTOR_PROXY: ${BASTION_CONNECTOR_PROXY:-}
+      # Its credentials, if it asks for them: the password in a file.
+      # BASTION_CONNECTOR_PROXY_USER: site-connector
+      # BASTION_CONNECTOR_PROXY_PASSWORD_FILE: /run/secrets/proxy_password
     secrets: [connector_token]
     volumes:
       - connector-state:/var/lib/bastionos

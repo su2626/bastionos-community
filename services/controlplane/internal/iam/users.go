@@ -282,6 +282,13 @@ func UpdateUserTx(ctx context.Context, tx pgx.Tx, id uuid.UUID, up UserUpdate) (
 				return err
 			}
 			extra["sessions_revoked"] = tag.RowsAffected()
+			// API tokens die with the account: re-enabling it must not
+			// bring back secrets handed out before.
+			tag, err = tx.Exec(ctx, "UPDATE api_tokens SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL", id, now())
+			if err != nil {
+				return err
+			}
+			extra["api_tokens_revoked"] = tag.RowsAffected()
 			// The scope is the system organization's here and is put back
 			// by RevokeConnectionTokens.
 			if extra["database_tokens_revoked"], extra["terminal_tickets_revoked"], err = RevokeConnectionTokens(ctx, tx, id, now()); err != nil {

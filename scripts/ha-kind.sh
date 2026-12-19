@@ -32,10 +32,12 @@
 # Enterprise license and its registry ({"license": ..., "registry": ...},
 # as "license dev" prints it from an image built with the devlicense tag):
 # it is imported first, since without one an Enterprise build reports
-# "degraded" from the start and the drills could not tell an outage apart.
+# "degraded" from the start and the drills could not tell an outage apart,
+# and only one instance of each service serves (ADR-0143). It is required.
 #
 #   HA_LICENSE=dev-license.json ./scripts/ha-kind.sh
 set -euo pipefail
+[ -s "${HA_LICENSE:-}" ] || { echo "HA_LICENSE must name an Enterprise license file (see above)" >&2; exit 1; }
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cluster=${KIND_CLUSTER:-bastionos-ha}
@@ -97,6 +99,29 @@ kind create cluster --name "$cluster" --wait 120s
 for c in controlplane ssh-gateway db-gateway web; do
   docker tag "bastionos/$c:dev" "$registry/bastionos-$c:dev"
   kind load docker-image --name "$cluster" "$registry/bastionos-$c:dev" >/dev/null
+done
+# Docker Hub images through Google's mirror first (same digests): the
+# runner's address meets Docker Hub's anonymous pull limit on busy days.
+docker exec -i "$cluster-control-plane" sh -c 'mkdir -p /etc/containerd/certs.d/docker.io && cat > /etc/containerd/certs.d/docker.io/hosts.toml' <<'TOML'
+server = "https://registry-1.docker.io"
+
+[host."https://mirror.gcr.io"]
+  capabilities = ["pull", "resolve"]
+TOML
+# The third-party images, pulled in the node before they are needed with
+# retries of their own: a Docker Hub that drops a few downloads otherwise
+# leaves a pod in ImagePullBackOff past the waits below.
+for image in \
+  openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9 \
+  postgres:17-alpine@sha256:a77aa70e641402a21411b92b721c58d10f23b50ae5fdd2333efd22d166e1e5f7 \
+  chrislusf/seaweedfs:4.54@sha256:4b42c212543a0acd4c0e675215ecdcaf62a186ef98def76c7e12701871222d15 \
+  alpine:3.20; do
+  for try in 1 2 3 4 5 6; do
+    docker exec "$cluster-control-plane" crictl pull "docker.io/$image" >/dev/null 2>&1 && break
+    [ "$try" -lt 6 ] || { log "cannot pull $image"; exit 1; }
+    log "pulling $image failed, again in $((try * 10)) s"
+    sleep $((try * 10))
+  done
 done
 k create namespace deps >/dev/null
 k create namespace "$ns" >/dev/null
@@ -293,7 +318,7 @@ sealed() { [ "$(k -n deps exec openbao-0 -- sh -c 'bao status >/dev/null 2>&1; e
 for _ in $(seq 90); do sealed && break; sleep 2; done
 bao() { k -n deps exec -i openbao-0 -- env BAO_TOKEN="$root_token" bao "$@"; }
 init=$(k -n deps exec openbao-0 -- bao operator init -key-shares=1 -key-threshold=1 -format=json)
-unseal_key=$(printf '%s' "$init" | sed -n 's/.*"unseal_keys_b64": *\[ *"\([^"]*\)".*/\1/p' | head -1)
+unseal_key=$(printf '%s' "$init" | sed -n 's/.*"unseal_keys_b64": *\[ *"\([^"]*\)".*/\1/p' | sed -n 1p)
 [ -n "$unseal_key" ] || unseal_key=$(printf '%s' "$init" | tr -d '\n ' | sed -n 's/.*"unseal_keys_b64":\["\([^"]*\)".*/\1/p')
 root_token=$(printf '%s' "$init" | tr -d '\n ' | sed -n 's/.*"root_token":"\([^"]*\)".*/\1/p')
 [ -n "$unseal_key" ] && [ -n "$root_token" ] || fail "OpenBao init output not understood"
@@ -324,11 +349,14 @@ for c in controlplane ssh-gateway db-gateway; do
     --from-file=tls.key="$work/$c.key" --from-file=ca.crt="$work/ca.pem" >/dev/null
 done
 
+# install_chart [replicas] [install|upgrade]: the chart with that many
+# replicas of each component (2 by default).
 install_chart() {
-  helm --kube-context "kind-$cluster" install bastionos "$root/deploy/helm/bastionos" -n "$ns" --wait --timeout 6m \
+  local n=${1:-2} verb=${2:-install}
+  helm --kube-context "kind-$cluster" "$verb" bastionos "$root/deploy/helm/bastionos" -n "$ns" --wait --timeout 6m \
     --set global.imageRegistry="$registry" \
     --set controlplane.image.tag=dev --set sshGateway.image.tag=dev --set dbGateway.image.tag=dev --set web.image.tag=dev \
-    --set controlplane.replicas=2 --set sshGateway.replicas=2 --set dbGateway.replicas=2 \
+    --set controlplane.replicas="$n" --set sshGateway.replicas="$n" --set dbGateway.replicas="$n" \
     --set externalServices.postgres.host=postgres.deps.svc.cluster.local \
     --set externalServices.postgres.user=bastionos \
     --set externalServices.postgres.passwordSecret.name=postgres \
@@ -351,10 +379,11 @@ install_chart() {
     --set sshGateway.recording.persistence.size=1Gi \
     --set networkPolicy.ingressControllerNamespaceSelector."kubernetes\.io/metadata\.name"=probe
 }
-log "installing the chart"
-install_chart
-log "BastionOS installed: two replicas of each component"
-k -n "$ns" get pods -o wide
+# Without an Enterprise license, one instance of each service serves
+# (ADR-0143): the chart starts with one, the license is imported, then the
+# second replicas come.
+log "installing the chart, one replica of each component"
+install_chart 1
 
 # ------------------------------------------------------------------ Probes
 k -n probe run probe --image=alpine:3.20 --restart=Never --command -- sh -c 'apk add --no-cache curl >/dev/null && sleep 3600' >/dev/null
@@ -371,13 +400,15 @@ ready() { k -n "$ns" get endpoints "bastionos-$1" -o jsonpath='{.subsets[*].addr
 
 [ "$(health)" = 200 ] || fail "console health: $(health)"
 [ "$(banner)" = SSH-2.0 ] || fail "no SSH banner through the gateway Service"
-if [ -n "${HA_LICENSE:-}" ]; then
-  k -n "$ns" exec -i deploy/bastionos-controlplane -c controlplane -- service license import < "$HA_LICENSE" >/dev/null ||
-    fail "cannot import the license $HA_LICENSE"
-  for _ in $(seq 60); do [ "$(status)" = ready ] && break; sleep 2; done
-  [ "$(status)" = ready ] || fail "not ready with the license: $(status)"
-  measured "Enterprise license imported with \"license import\"; console health 'ready'"
-fi
+k -n "$ns" exec -i deploy/bastionos-controlplane -c controlplane -- service license import < "$HA_LICENSE" >/dev/null ||
+  fail "cannot import the license $HA_LICENSE"
+for _ in $(seq 60); do [ "$(status)" = ready ] && break; sleep 2; done
+[ "$(status)" = ready ] || fail "not ready with the license: $(status)"
+measured "Enterprise license imported with \"license import\"; console health 'ready'"
+log "two replicas of each component"
+install_chart 2 upgrade >/dev/null
+log "BastionOS installed: two replicas of each component"
+k -n "$ns" get pods -o wide
 measured "control plane, SSH gateways and database gateways started with OpenBao Kubernetes auth (preflight passed)"
 measured "console health through the web Service: 200 $(status); SSH banner through the gateway Service"
 
@@ -390,7 +421,7 @@ count_failures() { # probe expected tries
 
 # ------------------------------------------------------------------ Drills
 log "drill: a control-plane pod is killed"
-victim=$(k -n "$ns" get pods -l app.kubernetes.io/component=controlplane -o name | head -1)
+victim=$(k -n "$ns" get pods -l app.kubernetes.io/component=controlplane -o name | sed -n 1p)
 k -n "$ns" delete "$victim" --grace-period=0 --force >/dev/null 2>&1
 bad=$(count_failures health 200 40)
 measured "control-plane pod killed: $bad of 40 console requests failed over 20 s"
@@ -398,7 +429,7 @@ k -n "$ns" rollout status deploy/bastionos-controlplane --timeout=180s >/dev/nul
 [ "$bad" -le 4 ] || fail "too many failed console requests while one control plane was lost: $bad"
 
 log "drill: an SSH gateway pod is killed"
-victim=$(k -n "$ns" get pods -l app.kubernetes.io/component=ssh-gateway -o name | head -1)
+victim=$(k -n "$ns" get pods -l app.kubernetes.io/component=ssh-gateway -o name | sed -n 1p)
 k -n "$ns" delete "$victim" --grace-period=0 --force >/dev/null 2>&1
 bad=$(count_failures banner SSH-2.0 40)
 measured "SSH gateway pod killed: $bad of 40 new SSH connections failed over 20 s"
@@ -550,7 +581,7 @@ measured "backup with the operators' tools (pg_dump, raft snapshot, volume copy,
 helm --kube-context "kind-$cluster" uninstall bastionos -n "$ns" --wait >/dev/null
 k delete namespace "$ns" --wait=false >/dev/null
 gone=
-for _ in $(seq 90); do k get namespace "$ns" >/dev/null 2>&1 || { gone=1; break; }; sleep 2; done
+for _ in $(seq 210); do k get namespace "$ns" >/dev/null 2>&1 || { gone=1; break; }; sleep 2; done
 if [ -z "$gone" ]; then
   # What holds the namespace: pods still draining, and what they say.
   k -n "$ns" get pods -o wide || true
@@ -558,7 +589,8 @@ if [ -z "$gone" ]; then
     echo "--- $p"; k -n "$ns" logs "$p" --all-containers --tail=40 || true
   done
   k get namespace "$ns" -o jsonpath='{.status.conditions}' || true; echo
-  fail "namespace $ns still there 180 s after its deletion"
+  k get namespace "$ns" >/dev/null 2>&1 || gone=1
+  [ -n "$gone" ] || fail "namespace $ns still there 420 s after its deletion"
 fi
 for st in postgres openbao s3; do k -n deps scale "statefulset/$st" --replicas=0 >/dev/null; done
 for st in postgres openbao s3; do k -n deps wait --for=delete "pod/$st-0" --timeout=120s >/dev/null 2>&1 || true; done

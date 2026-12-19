@@ -29,7 +29,8 @@ the certificate must carry.
   can be moved. The console in clear and the API then listen on 127.0.0.1
   only (`BASTION_WEB_BIND_ADDR`, `BASTION_API_BIND_ADDR`), and the control
   plane takes the client address from `X-Forwarded-For`
-  (`BASTION_TRUSTED_PROXIES`, the private ranges of the Compose network),
+  (`BASTION_TRUSTED_PROXIES`; since 1.6.0 the stack's own hops by service
+  name, `web`, `tls` and `relay-entry`, no longer the private ranges),
   which Traefik writes itself and never takes from a client: sign-in
   limits, source rules and the audit see the real client. TLS 1.2 minimum, HSTS once the certificate is
   one browsers trust, header aliases (`X_Forwarded_For`) dropped. SSH and
@@ -52,9 +53,12 @@ the certificate must carry.
     an unattended trial install works without any external dependency.
   - `proxy`: the customer's reverse proxy carries the certificate, as
     before (ADR-0095): the console URL and port are asked, no front is
-    started. The control plane trusts the same private ranges, so the
-    customer's proxy must overwrite `X-Forwarded-For` with the client's
-    address; `BASTION_TRUSTED_PROXIES` narrows them.
+    started. Since 1.6.0 the customer's proxy must be declared in
+    `BASTION_TRUSTED_PROXIES` (its address or CIDR, in `.env`), and must
+    overwrite `X-Forwarded-For` with the client's address; undeclared,
+    every user is seen with the proxy's address. Until 1.5.x every
+    private range was trusted, which let a client of a private range
+    choose its address with a forged header.
 - Certificates and the DNS credentials live in `.secrets/tls`, so the
   backup (ADR-0055) carries them; Let's Encrypt certificates are issued
   again after a restore. Traefik runs without any capability, as the

@@ -1,4 +1,5 @@
-# BastionOS - the relay entry (ADR-0043), with the central BastionOS.
+# BastionOS - the relay entry (ADR-0043), with the central BastionOS: it
+# serves the external access portals.
 #
 # The entry dials out to the access relays declared in the console and
 # serves the users' connections they carry: SSH goes to the SSH gateway's
@@ -51,6 +52,10 @@ services:
       BASTION_ENTRY_WEB_BACKEND: http://web:8080
       BASTION_ENTRY_WEB_CERT_FILE: /run/secrets/relay_web_tls_cert
       BASTION_ENTRY_WEB_KEY_FILE: /run/secrets/relay_web_tls_key
+      # Site gateways through the external access portals (ADR-0142): set
+      # to ssh-gateway:8024, the SSH gateway's listener behind the HTTPS
+      # front (compose.enterprise.yaml). Empty: their links are refused.
+      BASTION_ENTRY_CONNECTOR_GATEWAY: ${BASTION_ENTRY_CONNECTOR_GATEWAY:-}
       BASTION_METRICS_ADDR: ""
     secrets:
       - internal_ca

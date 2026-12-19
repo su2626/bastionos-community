@@ -196,7 +196,8 @@ describe('workspace', () => {
       expect(text).toContain('full address:s:bastion.example:13389\r\n');
       expect(text).toContain(`username:s:${'T'.repeat(64)}\r\n`);
       expect(text).toContain('prompt for credentials:i:0');
-      expect(text).toContain('redirectclipboard:i:0');
+      expect(text).toContain('redirectclipboard:i:1');
+      expect(text).toContain('redirectprinters:i:0');
       expect(text).not.toContain('password');
     } finally {
       click.mockRestore();

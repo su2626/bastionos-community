@@ -112,8 +112,12 @@ export function rdpFile(ticket: string, host: string, port: number): string {
     'enablecredsspsupport:i:0',
     'authentication level:i:2',
     'negotiate security layer:i:1',
-    'redirectclipboard:i:0',
-    'redirectdrives:i:0',
+    // The clipboard and the exchange drive (ADR-0135): the gateway allows
+    // them as the access's upload and download do, and uses only the
+    // folder BastionOS of the first drive.
+    'redirectclipboard:i:1',
+    'redirectdrives:i:1',
+    'drivestoredirect:s:*',
     'redirectprinters:i:0',
     'redirectsmartcards:i:0',
     'redirectcomports:i:0',

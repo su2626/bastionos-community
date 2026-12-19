@@ -104,6 +104,12 @@ type Server struct {
 	// RDPTLS is the TLS configuration of the RDP listener of native
 	// clients (ADR-0109).
 	RDPTLS *tls.Config
+	// DriveDir holds the exchange drives of native clients (ADR-0135), a
+	// directory shared with guacd at the same path; empty: no drive.
+	DriveDir string
+	// DriveMaxFile bounds a file copied through the exchange drive; 0:
+	// DefaultDriveMaxFile.
+	DriveMaxFile int64
 
 	signInAttempt time.Duration // tests shorten the 2-minute attempt
 	wg            sync.WaitGroup
@@ -122,6 +128,8 @@ const (
 	msgNoSecret         = "This account has no credential configured. Ask an administrator."
 	msgUnavailable      = "BastionOS is temporarily unavailable. Retry later."
 	msgEnroll           = "Set up your authenticator app in the BastionOS web console first."
+	msgApprovalWait     = "A reviewer must confirm this sign-in. Waiting..."
+	msgApprovalExpired  = "Nobody confirmed this sign-in in time."
 	msgTarget           = "BastionOS could not open a session on the target."
 	msgTargetAddress    = "The address of this asset is not one BastionOS connects to (loopback, link-local or a BastionOS service): the connection was refused. Ask an administrator."
 	msgHostKey          = "The target's host key changed: the connection was refused. Ask an administrator to check the host."
@@ -171,6 +179,9 @@ type conn struct {
 	unrevoked []string
 	grant     Grant
 	granted   bool
+	// extend moves the deadline of the connection, while a sign-in waits
+	// for a reviewer (ADR-0137); nil in tests.
+	extend func(time.Duration)
 }
 
 func clientAddr(a net.Addr) string {
@@ -192,6 +203,11 @@ func (c *conn) authenticate(meta ssh.ConnMetadata, challenge ssh.KeyboardInterac
 	ctx, cancel := context.WithTimeout(context.Background(), c.s.attemptTimeout())
 	defer cancel()
 	c.logout() // a previous attempt of this connection
+	if isTicket(meta.User()) {
+		// A native client opened by the BastionOS client (ADR-0130): the
+		// login name is a ticket of the console, nothing is asked.
+		return c.redeemNative(ctx, meta.User(), challenge)
+	}
 	user, target, ok := ParseLogin(meta.User())
 	if !ok {
 		say(challenge, msgUsage)
@@ -206,6 +222,7 @@ func (c *conn) authenticate(meta ssh.ConnMetadata, challenge ssh.KeyboardInterac
 		return nil, c.refuse(challenge, "login", err)
 	}
 	c.session = sess.Token
+	state := sess.MFAState
 	if sess.MFAState == "verify" {
 		answers, err := challenge("", "", []string{"Authenticator code (or recovery code): "}, []bool{false})
 		if err != nil || len(answers) != 1 || answers[0] == "" {
@@ -217,10 +234,36 @@ func (c *conn) authenticate(meta ssh.ConnMetadata, challenge ssh.KeyboardInterac
 			c.logout()
 			return nil, c.refuse(challenge, "second factor", err)
 		}
-		c.session = next.Token
+		c.session, state = next.Token, next.MFAState
+	}
+	if state == "approval" {
+		// A sign-in rule holds the sign-in for a reviewer (ADR-0137).
+		if err := c.awaitApproval(challenge); err != nil {
+			c.logout()
+			c.s.Log.Info("ssh sign-in not confirmed", "client_address", c.client, "relay_id", c.relay, "error", err.Error())
+			return nil, err
+		}
+		// The wait may have outlasted the attempt: the decision has its own
+		// time.
+		actx, acancel := context.WithTimeout(context.Background(), c.s.attemptTimeout())
+		defer acancel()
+		ctx = actx
 	}
 	target.Relay = c.relay
 	g, err := c.s.CP.Authorize(ctx, c.session, target, c.client)
+	var held *APIError
+	if errors.As(err, &held) && held.Code == codeConfirmationRequired {
+		// An access policy asks a reviewer to confirm the connection
+		// (ADR-0138): wait, then ask again.
+		if err := c.awaitConfirmation(challenge, held.OrgID, held.ReviewID); err != nil {
+			c.logout()
+			c.s.Log.Info("ssh connection not confirmed", "client_address", c.client, "relay_id", c.relay, "error", err.Error())
+			return nil, err
+		}
+		actx, acancel := context.WithTimeout(context.Background(), c.s.attemptTimeout())
+		defer acancel()
+		g, err = c.s.CP.Authorize(actx, c.session, target, c.client)
+	}
 	if err != nil {
 		c.logout()
 		return nil, c.refuse(challenge, "authorize", err)
@@ -228,6 +271,36 @@ func (c *conn) authenticate(meta ssh.ConnMetadata, challenge ssh.KeyboardInterac
 	c.grant, c.granted = g, true
 	c.s.Log.Info("ssh connection authorized", "connection_id", g.ID, "user", user, "asset", g.AssetName,
 		"account", g.Username, "client_address", c.client, "relay_id", c.relay)
+	return &ssh.Permissions{}, nil
+}
+
+// redeemNative signs in a native SSH or SFTP client with a ticket of the
+// console (ADR-0130): issued with client native, for a shell or for files,
+// bound to the console session that asked for it and decided again by the
+// control plane now. Any other ticket (a desktop, Telnet, an ad hoc
+// command, a rotation) opens nothing here.
+func (c *conn) redeemNative(ctx context.Context, ticket string, challenge ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+	g, err := c.s.CP.Terminal(ctx, ticket, c.relay)
+	if err != nil {
+		return nil, c.refuse(challenge, "native ticket", err)
+	}
+	switch {
+	case (g.Mode != "" && g.Mode != "ssh" && g.Mode != "sftp") || (g.Protocol != "" && g.Protocol != "ssh"):
+		c.s.end(g, true, "control_plane_refused")
+		say(challenge, msgUnavailable)
+		return nil, fmt.Errorf("native ticket of mode %q", g.Mode)
+	case g.Mode == "sftp" && !g.May("download") && !g.May("upload"):
+		c.s.end(g, true, "files_not_allowed")
+		say(challenge, msgDenied)
+		return nil, errors.New("native ticket: files not allowed")
+	case g.Mode != "sftp" && !g.May("connect"):
+		c.s.end(g, true, "shell_not_allowed")
+		say(challenge, msgDenied)
+		return nil, errors.New("native ticket: shell not allowed")
+	}
+	c.grant, c.granted = g, true
+	c.s.Log.Info("ssh connection authorized", "connection_id", g.ID, "asset", g.AssetName, "account", g.Username,
+		"client_address", c.client, "relay_id", c.relay, "client", "native")
 	return &ssh.Permissions{}, nil
 }
 
@@ -351,7 +424,7 @@ func (s *Server) serve(ctx context.Context, nc net.Conn, client, relay string) {
 		}
 	}
 	defer releasePreauth()
-	c := &conn{s: s, client: client, relay: relay}
+	c := &conn{s: s, client: client, relay: relay, extend: func(d time.Duration) { _ = nc.SetDeadline(time.Now().Add(d)) }}
 	cfg := &ssh.ServerConfig{
 		Config:                      sshAlgorithms(),
 		KeyboardInteractiveCallback: c.authenticate,

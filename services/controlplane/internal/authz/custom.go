@@ -56,9 +56,9 @@ var assignable = []Permission{
 	GroupsRead, GroupsWrite,
 	RolesRead,
 	AssetsRead, AssetsWrite,
-	AccountsRead, AccountsWrite, SecretsWrite,
+	AccountsRead, AccountsWrite, SecretsWrite, SecretsExport,
 	PoliciesRead, PoliciesWrite,
-	SessionsRead, SessionsTerminate, SessionsMonitor, RecordingsRead,
+	SessionsRead, SessionsTerminate, SessionsMonitor, RecordingsRead, RecordingsExport,
 	AuditRead,
 	DirectoriesRead, IdentityProvidersRead,
 	// Panic mode (ADR-0046): a SOC team's role may freeze and lift without
@@ -80,10 +80,12 @@ var implied = map[Permission]Permission{
 	AssetsWrite:       AssetsRead,
 	AccountsWrite:     AccountsRead,
 	SecretsWrite:      AccountsRead,
+	SecretsExport:     AccountsRead,
 	PoliciesWrite:     PoliciesRead,
 	SessionsTerminate: SessionsRead,
 	SessionsMonitor:   SessionsRead,
 	RecordingsRead:    SessionsRead,
+	RecordingsExport:  RecordingsRead,
 	// Workflows name members, groups and accounts by ID.
 	AccessRequestsConfigure: AccessRequestsRead,
 	ComplianceManage:        ComplianceRead,
@@ -106,7 +108,9 @@ func NormalizePermissions(perms []Permission) ([]Permission, error) {
 			return nil, ErrInvalid
 		}
 		set[p] = struct{}{}
-		if r, ok := implied[p]; ok {
+		// Implied reads imply theirs (recordings:export, recordings:read,
+		// sessions:read).
+		for r, ok := implied[p]; ok; r, ok = implied[r] {
 			set[r] = struct{}{}
 		}
 	}

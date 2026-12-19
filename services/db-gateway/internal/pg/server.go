@@ -342,6 +342,12 @@ func (s *Server) open(ctx context.Context, g Grant, params map[string]string) (n
 	if err != nil {
 		return nil, cancelTarget{}, err
 	}
+	return s.openWith(ctx, g, params, creds)
+}
+
+// openWith is open with creds: a rotation signs in with the password it
+// is given (ADR-0139).
+func (s *Server) openWith(ctx context.Context, g Grant, params map[string]string, creds dbcore.Credentials) (net.Conn, cancelTarget, error) {
 	addr := net.JoinHostPort(g.Address, strconv.Itoa(g.Port))
 	dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

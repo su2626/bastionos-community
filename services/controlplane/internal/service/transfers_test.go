@@ -246,4 +246,17 @@ func TestFileTransfers(t *testing.T) {
 	if strings.Join(seen, ",") != "ok:success,started:success" {
 		t.Fatalf("audited: %v", seen)
 	}
+	// The clipboard and exchange drive of native RDP clients (ADR-0135):
+	// whole data with its SHA-256; a digest on another operation is refused.
+	sum := strings.Repeat("ab", 32)
+	paste := gatewayapi.TransferItem{ID: uuid.Must(uuid.NewV7()), Channel: 1, Operation: "paste", Path: "clipboard", Bytes: 12,
+		SHA256: sum, Outcome: "ok", StartedAt: started.Add(4 * time.Second), EndedAt: started.Add(4 * time.Second)}
+	cp := paste
+	cp.ID, cp.Operation = uuid.Must(uuid.NewV7()), "copy"
+	drive := paste
+	drive.ID, drive.Operation, drive.Path = uuid.Must(uuid.NewV7()), "upload", "BastionOS/report.pdf"
+	expect(t, report(paste, cp, drive), http.StatusNoContent, "")
+	m = mv
+	m.SHA256 = sum
+	expect(t, report(m), http.StatusBadRequest, "")
 }

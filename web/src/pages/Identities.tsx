@@ -4,7 +4,7 @@
 import { useRef, useState, type SyntheticEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { Combo } from '../components/Combo';
-import { DeleteButton, ErrorLine, Gauge, Loading, StatusLabel } from '../components/ui';
+import { DeleteButton, ErrorLine, Loading, StatusLabel } from '../components/ui';
 import {
   groupsOf,
   manualMember,
@@ -44,6 +44,7 @@ import {
 } from '../lib/roles';
 import { useUserOrganizations } from '../lib/orgs';
 import { useSession } from '../lib/session';
+import { EffectiveAccess } from './EffectiveAccess';
 
 /*
  * Users and groups of the organization (EP-IAM-01): who may sign in, and
@@ -65,6 +66,7 @@ function usePerms() {
     // In the system organization the roles reach the whole installation.
     system: org?.is_system ?? false,
     installUsersRead: has('installation:users:read'),
+    policiesRead: has('policies:read'),
   };
 }
 
@@ -419,6 +421,12 @@ function UserPanel({ user, groups, byGroup, bindings }: { user: User; groups: Gr
           <UserRoles org={p.org} system={p.system} user={user.id} held={rolesOfUser(user.id, bindings, groups, byGroup, customs)} customs={customs} canWrite={p.rolesWrite} external={external} />
         </>
       )}
+      {p.policiesRead && (
+        <>
+          <div className="sec pad-top"><b>{t('eff.title')}</b></div>
+          <EffectiveAccess key={user.id} org={p.org} user={user.id} />
+        </>
+      )}
       {p.installUsersRead && (
         <>
           <div className="sec pad-top"><b>{t('org.ofUser')}</b></div>
@@ -468,11 +476,12 @@ export function UsersPage() {
   const filterRef = useRef<HTMLInputElement>(null);
   const creating = params.get('new') === '1' && p.membersWrite;
   const selectedId = params.get('u') ?? '';
-  const users = (members.data?.items ?? []).filter((u) => matches(q, u.username, u.display_name, u.email));
+  const [noGroup, setNoGroup] = useState(false);
+  const inGroups = new Set([...byGroup.values()].flatMap((ms) => ms.map((m) => m.user_id)));
+  const ungrouped = (members.data?.items ?? []).filter((u) => !inGroups.has(u.id)).length;
+  const users = (members.data?.items ?? []).filter((u) => matches(q, u.username, u.display_name, u.email) && (!noGroup || !inGroups.has(u.id)));
   const selected = (members.data?.items ?? []).find((u) => u.id === selectedId);
   const open = (id: string) => { setParams({ u: id }, { replace: true }); };
-  const active = (members.data?.items ?? []).filter((u) => u.status === 'active').length;
-  const inGroups = new Set([...byGroup.values()].flatMap((ms) => ms.map((m) => m.user_id)));
 
   useKeys({
     '/': () => filterRef.current?.focus(),
@@ -491,21 +500,15 @@ export function UsersPage() {
           </span>
         )}
       </div>
-      <div className="gauges">
-        <Gauge k={t('idn.users')} v={members.data ? String(active) : '·'} s={members.data ? t('dash.disabled', { n: members.data.items.length - active }) : ''} />
-        {p.groupsRead && <Gauge k={t('idn.groups')} v={groups.data ? String(groupList.length) : '·'} to="/admin/groups" />}
-        {p.groupsRead && (
-          <Gauge
-            k={t('idn.noGroup')}
-            v={members.data ? String(members.data.items.filter((u) => !inGroups.has(u.id)).length) : '·'}
-            s={t('idn.noGroupHint')}
-          />
-        )}
-      </div>
       {creating && <NewUser org={p.org} system={p.system} canGrant={p.rolesWrite} onDone={(id) => { setParams(id ? { u: id } : {}, { replace: true }); }} />}
       <div className="filter">
         <span aria-hidden="true">/</span>
         <input ref={filterRef} value={q} onChange={(e) => { setQ(e.target.value); }} placeholder={t('idn.filterUsers')} aria-label={t('idn.filterUsers')} maxLength={200} />
+        {p.groupsRead && ungrouped > 0 && (
+          <button type="button" className={`tab${noGroup ? ' on' : ''}`} aria-pressed={noGroup} title={t('idn.noGroupHint')} onClick={() => { setNoGroup(!noGroup); }}>
+            {t('idn.noGroup')} {ungrouped}
+          </button>
+        )}
         <span className="d">{t('idn.count', { n: users.length })}</span>
       </div>
       {members.isError && <ErrorLine error={members.error} />}

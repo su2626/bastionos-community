@@ -32,7 +32,7 @@ Columns:
 | CAS, OAuth2 generic | CE | Community | P3 | not started | OIDC covers most needs |
 | SCIM provisioning | — | Enterprise Basic | P3 | done | ADR-0103; Entra ID and Okta |
 | Regional SSO (WeCom, DingTalk, Feishu, Lark) | CE | — | not planned | — | Not relevant for the target market; via OIDC if needed |
-| Login ACL (IP, time, confirm) | CE | Community | P2 | partial | Source networks and weekly schedules of access policies; rules on the sign-in itself not done |
+| Login ACL (IP, time, confirm) | CE | Community | P2 | done | Source networks and weekly schedules of access policies; sign-in rules (networks, hours, client; allow, deny, confirmation by a reviewer), ADR-0137 |
 | Password policy, login lockout | CE | Community | P1 | done | |
 | API access keys / tokens | CE | Community | P1 | not started | Connection tokens for database clients only; personal API tokens not done |
 
@@ -67,7 +67,7 @@ Columns:
 | Validity window on permissions | CE | Community | P1 | done | Time-bound JIT basic |
 | Command filter ACL (deny, allow, confirm, alert) | CE | Community | P2 | done | Confirmation by one reviewer in Community ([ADR-0076](../adr/0076-command-review.md)), SSH only; multi-stage chains and ITSM in Premium Access Workflow |
 | Connect-method ACL | CE | Community | P2 | done | Protocols of access policies |
-| Login asset ACL / login confirm | CE | Community (rules), Premium (approval flow) | P2/P4 | partial | Rules in access policies; access requests approved in Access Workflow; a confirmation at each sign-in not done |
+| Login asset ACL / login confirm | CE | Community (rules), Premium (approval flow) | P2/P4 | done | Rules in access policies; access requests approved in Access Workflow; a confirmation at each sign-in by sign-in rules (ADR-0137) and at each connection to an asset by access policies (ADR-0138) |
 | Ticket workflows (asset request, login confirm, command confirm) | EE | Premium (Access Workflow) | P4 | partial | Access requests with multi-stage approval chains (Access Workflow); command confirmation in Community; login confirm and ITSM later |
 
 ## 4. Protocols and access methods
@@ -78,10 +78,10 @@ Columns:
 | Native SSH client through gateway | CE | Community | P1 | done | |
 | SFTP | CE | Community | P1 | done | |
 | SCP | CE | Community | P2 | done | Through SFTP; legacy `scp -O` needs `connect` and is not audited per file |
-| SSH jump hosts / remote relays | CE | Community | P2 | done | Jump hosts, site connectors ([ADR-0042](../adr/0042-site-connectors.md)) and access relays ([ADR-0043](../adr/0043-access-relay.md)) |
+| SSH jump hosts / remote relays | CE | Community | P2 | done | Jump hosts, site gateways ([ADR-0042](../adr/0042-site-connectors.md)) and external access portals ([ADR-0043](../adr/0043-access-relay.md)) |
 | Telnet | CE | Community | P3 | done | Through the SSH gateway, signed in with the account's password, recorded and checked as an SSH shell ([ADR-0074](../adr/0074-telnet-through-the-ssh-gateway.md)); clear text between the gateway and the device |
-| RDP (web) | CE | Community | P3 | done | guacd beside the SSH gateway ([ADR-0067](../adr/0067-remote-desktops-through-guacd.md)); clipboard per actions, no file transfer, certificates not verified |
-| RDP native client | EE | Community | P4 | not started | Feasibility study |
+| RDP (web) | CE | Community | P3 | done | guacd beside the SSH gateway ([ADR-0067](../adr/0067-remote-desktops-through-guacd.md)); clipboard per actions, no file transfer in the browser; certificates trusted on first use, pinned or checked against an authority ([ADR-0135](../adr/0135-native-rdp-clipboard-drive-and-certificate-checks.md)) |
+| RDP native client | EE | Community | P4 | done | mstsc, Remmina, FreeRDP through the gateway ([ADR-0109](../adr/0109-native-rdp-clients.md)), clipboard and exchange drive audited ([ADR-0135](../adr/0135-native-rdp-clipboard-drive-and-certificate-checks.md)); no RemoteApp |
 | VNC (web) | CE | Community | P3 | done | guacd ([ADR-0067](../adr/0067-remote-desktops-through-guacd.md)) |
 | Kubernetes (kubectl, web) | CE | Community | P3 | kubectl done | [ADR-0072](../adr/0072-kubernetes-gateway.md); kubectl, k9s and Lens with a kubeconfig from the console, each request recorded and checked; exec and attach streams recorded and replayed ([ADR-0084](../adr/0084-kubernetes-stream-recording.md)); no web console for pods yet |
 | Web DB workbench (browser SQL) | CE | Community | P3 | done | PostgreSQL, MySQL/MariaDB, SQL Server through the database gateway ([ADR-0073](../adr/0073-sql-workbench.md)) |

@@ -40,6 +40,7 @@ import { useSession } from '../lib/session';
 import { NO_ZONE, useZone } from '../lib/zones';
 import { ZoneCombo } from '../components/ZoneCombo';
 import { WebSettingsPanel } from '../components/WebSettingsPanel';
+import { RDPCheckPanel } from '../components/RDPCheckPanel';
 
 /** The zone an asset is reached through, with its jump host (ADR-0040). */
 function ZoneLine({ org, id }: { org: string; id: string }) {
@@ -530,6 +531,8 @@ export function AssetDetailPage() {
               <>
                 <span>{t('assets.rdpCert')}</span>
                 <TrustedKey org={orgId} asset={a} kind="rdp" canWrite={canWrite} />
+                <span>{t('assets.rdpCheck')}</span>
+                <RDPCheckPanel org={orgId} asset={a} canWrite={canWrite} />
               </>
             )}
             {(a.sqlserver_certificate_fingerprint || a.protocols.some((p) => p.name === 'sqlserver')) && (
@@ -636,7 +639,7 @@ export function AssetDetailPage() {
                           {c.has_secret ? t('accounts.secretReplace') : t('accounts.secretSet')}
                         </button>
                       )}{' '}
-                      {canWriteSecrets && (c.credential_type === 'password' || c.credential_type === 'ssh_key') && (c.has_secret || pushVia(c.id).length > 0) && c.status === 'active' && (
+                      {canWriteSecrets && rotatesByHand(a.platform, c.credential_type) && (c.has_secret || pushVia(c.id).length > 0) && c.status === 'active' && (
                         <button
                           type="button"
                           className="btn"
@@ -726,4 +729,14 @@ export function AssetDetailPage() {
       </div>
     </>
   );
+}
+
+/**
+ * Whether an account of platform can be rotated from here (ADR-0139): by
+ * passwd on Unix hosts, by PowerShell on Windows (passwords only).
+ * Databases rotate on a Secrets Autopilot schedule.
+ */
+function rotatesByHand(platform: string, type: string): boolean {
+  if (['linux', 'unix', 'macos', 'network'].includes(platform)) return type === 'password' || type === 'ssh_key';
+  return platform === 'windows' && type === 'password';
 }

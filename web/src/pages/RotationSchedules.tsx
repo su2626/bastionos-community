@@ -48,14 +48,20 @@ function ScheduleEditor({ org, schedule, labels, onDone }: { org: string; schedu
   const types = schedule?.credential_types ?? ['password'];
   const [passwords, setPasswords] = useState(types.includes('password'));
   const [keys, setKeys] = useState(types.includes('ssh_key'));
+  // A new schedule rotates everywhere; one saved before ADR-0139, on Unix hosts.
+  const systems = schedule ? (schedule.systems ?? ['unix']) : (['unix', 'windows', 'database'] as const);
+  const [unix, setUnix] = useState(systems.includes('unix'));
+  const [windows, setWindows] = useState(systems.includes('windows'));
+  const [databases, setDatabases] = useState(systems.includes('database'));
   const [confirming, setConfirming] = useState(false);
   const busy = save.isPending || remove.isPending;
   const noTarget = !all && nodes.length + assets.length + accounts.length === 0;
   const noType = !passwords && !keys;
+  const noSystem = !unix && !windows && !databases;
 
   const submit = (e: SyntheticEvent) => {
     e.preventDefault();
-    if (noTarget || noType) return;
+    if (noTarget || noType || noSystem) return;
     remove.reset();
     const body: RotationScheduleInput = {
       name: name.trim(),
@@ -66,6 +72,7 @@ function ScheduleEditor({ org, schedule, labels, onDone }: { org: string; schedu
       window: anyTime ? { start_hour: 0, hours: 24 } : { start_hour: clamp(start, 0, 23, 1), hours: clamp(hours, 1, 23, 4) },
       password_length: clamp(length, 16, 64, 24),
       credential_types: [...(passwords ? (['password'] as const) : []), ...(keys ? (['ssh_key'] as const) : [])],
+      systems: [...(unix ? (['unix'] as const) : []), ...(windows ? (['windows'] as const) : []), ...(databases ? (['database'] as const) : [])],
     };
     save.mutate({ ...(schedule ? { id: schedule.id } : {}), body }, { onSuccess: onDone });
   };
@@ -159,6 +166,26 @@ function ScheduleEditor({ org, schedule, labels, onDone }: { org: string; schedu
           {t('rsch.noType')}
         </p>
       )}
+      <span className="d">{t('rsch.systems')}</span>
+      <span className="checks">
+        <label className="check">
+          <input type="checkbox" checked={unix} onChange={(e) => { setUnix(e.target.checked); }} />
+          {t('rsch.unix')}
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={windows} onChange={(e) => { setWindows(e.target.checked); }} />
+          {t('rsch.windows')}
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={databases} onChange={(e) => { setDatabases(e.target.checked); }} />
+          {t('rsch.databases')}
+        </label>
+      </span>
+      {noSystem && (
+        <p className="full callout bad" role="alert">
+          {t('rsch.noSystem')}
+        </p>
+      )}
       <p className="full f">{t('rsch.scopeNote')}</p>
 
       <div className="full sec">
@@ -208,7 +235,7 @@ function ScheduleEditor({ org, schedule, labels, onDone }: { org: string; schedu
         </div>
       )}
       <div className="full actions">
-        <button className="btn pri" type="submit" disabled={busy || noTarget || noType}>
+        <button className="btn pri" type="submit" disabled={busy || noTarget || noType || noSystem}>
           {schedule ? t('rsch.save') : t('common.create')} ↵
         </button>
         <button className="btn" type="button" onClick={onDone}>

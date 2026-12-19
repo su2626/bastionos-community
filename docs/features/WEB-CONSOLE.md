@@ -155,7 +155,7 @@ search on name, address and tags, and one chip per kind with its count.
 The folder tree narrows the list; the search, kinds and folder are sent
 to the server, which pages by 50, so hundreds of assets never load at
 once. Recents, favourites and the last account of each asset are kept
-per browser. Through an access relay the list holds only what the web
+per browser. Through an external access portal the list holds only what the web
 terminal opens (SSH, Telnet).
 
 Acceptance criteria: an asset reachable only by RDP, by a database or by
@@ -165,7 +165,7 @@ chips and the search return the server's matches only.
 The classic layout has its own **dashboard** (`pages/ClassicDashboard.tsx`):
 figures (active assets, accounts, sessions online, connections today
 against yesterday, users who connected over the period), connections per
-day over 7 or 30 days with the failed ones apart, recent audit events,
+day over 7 or 30 days with the failed ones apart, recent audit events (in words, see below),
 the sessions online (5 newest), the most used assets and the assets by
 platform, then the control plane's state. The activity comes from
 `GET /orgs/{orgId}/connection-activity?days=&tz=`, with days cut in the
@@ -368,11 +368,52 @@ group, asset or account; a policy on RDP only is written by ticking the
 RDP chip; a protocol stored outside the chips stays a chip of its own and
 is kept on save; the summary always matches what is saved.
 
+**Audit events in words** (`lib/auditText.ts`): the journal and both
+dashboards say what happened (« Session ouverte », « Règle d’accès :
+modification », « Commande refusée ») and what it was about: the command,
+the file, the protocol and asset, the rule or member by name (from the
+lists the caller may read, a shortened ID otherwise), the fields changed.
+The schema stays in a tooltip; a failure is red, a deletion amber. An
+event the console does not know shows its schema's kind.
+
+**Audit space.** Its menu is grouped: *Vue d’ensemble* (the audit
+dashboard), *Sessions* (sessions, commands, file transfers, search in
+recordings), *Journal* (sign-ins, admin changes, access decisions, the
+whole journal) and *Rapports* (export, detections). Sign-ins, changes,
+accesses and transfers are the journal filtered on one category, at
+`/admin/audit/logins|changes|access|transfers`; the journal also reads
+`?actor=&who=&outcome=&category=` so a figure links to its list.
+The dashboard (`/admin/audit-overview`) reads
+`GET /orgs/{orgId}/audit-summary?days=7|30&tz=`: per day and in total,
+sessions, commands and refused ones, transfers, denied accesses, sign-ins
+and failed ones, admin changes, all events, plus the six people with the
+most sessions. Each figure has a bar per day and leads to its list; beside
+them, the last failures in words, the most used assets and open security
+alerts.
+
+
+**À approuver** (`/approvals`, workspace, *Approbations* section) puts
+on one page what waits on the caller: commands held at a terminal,
+connections to an asset or to BastionOS to confirm (time left shown), then
+access requests to approve and access reviews with decisions left. Each
+line is approved in one click; a refusal asks why in a line under it. For
+who reads sessions, the sessions running now sit beside, each with a link
+to watch it. The menu shows the number waiting (50+ past one page of each
+list), read every 20 s; the full lists and past decisions stay on their
+own pages.
+
 **Simulate an access** sends `POST /access-simulation` with a member, an
 account picked through its asset, one of the asset's protocols, and an
 optional source address and time. It shows the decision, the reason in
 words, the actions granted and the names of the policies that decided. An empty source address
 is sent as unknown, so allows restricted to networks do not apply.
+
+**Effective access** on a user's panel (`policies:read`) lists what the
+member may open now, from `GET /members/{userId}/access`: each asset, then
+one line per protocol and account with its actions and the rules behind
+it (`policy_ids`, a deny that takes actions away in red), searched and
+paged on the server. The member's address is unknown there, so allows
+restricted to networks do not count, as in the simulator.
 
 Members and groups are named only when the caller may read them;
 otherwise shortened IDs show. The list page and the simulator still load

@@ -60,6 +60,9 @@ type Handler struct {
 	// Rotations makes the rotations Secrets Autopilot asks for (ADR-0077);
 	// nil without OpenBao.
 	Rotations Rotations
+	// Scans makes the account scans Infrastructure Discovery asks for
+	// (ADR-0140).
+	Scans Scans
 	// Authz reads a member's permissions.
 	Authz Permissions
 	// Inventory imports the assets of Infrastructure Discovery (ADR-0078).
@@ -81,6 +84,11 @@ type Handler struct {
 	// PublicURL is the console's address (BASTION_PUBLIC_URL), "" when
 	// unset.
 	PublicURL string
+	// Recordings opens recordings for Compliance Center's video exports
+	// and Scopes tells whose sessions a member oversees (ADR-0136); nil
+	// refuses the exports.
+	Recordings RecordingExporter
+	Scopes     Overseer
 }
 
 // Freezes reads the installation's freeze (panicmode.Store).
@@ -112,6 +120,12 @@ type Rotations interface {
 	ModuleRotation(ctx context.Context, org, id uuid.UUID, module string) (inventory.Rotation, error)
 }
 
+// Scans begins and reads the account scans of a module (connect.Service).
+type Scans interface {
+	BeginAccountScan(ctx context.Context, org, account uuid.UUID, user iam.User, module, reference string) (connect.AccountScan, error)
+	ModuleAccountScan(ctx context.Context, org, id uuid.UUID, module string) (connect.AccountScan, error)
+}
+
 // Permissions reads a member's permissions in an organization
 // (authz.Service).
 type Permissions interface {
@@ -123,17 +137,19 @@ var routes = map[string][]string{
 	"grants":  {modules.AccessWorkflow},
 	"users":   {modules.AccessWorkflow, modules.SecretsAutopilot, modules.ComplianceCenter},
 	"account": {modules.AccessWorkflow, modules.SecretsAutopilot},
-	"catalog": {modules.AccessWorkflow, modules.SecretsAutopilot},
+	"catalog": {modules.AccessWorkflow, modules.SecretsAutopilot, modules.InfrastructureDiscovery},
 	"audit": {modules.AccessWorkflow, modules.SecretsAutopilot, modules.InfrastructureDiscovery, modules.ComplianceCenter, modules.OperationsHA,
 		modules.SecurityIntelligence},
 	"rotations":  {modules.SecretsAutopilot},
 	"assets":     {modules.InfrastructureDiscovery},
+	"scans":      {modules.InfrastructureDiscovery},
 	"recertify":  {modules.ComplianceCenter},
 	"evidence":   {modules.ComplianceCenter},
 	"operations": {modules.OperationsHA},
 	"security":   {modules.SecurityIntelligence},
 	"members":    {modules.AccessWorkflow},
-	"secrets":    {modules.AccessWorkflow},
+	"secrets":    {modules.AccessWorkflow, modules.ComplianceCenter},
+	"recordings": {modules.ComplianceCenter},
 	"console":    {modules.AccessWorkflow},
 }
 
@@ -149,6 +165,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+org+"/audit", h.guard("audit", h.audit))
 	mux.HandleFunc("POST "+org+"/rotations", h.guard("rotations", h.createRotation))
 	mux.HandleFunc("GET "+org+"/rotations/{id}", h.guard("rotations", h.getRotation))
+	mux.HandleFunc("POST "+org+"/account-scans", h.guard("scans", h.createAccountScan))
+	mux.HandleFunc("GET "+org+"/account-scans/{id}", h.guard("scans", h.getAccountScan))
 	mux.HandleFunc("POST "+org+"/assets", h.guard("assets", h.importAsset))
 	mux.HandleFunc("POST "+org+"/assets/lookup", h.guard("assets", h.lookupAssets))
 	mux.HandleFunc("POST "+org+"/entitlements", h.guard("recertify", h.entitlements))
@@ -166,6 +184,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("PUT "+org+"/secrets/{name}", h.guard("secrets", h.putSecret))
 	mux.HandleFunc("DELETE "+org+"/secrets/{name}", h.guard("secrets", h.deleteSecret))
 	mux.HandleFunc("GET "+org+"/console", h.guard("console", h.console))
+	mux.HandleFunc("GET "+org+"/recordings/{id}", h.guard("recordings", h.recordingSession))
+	mux.HandleFunc("GET "+org+"/recordings/{id}/{channel}", h.guard("recordings", h.recordingStream))
 }
 
 // Error is the body of a refusal.
@@ -411,15 +431,17 @@ type Account struct {
 	Username  string    `json:"username"`
 	AssetID   uuid.UUID `json:"asset_id"`
 	AssetName string    `json:"asset_name"`
-	Active    bool      `json:"active"`
-	Protocols []string  `json:"protocols"`
+	// Platform is the asset's: linux, windows, postgresql...
+	Platform  string   `json:"platform"`
+	Active    bool     `json:"active"`
+	Protocols []string `json:"protocols"`
 	// CredentialType is the account's: password, key, token...
 	CredentialType string `json:"credential_type"`
 	// Nodes are the asset's node and every ancestor of it.
 	Nodes []uuid.UUID `json:"nodes"`
 }
 
-const accountColumns = `ac.id, ac.username, a.id, a.name, ac.status = 'active' AND a.status = 'active',
+const accountColumns = `ac.id, ac.username, a.id, a.name, a.platform, ac.status = 'active' AND a.status = 'active',
 	coalesce((SELECT array_agg(p.protocol ORDER BY p.protocol) FROM asset_protocols p WHERE p.org_id = a.org_id AND p.asset_id = a.id), '{}'),
 	ac.credential_type`
 
@@ -434,7 +456,7 @@ func (h *Handler) account(w http.ResponseWriter, r *http.Request, c call) {
 		var node *uuid.UUID
 		if err := tx.QueryRow(r.Context(), "SELECT "+accountColumns+`, a.node_id
 			FROM accounts ac JOIN assets a ON a.org_id = ac.org_id AND a.id = ac.asset_id
-			WHERE ac.org_id = $1 AND ac.id = $2`, c.org, id).Scan(&a.ID, &a.Username, &a.AssetID, &a.AssetName, &a.Active, &a.Protocols, &a.CredentialType, &node); err != nil {
+			WHERE ac.org_id = $1 AND ac.id = $2`, c.org, id).Scan(&a.ID, &a.Username, &a.AssetID, &a.AssetName, &a.Platform, &a.Active, &a.Protocols, &a.CredentialType, &node); err != nil {
 			return err
 		}
 		a.Nodes = []uuid.UUID{}
@@ -483,6 +505,9 @@ type CatalogRequest struct {
 	// that credential type, on assets that offer that protocol.
 	CredentialType string `json:"credential_type,omitempty"`
 	Protocol       string `json:"protocol,omitempty"`
+	// Platforms, when set, keeps only the accounts of assets of these
+	// platforms (at most 20).
+	Platforms []string `json:"platforms,omitempty"`
 }
 
 // CatalogPage is a page of active accounts, by ID.
@@ -501,7 +526,7 @@ func (h *Handler) catalog(w http.ResponseWriter, r *http.Request, c call) {
 		n += len(s.Nodes) + len(s.Assets) + len(s.Accounts)
 	}
 	if len(in.Scopes) > 500 || n > 5000 || len([]rune(in.Q)) > 200 || strings.ContainsFunc(in.Q, unicode.IsControl) ||
-		len(in.CredentialType) > 32 || len(in.Protocol) > 32 {
+		len(in.CredentialType) > 32 || len(in.Protocol) > 32 || len(in.Platforms) > 20 || slices.ContainsFunc(in.Platforms, func(p string) bool { return len(p) > 32 }) {
 		fail(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
 	}
@@ -529,6 +554,10 @@ func (h *Handler) catalog(w http.ResponseWriter, r *http.Request, c call) {
 		return
 	}
 	pattern := "%" + likeEscape(in.Q) + "%"
+	platforms := in.Platforms
+	if platforms == nil {
+		platforms = []string{}
+	}
 	err := h.DB.InOrg(r.Context(), c.org, func(tx pgx.Tx) error {
 		rows, err := tx.Query(r.Context(), `WITH RECURSIVE down(id) AS (
 				SELECT id FROM nodes WHERE org_id = $1 AND id = ANY($3)
@@ -541,13 +570,14 @@ func (h *Handler) catalog(w http.ResponseWriter, r *http.Request, c call) {
 			  AND (a.name ILIKE $7 OR ac.username ILIKE $7)
 			  AND ($9 = '' OR ac.credential_type = $9)
 			  AND ($10 = '' OR EXISTS (SELECT 1 FROM asset_protocols p WHERE p.org_id = a.org_id AND p.asset_id = a.id AND p.protocol = $10))
-			ORDER BY ac.id LIMIT $8`, c.org, all, nodes, assets, accounts, after, pattern, limit+1, in.CredentialType, in.Protocol)
+			  AND (cardinality($11::text[]) = 0 OR a.platform = ANY($11))
+			ORDER BY ac.id LIMIT $8`, c.org, all, nodes, assets, accounts, after, pattern, limit+1, in.CredentialType, in.Protocol, platforms)
 		if err != nil {
 			return err
 		}
 		out.Items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (Account, error) {
 			a := Account{Nodes: []uuid.UUID{}}
-			err := row.Scan(&a.ID, &a.Username, &a.AssetID, &a.AssetName, &a.Active, &a.Protocols, &a.CredentialType)
+			err := row.Scan(&a.ID, &a.Username, &a.AssetID, &a.AssetName, &a.Platform, &a.Active, &a.Protocols, &a.CredentialType)
 			return a, err
 		})
 		return err

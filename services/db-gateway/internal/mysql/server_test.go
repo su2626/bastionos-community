@@ -263,7 +263,7 @@ func TestAuthenticate(t *testing.T) {
 				}
 				got <- answers
 			}()
-			okp, err := authenticate(gw, c.plugin, "pw", c.verified)
+			okp, _, err := authenticate(gw, c.plugin, "pw", c.verified)
 			switch {
 			case c.name == "unknown plugin":
 				if err == nil || !strings.Contains(err.Error(), "client_ed25519") {

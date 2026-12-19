@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 	"time"
 	"unicode/utf16"
 )
@@ -28,6 +29,11 @@ type Client struct {
 	ErrorInfo uint32
 	// Width and Height are those of the last Demand Active.
 	Width, Height int
+
+	channels []string
+	partial  map[uint16][]byte
+	queued   []Update // channel messages read during an activation
+	wmu      sync.Mutex
 }
 
 // Options of a client.
@@ -36,6 +42,8 @@ type Options struct {
 	Width, Height  int
 	Bpp            int // 16, 24 or 32
 	KeyboardLayout uint32
+	// Channels are the static channels asked for; nil asks for cliprdr.
+	Channels []string
 }
 
 func tpkt(x224 []byte) []byte {
@@ -101,14 +109,23 @@ func Dial(addr string, o Options) (*Client, error) {
 	if err := tc.HandshakeContext(ctx); err != nil {
 		return nil, err
 	}
-	c := &Client{nc: nc, c: tc, r: bufio.NewReader(tc)}
+	c := &Client{nc: nc, c: tc, r: bufio.NewReader(tc), channels: o.Channels, partial: map[uint16][]byte{}}
+	if c.channels == nil {
+		c.channels = []string{"cliprdr"}
+	}
 	if err := c.connect(o); err != nil {
 		return nil, err
 	}
+	_ = nc.SetWriteDeadline(time.Time{})
 	return c, nil
 }
 
-func (c *Client) write(b []byte) error { _, err := c.c.Write(b); return err }
+func (c *Client) write(b []byte) error {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	_, err := c.c.Write(b)
+	return err
+}
 
 func (c *Client) connect(o Options) error {
 	// Client Core Data, up to earlyCapabilityFlags.
@@ -141,9 +158,13 @@ func (c *Client) connect(o Options) error {
 	blocks = le16(blocks, 0xc001)
 	blocks = le16(blocks, 4+len(core))
 	blocks = append(blocks, core...)
-	net := le32(nil, 1)
-	net = append(net, "cliprdr\x00"...)
-	net = le32(net, 0xc0a00000)
+	net := le32(nil, len(c.channels))
+	for _, ch := range c.channels {
+		name := make([]byte, 8)
+		copy(name, ch)
+		net = append(net, name...)
+		net = le32(net, 0xc0a00000)
+	}
 	blocks = le16(blocks, 0xc003)
 	blocks = le16(blocks, 4+len(net))
 	blocks = append(blocks, net...)
@@ -183,7 +204,11 @@ func (c *Client) connect(o Options) error {
 	} else if len(p) == 0 || p[0]>>2 != 11 {
 		return fmt.Errorf("attach user: % x", p)
 	}
-	for _, ch := range []int{1007, 1003, 1004} {
+	joins := []int{1007, 1003}
+	for k := range c.channels {
+		joins = append(joins, 1004+k)
+	}
+	for _, ch := range joins {
 		if err := c.write(data([]byte{0x38, 0x00, 0x06, byte(ch >> 8), byte(ch)})); err != nil { //nolint:gosec // test values are small
 			return err
 		}
@@ -303,6 +328,12 @@ func (c *Client) confirm() error {
 		if err != nil {
 			return err
 		}
+		if u, done, ok, _ := c.channelChunk(p); ok {
+			if done {
+				c.queued = append(c.queued, u)
+			}
+			continue
+		}
 		pdu, err := ioPayload(p)
 		if err != nil || pdu == nil {
 			continue
@@ -347,19 +378,29 @@ func (c *Client) io(p []byte) error {
 	return c.write(data(append(b, p...)))
 }
 
-// ioPayload returns the payload of a Send Data Indication, nil for another
-// PDU; a Disconnect Provider Ultimatum is io.EOF.
+// ioPayload returns the payload of a Send Data Indication on the I/O
+// channel, nil for another PDU; a Disconnect Provider Ultimatum is io.EOF.
 func ioPayload(p []byte) ([]byte, error) {
+	ch, b, err := sendData(p)
+	if err != nil || b == nil || ch != 1003 {
+		return nil, err
+	}
+	return b, nil
+}
+
+// sendData returns the channel and payload of a Send Data Indication.
+func sendData(p []byte) (uint16, []byte, error) {
 	switch p[0] >> 2 {
 	case 8:
-		return nil, io.EOF
+		return 0, nil, io.EOF
 	case 26:
 	default:
-		return nil, nil
+		return 0, nil, nil
 	}
 	if len(p) < 7 {
-		return nil, errors.New("short send data")
+		return 0, nil, errors.New("short send data")
 	}
+	ch := binary.BigEndian.Uint16(p[3:])
 	b := p[6:]
 	n := int(b[0])
 	if n&0x80 != 0 {
@@ -369,9 +410,9 @@ func ioPayload(p []byte) ([]byte, error) {
 		b = b[1:]
 	}
 	if n > len(b) {
-		return nil, errors.New("short send data")
+		return 0, nil, errors.New("short send data")
 	}
-	return b[:n], nil
+	return ch, b[:n], nil
 }
 
 // slow reads the next slow-path PDU's MCS payload, skipping fast-path
@@ -441,17 +482,35 @@ type Update struct {
 	Pointer string
 	// Reactivated: a Demand Active (a resize) was answered.
 	Reactivated bool
+	// Channel and Data are a whole message of a static channel.
+	Channel string
+	Data    []byte
 }
 
 // Next reads the next update; io.EOF when the server disconnected.
 func (c *Client) Next(timeout time.Duration) (Update, error) {
-	_ = c.nc.SetDeadline(time.Now().Add(timeout))
+	if len(c.queued) > 0 {
+		u := c.queued[0]
+		c.queued = c.queued[1:]
+		return u, nil
+	}
+	_ = c.nc.SetReadDeadline(time.Now().Add(timeout))
 	for {
 		fast, p, err := c.frame()
 		if err != nil {
 			return Update{}, err
 		}
 		if !fast {
+			u, done, ok, err := c.channelChunk(p)
+			if err != nil {
+				return Update{}, err
+			}
+			if ok {
+				if done {
+					return u, nil
+				}
+				continue
+			}
 			pdu, err := ioPayload(p)
 			if err != nil {
 				return Update{}, err
@@ -493,6 +552,60 @@ func (c *Client) Next(timeout time.Duration) (Update, error) {
 			return Update{Pointer: "default"}, nil
 		case 0xb:
 			return Update{Pointer: "new"}, nil
+		}
+	}
+}
+
+// channelChunk takes a chunk of a static channel; ok when p was one, and
+// a whole message in u when it completed one.
+func (c *Client) channelChunk(p []byte) (u Update, done, ok bool, err error) {
+	ch, chunk, err := sendData(p)
+	if err != nil || ch < 1004 || int(ch-1004) >= len(c.channels) || len(chunk) < 8 {
+		return Update{}, false, false, err
+	}
+	flags := binary.LittleEndian.Uint32(chunk[4:])
+	if flags&1 != 0 {
+		c.partial[ch] = nil
+	}
+	c.partial[ch] = append(c.partial[ch], chunk[8:]...)
+	if flags&2 == 0 {
+		return Update{}, false, true, nil
+	}
+	data := c.partial[ch]
+	delete(c.partial, ch)
+	return Update{Channel: c.channels[ch-1004], Data: data}, true, true, nil
+}
+
+// SendChannel sends data on the static channel name, in chunks of 1600.
+func (c *Client) SendChannel(name string, msg []byte) error {
+	k := -1
+	for i, n := range c.channels {
+		if n == name {
+			k = i
+		}
+	}
+	if k < 0 {
+		return errors.New("channel not asked for")
+	}
+	for off := 0; ; {
+		n := min(1600, len(msg)-off)
+		flags := 0
+		if off == 0 {
+			flags |= 1
+		}
+		if off+n == len(msg) {
+			flags |= 2
+		}
+		chunk := le32(le32(nil, len(msg)), flags)
+		chunk = append(chunk, msg[off:off+n]...)
+		b := []byte{0x64, 0x00, 0x06, byte((1004 + k) >> 8), byte(1004 + k), 0x70} //nolint:gosec // test values are small
+		b = append(b, perLen(len(chunk))...)
+		if err := c.write(data(append(b, chunk...))); err != nil {
+			return err
+		}
+		off += n
+		if off >= len(msg) {
+			return nil
 		}
 	}
 }

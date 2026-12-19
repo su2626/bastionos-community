@@ -8,6 +8,7 @@ import { ErrorLine, Loading } from '../components/ui';
 import { ApiError } from '../lib/http';
 import { size, useConnection } from '../lib/connections';
 import { useDateFormat, useT } from '../lib/i18n';
+import { localZone, useCompliance, useExportActions } from '../lib/compliance';
 import { CastError, CastTooLargeError, MAX_CELLS, useCast, useRecordings, type Recording } from '../lib/recordings';
 import { useSession } from '../lib/session';
 import { TERMINAL_THEMES } from '../lib/themes';
@@ -75,16 +76,22 @@ export function RecordingsPage() {
   const t = useT();
   const fmt = useDateFormat();
   const { connectionId = '' } = useParams();
-  const { org } = useSession();
+  const { org, permissions } = useSession();
   const orgId = org?.id ?? '';
   const conn = useConnection(orgId, connectionId);
+  // Video export (Compliance Center, premium ADR-0014): made by the module, audited.
+  const compliance = useCompliance();
+  const exports = permissions.has('recordings:export') && (compliance?.entitled ?? false);
+  const { create } = useExportActions(orgId);
+  const [shorten, setShorten] = useState(false);
+  const [asked, setAsked] = useState<number[]>([]);
   const recs = useRecordings(orgId, connectionId);
   // A search hit opens a channel at a moment (ADR-0122): the click on
   // "replay from here" is the auditor's explicit ask.
   const [params] = useSearchParams();
-  const asked = Number(params.get('channel'));
+  const wanted = Number(params.get('channel'));
   const at = Number(params.get('at'));
-  const [chosen, setChosenState] = useState<number | null>(Number.isInteger(asked) && asked > 0 ? asked : null);
+  const [chosen, setChosenState] = useState<number | null>(Number.isInteger(wanted) && wanted > 0 ? wanted : null);
   const [start, setStart] = useState<number | undefined>(Number.isFinite(at) && at > 0 ? at : undefined);
   const setChosen = (n: number) => {
     setChosenState(n);
@@ -159,12 +166,45 @@ export function RecordingsPage() {
                           {t('rec.replay')}
                         </button>
                       )}
+                      {r.status === 'stored' && exports && (
+                        <>
+                          {' '}
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={create.isPending || asked.includes(r.channel)}
+                            aria-label={t('rec.exportChannel', { n: r.channel })}
+                            onClick={() => {
+                              create.mutate(
+                                { connection_id: connectionId, channel: r.channel, idle_limit_seconds: shorten ? 3 : 0, time_zone: localZone() },
+                                { onSuccess: () => { setAsked((a) => [...a, r.channel]); } },
+                              );
+                            }}
+                          >
+                            {asked.includes(r.channel) ? t('rec.exportAsked') : t('rec.export')}
+                          </button>
+                        </>
+                      )}
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+          {exports && (
+            <p className="pad">
+              <label>
+                <input type="checkbox" checked={shorten} onChange={(e) => { setShorten(e.target.checked); }} /> {t('rec.exportShort')}
+              </label>
+              {asked.length > 0 && (
+                <>
+                  {' · '}
+                  <Link to="/admin/compliance?tab=videos">{t('rec.exportsLink')}</Link>
+                </>
+              )}
+            </p>
+          )}
+          {create.isError && <ErrorLine error={create.error} />}
           {current && (
             <div className="pad">
               <Replay

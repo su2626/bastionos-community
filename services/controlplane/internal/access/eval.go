@@ -65,6 +65,50 @@ type Decision struct {
 	// action, nil when one of them has no end. Until is when one
 	// connection must stop; Ends is when nothing grants it any more.
 	Ends *time.Time
+	// Confirm, when not nil, is the confirmation a reviewer must give
+	// before the connection opens (ADR-0138): asked by an allow that
+	// grants an action.
+	Confirm *Confirm
+}
+
+// Confirm is who must confirm a connection, and how long it waits: the
+// reviewers of every allow that asks for one, the longest of their waits.
+type Confirm struct {
+	Policies      []uuid.UUID
+	Users, Groups []uuid.UUID
+	Minutes       int
+}
+
+// confirmOf merges the confirmations the allows that grant an action ask
+// for; nil when none does.
+func confirmOf(allows []*Policy, granted map[string]bool) *Confirm {
+	var c *Confirm
+	for _, p := range allows {
+		if p.ConfirmMinutes == 0 || !slices.ContainsFunc(p.Actions, func(a string) bool { return granted[a] }) {
+			continue
+		}
+		if c == nil {
+			c = &Confirm{Policies: []uuid.UUID{}, Users: []uuid.UUID{}, Groups: []uuid.UUID{}}
+		}
+		c.Policies = append(c.Policies, p.ID)
+		for _, u := range p.ConfirmUsers {
+			if !slices.Contains(c.Users, u) {
+				c.Users = append(c.Users, u)
+			}
+		}
+		for _, g := range p.ConfirmGroups {
+			if !slices.Contains(c.Groups, g) {
+				c.Groups = append(c.Groups, g)
+			}
+		}
+		c.Minutes = max(c.Minutes, p.ConfirmMinutes)
+	}
+	if c != nil {
+		for _, l := range [][]uuid.UUID{c.Policies, c.Users, c.Groups} {
+			slices.SortFunc(l, func(a, b uuid.UUID) int { return slices.Compare(a[:], b[:]) })
+		}
+	}
+	return c
 }
 
 // Evaluate decides req against policies. It is deterministic and pure:
@@ -134,7 +178,7 @@ func Evaluate(policies []Policy, req Request, f Facts) Decision {
 			}
 		}
 		return Decision{Allowed: true, Reason: ReasonAllowed, Actions: actions, Policies: ids(allows, shaping), Until: until,
-			Ends: ends(allows, granted)}
+			Ends: ends(allows, granted), Confirm: confirmOf(allows, granted)}
 	case len(denies) > 0:
 		return Decision{Reason: ReasonDenied, Actions: []string{}, Policies: ids(denies)}
 	}
@@ -234,4 +278,27 @@ func ends(allows []*Policy, granted map[string]bool) *time.Time {
 		}
 	}
 	return out
+}
+
+// Helpers shared with the sign-in rules (ADR-0137), which take the same
+// networks and weekly schedules as access policies.
+
+// InNetworks reports whether ip is in one of nets, in either notation of
+// an IPv4 address.
+func InNetworks(nets []netip.Prefix, ip netip.Addr) bool {
+	return slices.ContainsFunc(nets, func(c netip.Prefix) bool { return containsAddr(c, ip) })
+}
+
+// InSchedule reports whether at falls in one of ws, read in the IANA zone
+// tz; ok is false when the zone is unknown.
+func InSchedule(ws []Window, tz string, at time.Time) (in, ok bool) {
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return false, false
+	}
+	t := at.In(loc)
+	minute := t.Hour()*60 + t.Minute()
+	return slices.ContainsFunc(ws, func(w Window) bool {
+		return slices.Contains(w.Days, t.Weekday()) && minute >= w.Start && minute < w.End
+	}), true
 }

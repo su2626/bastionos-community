@@ -78,7 +78,7 @@ type ClientInfo struct {
 	// Domain, User and Password are those of the Client Info PDU.
 	Domain, User, Password string
 	// Channels are the names of the static virtual channels the client
-	// asked for (joined, never used).
+	// asked for; only those the gateway speaks (ADR-0135) are used.
 	Channels []string
 }
 
@@ -102,6 +102,9 @@ type Conn struct {
 	caps   clientCaps
 
 	pendingEvents []Event // read, not returned yet (ReadEvent only)
+	// partial are the messages of static channels being put together
+	// (ReadEvent only).
+	partial map[string][]byte
 }
 
 type clientCaps struct {

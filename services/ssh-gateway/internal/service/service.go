@@ -21,6 +21,7 @@ import (
 	"net/netip"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,7 @@ import (
 	"github.com/su2626/bastionos/libs/go/platform/objectstore"
 	"github.com/su2626/bastionos/libs/go/platform/openbao"
 	"github.com/su2626/bastionos/libs/go/platform/preauth"
+	"github.com/su2626/bastionos/libs/go/platform/proxyproto"
 	"github.com/su2626/bastionos/libs/go/platform/targetguard"
 	"github.com/su2626/bastionos/services/ssh-gateway/internal/ext"
 	"github.com/su2626/bastionos/services/ssh-gateway/internal/proxy"
@@ -104,6 +106,11 @@ const Name = "ssh-gateway"
 //     BASTION_SSH_RDP_TLS_KEY_FILE (PEM, read again when they change), the
 //     certificate of the name users dial; without them, a self-signed
 //     certificate derived from the SSH host key, the same on every start.
+//   - BASTION_SSH_RDP_DRIVE_DIR: with native RDP clients, the directory of
+//     their exchange drives (ADR-0135), shared with guacd at the same path
+//     and owned by the user both run as: the drive named BastionOS on the
+//     desktop, kept in step with a drive the client redirects. Empty: no
+//     drive. BASTION_SSH_RDP_DRIVE_MAX_MB bounds a file copied (256).
 //   - The relay entry's listener (BASTION_SSH_ENTRY_ADDR, ADR-0043) and the
 //     site connectors' (BASTION_SSH_CONNECTOR_*, ADR-0042) are the
 //     Enterprise build's (ADR-0111). In Community they are ignored, with a
@@ -207,6 +214,14 @@ func setupSSH(a *app.App, x ext.Extensions, keyFile string, src *mtls.Source, in
 	rdpAddr := a.Config.String("SSH_RDP_ADDR", "")
 	rdpCert := a.Config.String("SSH_RDP_TLS_CERT_FILE", "")
 	rdpKey := a.Config.String("SSH_RDP_TLS_KEY_FILE", "")
+	driveDir := a.Config.String("SSH_RDP_DRIVE_DIR", "")
+	driveMaxMB := a.Config.Int("SSH_RDP_DRIVE_MAX_MB", 256)
+	if driveMaxMB < 1 || driveMaxMB > 4096 {
+		a.Config.Fail("BASTION_SSH_RDP_DRIVE_MAX_MB: from 1 to 4096")
+	}
+	if driveDir != "" && !filepath.IsAbs(driveDir) {
+		a.Config.Fail("BASTION_SSH_RDP_DRIVE_DIR: an absolute path")
+	}
 	switch {
 	case rdpAddr != "" && guacd == "":
 		a.Config.Fail("BASTION_SSH_RDP_ADDR: native RDP clients need remote desktops (BASTION_SSH_GUACD_ADDR)")
@@ -228,12 +243,27 @@ func setupSSH(a *app.App, x ext.Extensions, keyFile string, src *mtls.Source, in
 			}
 		}
 	}
+	// A load balancer in front of the hosts (ADR-0147) sends the client's
+	// address in a PROXY header; only these addresses may.
+	proxyFrom, err := proxyproto.ParseFrom(a.Config.String("PROXY_PROTOCOL_FROM", ""))
+	if err != nil {
+		return fmt.Errorf("BASTION_PROXY_PROTOCOL_FROM: %w", err)
+	}
+	proxyFailed := func(remote string, err error) {
+		a.Logger.Warn("connection closed: no PROXY header from a load balancer", "remote", remote, "error", err.Error())
+	}
 	lossLimit := a.Config.Duration("SSH_CONTROLPLANE_LOSS_LIMIT", 15*time.Minute)
 	// Rotations modules ask for (ADR-0077), changed at most this many at a
 	// time; 0 leaves them to other replicas.
 	rotationWorkers := a.Config.Int("SSH_ROTATION_WORKERS", 2)
 	if rotationWorkers < 0 || rotationWorkers > 32 {
 		return errors.New("BASTION_SSH_ROTATION_WORKERS: 0 to 32")
+	}
+	// Account scans Infrastructure Discovery asks for (ADR-0140), made at
+	// most this many at a time; 0 leaves them to other replicas.
+	scanWorkers := a.Config.Int("SSH_ACCOUNT_SCAN_WORKERS", 1)
+	if scanWorkers < 0 || scanWorkers > 32 {
+		return errors.New("BASTION_SSH_ACCOUNT_SCAN_WORKERS: 0 to 32")
 	}
 	if lossLimit < 0 || (lossLimit > 0 && lossLimit < 30*time.Second) {
 		a.Config.Fail("BASTION_SSH_CONTROLPLANE_LOSS_LIMIT: 0 (never) or at least 30s")
@@ -255,22 +285,34 @@ func setupSSH(a *app.App, x ext.Extensions, keyFile string, src *mtls.Source, in
 	if err != nil {
 		return errors.New("BASTION_SSH_HOST_KEY_FILE: not an unencrypted private key")
 	}
+	cp := &proxy.HTTPControlPlane{Base: internal, Client: mtls.HTTPClient(src, mtls.ControlPlane, 15*time.Second), Instance: instance,
+		Desktops: guacd != "", WebSessions: browserAddr != ""}
+	// One SSH gateway serves in Community; in Enterprise, the license
+	// says how many (ADR-0114, ADR-0143). Before listening: a standby
+	// leaves the SSH port closed.
+	// At shutdown, no new connection; open sessions go on until they end
+	// or BASTION_SHUTDOWN_TIMEOUT (ADR-0059).
+	gate := drain.New()
+	if err := keepLease(a, cp, instance, gate); err != nil {
+		return err
+	}
 	var lc net.ListenConfig
 	ln, err := lc.Listen(context.Background(), "tcp", addr)
 	if err != nil {
 		return err
 	}
-	cp := &proxy.HTTPControlPlane{Base: internal, Client: mtls.HTTPClient(src, mtls.ControlPlane, 15*time.Second), Instance: instance,
-		Desktops: guacd != "", WebSessions: browserAddr != ""}
-	if !x.Replicas {
-		// One SSH gateway serves in Community (ADR-0114).
-		if err := keepLease(a, cp, instance); err != nil {
-			return err
+	ln = proxyproto.Listener(ln, proxyFrom, 5*time.Second, proxyFailed)
+	// A gateway that stepped down and serves again opens its listeners
+	// again (ADR-0149).
+	relisten := func(addr string) func() (net.Listener, error) {
+		return func() (net.Listener, error) {
+			l, err := lc.Listen(context.Background(), "tcp", addr)
+			if err != nil {
+				return nil, err
+			}
+			return proxyproto.Listener(l, proxyFrom, 5*time.Second, proxyFailed), nil
 		}
 	}
-	// At shutdown, no new connection; open sessions go on until they end
-	// or BASTION_SHUTDOWN_TIMEOUT (ADR-0059).
-	gate := drain.New()
 	a.OnDrain(func(ctx context.Context) { gate.Run(ctx, a.Logger) })
 	srv := &proxy.Server{
 		Gate:                  gate,
@@ -304,7 +346,13 @@ func setupSSH(a *app.App, x ext.Extensions, keyFile string, src *mtls.Source, in
 		a.Logger.Warn("session recording disabled: no object storage configured (BASTION_S3_BUCKET)")
 	}
 	if x.Setup != nil {
-		listen := func(addr string) (net.Listener, error) { return lc.Listen(context.Background(), "tcp", addr) }
+		listen := func(addr string) (net.Listener, error) {
+			l, err := lc.Listen(context.Background(), "tcp", addr)
+			if err != nil {
+				return nil, err
+			}
+			return proxyproto.Listener(l, proxyFrom, 5*time.Second, proxyFailed), nil
+		}
 		if err := x.Setup(ext.Host{App: a, Server: srv, CP: cp, MTLS: src, Gate: gate, Listen: listen}); err != nil {
 			return err
 		}
@@ -331,15 +379,24 @@ func setupSSH(a *app.App, x ext.Extensions, keyFile string, src *mtls.Source, in
 			a.Logger.Info("rdp listener certificate: self-signed, from the host key", "sha256", hex.EncodeToString(sum[:]))
 		}
 		srv.RDPTLS = tlsConfig
+		if driveDir != "" {
+			srv.DriveDir, srv.DriveMaxFile = driveDir, int64(driveMaxMB)<<20
+			srv.CleanDrives()
+			a.Logger.Info("exchange drives of native clients", "dir", driveDir, "max_file_mb", driveMaxMB)
+		}
 		rl, err := lc.Listen(context.Background(), "tcp", rdpAddr)
 		if err != nil {
 			return err
 		}
+		rl = proxyproto.Listener(rl, proxyFrom, 5*time.Second, proxyFailed)
 		a.Logger.Info("rdp listener", "addr", rl.Addr().String())
 		a.Go(func(ctx context.Context) {
 			// Connections before sign-in are limited per source, as for
 			// SSH (external test of 2026-12-10, C4).
-			if err := srv.ServeRDP(ctx, preauth.Listener(gate.Listener(rl), &preauth.Limiter{}, a.Logger, "rdp", false)); err != nil {
+			limiter := &preauth.Limiter{}
+			if err := gate.Serve(ctx, rl, relisten(rdpAddr), func(ctx context.Context, ln net.Listener) error {
+				return srv.ServeRDP(ctx, preauth.Listener(gate.Listener(ln), limiter, a.Logger, "rdp", false))
+			}); err != nil {
 				a.Logger.Error("rdp listener stopped", "error", err.Error())
 			}
 		})
@@ -348,9 +405,15 @@ func setupSSH(a *app.App, x ext.Extensions, keyFile string, src *mtls.Source, in
 		a.Logger.Info("scheduled rotations", "workers", rotationWorkers)
 		a.Go(func(ctx context.Context) { srv.RunRotations(ctx, rotationWorkers) })
 	}
+	if scanWorkers > 0 {
+		a.Logger.Info("account scans", "workers", scanWorkers)
+		a.Go(func(ctx context.Context) { srv.RunAccountScans(ctx, scanWorkers) })
+	}
 	a.Logger.Info("ssh listener", "addr", ln.Addr().String(), "host_key", ssh.FingerprintSHA256(key.PublicKey()))
 	a.Go(func(ctx context.Context) {
-		if err := srv.Serve(ctx, gate.Listener(ln)); err != nil {
+		if err := gate.Serve(ctx, ln, relisten(addr), func(ctx context.Context, ln net.Listener) error {
+			return srv.Serve(ctx, gate.Listener(ln))
+		}); err != nil {
 			a.Logger.Error("ssh listener stopped", "error", err.Error())
 		}
 	})
@@ -361,7 +424,9 @@ func setupSSH(a *app.App, x ext.Extensions, keyFile string, src *mtls.Source, in
 		}
 		a.Logger.Info("web terminal listener", "addr", wl.Addr().String(), "path", proxy.WebPath)
 		a.Go(func(ctx context.Context) {
-			if err := srv.ServeWeb(ctx, wl, origins); err != nil {
+			// Web terminals are counted by the gate, not their listener.
+			if err := gate.Serve(ctx, wl, func() (net.Listener, error) { return lc.Listen(context.Background(), "tcp", webAddr) },
+				func(ctx context.Context, ln net.Listener) error { return srv.ServeWeb(ctx, ln, origins) }); err != nil {
 				a.Logger.Error("web terminal listener stopped", "error", err.Error())
 			}
 		})
@@ -417,22 +482,31 @@ func (r *reloadingCert) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 }
 
 // keepLease takes the gateway's instance lease and keeps it while it
-// serves (ADR-0114): a second gateway waits for the first one's to
-// expire, then fails.
-func keepLease(a *app.App, cp *proxy.HTTPControlPlane, instance string) error {
+// serves (ADR-0114, ADR-0143): a second gateway waits for the first one's
+// to expire, then fails, or waits on standby, its health served
+// meanwhile; one that loses its lease steps down: no new connection, the
+// open ones go on until they end.
+func keepLease(a *app.App, cp *proxy.HTTPControlPlane, instance string, gate *drain.Gate) error {
+	node := a.Config.String("NODE", "")
+	if node != "" && !lease.ValidNode(node) {
+		return errors.New("BASTION_NODE: 1 to 63 lowercase letters, digits, '-' and '.'")
+	}
 	var b [6]byte
 	_, _ = rand.Read(b[:])
-	holder := instance + "/" + hex.EncodeToString(b[:])
-	k := lease.Keeper{Log: a.Logger,
-		Take:    func(ctx context.Context) error { return cp.Lease(ctx, holder, false) },
-		Release: func(ctx context.Context) error { return cp.Lease(ctx, holder, true) }}
+	holder := lease.Holder(node, instance+"/"+hex.EncodeToString(b[:]))
+	// The control plane of a machine on standby does not answer: the
+	// gateway stands by with it (ADR-0146).
+	k := lease.Keeper{Log: a.Logger, Standby: a.ServeStandby,
+		PeerStandby: lease.StandbyAt(strings.TrimRight(a.Config.String("CONTROLPLANE_URL", ""), "/")),
+		Take:        func(ctx context.Context) error { return cp.Lease(ctx, holder, false) },
+		Release:     func(ctx context.Context) error { return cp.Lease(ctx, holder, true) }}
 	if err := k.Acquire(context.Background()); err != nil {
 		return err
 	}
+	// When its machine becomes the active one again before its sessions
+	// ended, it serves again (ADR-0149).
 	a.Go(func(ctx context.Context) {
-		if err := k.Run(ctx); err != nil {
-			a.Fail(err)
-		}
+		k.Keep(ctx, 0, a.StepDown, func() { gate.Resume(); a.Resume() })
 	})
 	return nil
 }

@@ -4,10 +4,20 @@
 package service
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"log/slog"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -271,9 +281,10 @@ func TestDesktopTickets(t *testing.T) {
 	// Allowed on rdp only.
 	expect(t, bobC.do(http.MethodPost, tickets, `{"account":"Administrator","asset":"win-01","mode":"vnc"}`), http.StatusForbidden, "ACCESS_DENIED")
 
-	// A native client's ticket (ADR-0109): desktops only, valid 5 minutes,
-	// with where the RDP listener is; redeemed as any other.
-	expect(t, bobC.do(http.MethodPost, tickets, `{"account":"Administrator","asset":"win-01","mode":"ssh","client":"native"}`), http.StatusBadRequest, "")
+	// A native client's ticket (ADR-0109, ADR-0130): desktops, shells and
+	// files only, valid 5 minutes, with where the RDP listener is; redeemed
+	// as any other.
+	expect(t, bobC.do(http.MethodPost, tickets, `{"account":"Administrator","asset":"win-01","mode":"telnet","client":"native"}`), http.StatusBadRequest, "")
 	expect(t, bobC.do(http.MethodPost, tickets, `{"account":"Administrator","asset":"win-01","mode":"rdp","client":"x"}`), http.StatusBadRequest, "")
 	a.srv.RDPPublicPort, a.srv.SSHPublicHost = 13389, "bastion.example"
 	rec = bobC.do(http.MethodPost, tickets, `{"account":"Administrator","asset":"win-01","mode":"rdp","client":"native"}`)
@@ -380,4 +391,117 @@ func TestDesktopTickets(t *testing.T) {
 	}
 	// Only for a desktop of rdp: not for an SSH connection.
 	expect(t, cert(uuid.New(), fp1), http.StatusConflict, "CONNECTION_STATE")
+
+	// Checks chosen per asset (ADR-0135).
+	desktop := func() gatewayapi.Grant {
+		return decode[gatewayapi.Grant](t, gw.post("/terminal", gatewayapi.TerminalRequest{
+			Ticket: ticket(`{"account":"Administrator","asset":"win-01","mode":"rdp"}`), EnforcesActions: true, Modes: true, Desktops: true}))
+	}
+	reasonOf := func(id uuid.UUID) string {
+		var reason string
+		if err := a.db.InOrg(ctx, acme.ID, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, "SELECT coalesce(reason, '') FROM connections WHERE org_id = $1 AND id = $2", acme.ID, id).Scan(&reason)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return reason
+	}
+	patch := func(body string, code int) {
+		t.Helper()
+		expect(t, alice.do(http.MethodPatch, base+"/assets/"+win.String(), body), code, "")
+	}
+	// Pinned: nothing pinned refuses; then only the pinned fingerprint.
+	patch(`{"rdp_certificate_check":"pinned","forget_rdp_certificate":true}`, http.StatusOK)
+	g4 := desktop()
+	expect(t, cert(g4.ID, fp1), http.StatusConflict, "CERTIFICATE_MISMATCH")
+	if r := reasonOf(g4.ID); r != "rdp_certificate_unpinned" {
+		t.Fatalf("unpinned: %q", r)
+	}
+	patch(`{"rdp_certificate_pin":"SHA256:`+strings.ToUpper(strings.ReplaceAll(fp1, ":", ""))+`"}`, http.StatusOK)
+	if got := asset(); got.RdpCertificateFingerprint == nil || *got.RdpCertificateFingerprint != "SHA256:"+fp1 ||
+		got.RdpCertificateCheck == nil || *got.RdpCertificateCheck != "pinned" {
+		t.Fatalf("pinned asset %+v", got)
+	}
+	expect(t, cert(desktop().ID, fp1), http.StatusNoContent, "")
+	expect(t, cert(desktop().ID, fp2), http.StatusConflict, "CERTIFICATE_MISMATCH")
+	patch(`{"rdp_certificate_pin":"12:34"}`, http.StatusBadRequest)
+	patch(`{"rdp_certificate_pin":"`+fp1+`","forget_rdp_certificate":true}`, http.StatusBadRequest)
+	patch(`{"rdp_certificate_check":"never"}`, http.StatusBadRequest)
+	patch(`{"rdp_certificate_ca":"not a certificate"}`, http.StatusBadRequest)
+
+	// Authority: a chain to the asset's authority for its name; a renewed
+	// certificate is followed, another authority or name refused.
+	ca, caPEM := testCA(t, "Acme RDP CA")
+	other, _ := testCA(t, "Other CA")
+	leaf1, leaf2 := ca.leaf(t, "win-01.acme.test"), ca.leaf(t, "win-01.acme.test")
+	body, _ := json.Marshal(map[string]string{"rdp_certificate_check": "authority", "rdp_certificate_ca": caPEM, "rdp_certificate_name": "WIN-01.acme.test"})
+	patch(string(body), http.StatusOK)
+	if got := asset(); got.RdpCertificateName == nil || *got.RdpCertificateName != "win-01.acme.test" || got.RdpCertificateCa == nil {
+		t.Fatalf("authority asset %+v", got)
+	}
+	chained := func(id uuid.UUID, chain ...[]byte) *httptest.ResponseRecorder {
+		return gw.post("/connections/"+id.String()+"/rdp-certificate",
+			gatewayapi.RDPCertificateRequest{OrgID: acme.ID, Fingerprint: derFingerprint(chain[0]), Chain: chain})
+	}
+	expect(t, chained(desktop().ID, leaf1), http.StatusNoContent, "")
+	expect(t, chained(desktop().ID, leaf2), http.StatusNoContent, "") // renewed
+	if got := asset().RdpCertificateFingerprint; got == nil || *got != "SHA256:"+derFingerprint(leaf2) {
+		t.Fatalf("renewed certificate %v", got)
+	}
+	g5 := desktop()
+	expect(t, chained(g5.ID, other.leaf(t, "win-01.acme.test")), http.StatusConflict, "CERTIFICATE_MISMATCH")
+	if r := reasonOf(g5.ID); r != "rdp_certificate_untrusted" {
+		t.Fatalf("untrusted: %q", r)
+	}
+	expect(t, chained(desktop().ID, ca.leaf(t, "other.acme.test")), http.StatusConflict, "CERTIFICATE_MISMATCH")
+	// The fingerprint must be the chain's.
+	expect(t, gw.post("/connections/"+desktop().ID.String()+"/rdp-certificate",
+		gatewayapi.RDPCertificateRequest{OrgID: acme.ID, Fingerprint: fp1, Chain: [][]byte{leaf1}}), http.StatusConflict, "CERTIFICATE_MISMATCH")
+}
+
+// testAuthority is a certificate authority of a test.
+type testAuthority struct {
+	cert *x509.Certificate
+	key  *ecdsa.PrivateKey
+}
+
+func testCA(t *testing.T, name string) (testAuthority, string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: name},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ := x509.ParseCertificate(der)
+	return testAuthority{cert: c, key: key}, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+func (ca testAuthority) leaf(t *testing.T, name string) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serial, _ := rand.Int(rand.Reader, big.NewInt(1<<62))
+	tmpl := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: name}, DNSNames: []string{name},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		// Windows' Remote Desktop Authentication usage, not serverAuth.
+		UnknownExtKeyUsage: []asn1.ObjectIdentifier{{1, 3, 6, 1, 4, 1, 311, 54, 1, 2}}}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, &key.PublicKey, ca.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return der
+}
+
+func derFingerprint(der []byte) string {
+	sum := sha256.Sum256(der)
+	fp, _ := inventory.NormalizeRDPFingerprint(hex.EncodeToString(sum[:]))
+	return fp
 }

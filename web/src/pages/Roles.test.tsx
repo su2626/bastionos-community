@@ -36,6 +36,17 @@ function server(permissions: string[]) {
       return { status: 201, body: r };
     }),
     on('PATCH', `/orgs/${ORG.id}/roles/r-desk`, (c) => ({ status: 200, body: { ...desk, ...(c.body as object) } })),
+    on('GET', `/orgs/${ORG.id}/role-bindings`, () => ({
+      status: 200,
+      body: {
+        items: [
+          { id: 'b1', org_id: ORG.id, custom_role_id: 'r-desk', user_id: 'u-ana' },
+          { id: 'b2', org_id: ORG.id, custom_role_id: 'r-desk', group_id: 'g-ops' },
+        ],
+      },
+    })),
+    on('GET', /^\/orgs\/[^/]+\/members\?/, () => ({ status: 200, body: { items: [{ id: 'u-ana', username: 'ana', display_name: 'Ana Duval', status: 'active', created_at: at, updated_at: at }] } })),
+    on('GET', /^\/orgs\/[^/]+\/groups\?/, () => ({ status: 200, body: { items: [{ id: 'g-ops', org_id: ORG.id, name: 'ops', description: '', status: 'active', created_at: at, updated_at: at }] } })),
     on('GET', /.*/, () => ({ status: 200, body: { items: [] } })),
   ]);
 }
@@ -121,8 +132,30 @@ describe('roles', () => {
     renderApp('/admin/roles');
     await u.click(await screen.findByRole('link', { name: 'Server desk' }));
     const panel = await screen.findByRole('region', { name: 'Server desk' });
-    expect(within(panel).getByText(/créer et modifier les assets/)).toBeInTheDocument();
+    expect(within(panel).getByTitle(/créer et modifier les assets/)).toHaveTextContent('●');
     expect(within(panel).queryByRole('button', { name: 'modifier' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '+ Nouveau rôle' })).not.toBeInTheDocument();
+  });
+
+  it('names who holds a role, members and groups', async () => {
+    server(['organization:read', 'roles:read']);
+    const u = userEvent.setup();
+    renderApp('/admin/roles');
+    await u.click(await screen.findByRole('link', { name: 'Server desk' }));
+    const panel = await screen.findByRole('region', { name: 'Server desk' });
+    expect(await within(panel).findByRole('link', { name: 'ana' })).toHaveAttribute('href', '/admin/users?u=u-ana');
+    expect(within(panel).getByRole('link', { name: '@ops' })).toHaveAttribute('href', '/admin/groups?g=g-ops');
+  });
+
+  it('compares the roles side by side', async () => {
+    server(['organization:read', 'roles:read']);
+    const u = userEvent.setup();
+    renderApp('/admin/roles');
+    await u.click(await screen.findByRole('button', { name: 'Comparer les rôles' }));
+    const grid = await screen.findByRole('table', { name: 'Comparer les rôles' });
+    const row = within(grid).getByText('Sessions').closest('tr');
+    if (!row) throw new Error('no sessions line');
+    // Supervisor: sees the sessions and watches them (one action).
+    expect(row).toHaveTextContent('○+1');
   });
 });

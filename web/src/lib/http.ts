@@ -15,6 +15,8 @@ export class ApiError extends Error {
   readonly reason: string | undefined;
   /** With EDITION_REQUIRED, the first edition that opens the function. */
   readonly edition: string | undefined;
+  /** With CONFIRMATION_REQUIRED, the confirmation the connection waits for (ADR-0138). */
+  reviewId: string | undefined;
 
   constructor(status: number, code: string, title: string, detail?: string, reason?: string, edition?: string) {
     super(title);
@@ -24,7 +26,15 @@ export class ApiError extends Error {
     this.detail = detail;
     this.reason = reason;
     this.edition = edition;
+    this.reviewId = undefined;
   }
+}
+
+/** A connection waits for a reviewer (ADR-0138): the panel that follows it listens. */
+export const CONFIRMATION_EVENT = 'bastionos:confirmation';
+
+function announceConfirmation(org: string, review: string) {
+  window.dispatchEvent(new CustomEvent(CONFIRMATION_EVENT, { detail: { org, review } }));
 }
 
 let csrfToken = '';
@@ -71,7 +81,13 @@ export async function api<T>(method: Method, path: string, body?: unknown, signa
   if (!res.ok) {
     if (isProblem(data)) {
       const reason = (data as { reason?: unknown }).reason;
-      throw new ApiError(res.status, data.code, data.title, data.detail, typeof reason === 'string' ? reason : undefined, data.edition);
+      const err = new ApiError(res.status, data.code, data.title, data.detail, typeof reason === 'string' ? reason : undefined, data.edition);
+      if (data.code === 'CONFIRMATION_REQUIRED' && typeof data.review_id === 'string') {
+        err.reviewId = data.review_id;
+        const org = /^\/orgs\/([0-9a-f-]{36})\//.exec(path)?.[1];
+        if (org) announceConfirmation(org, data.review_id);
+      }
+      throw err;
     }
     throw new ApiError(res.status, 'HTTP_' + String(res.status), `HTTP ${String(res.status)}`);
   }
@@ -111,4 +127,21 @@ export async function fetchAll<T>(path: string, signal?: AbortSignal, maxPages =
     next = res.next_cursor;
   }
   throw new ApiError(0, 'LIST_TOO_LONG', 'List too long to show');
+}
+
+/**
+ * POSTs body and returns the file the control plane answers with, and the
+ * name its Content-Disposition gives (fallback otherwise).
+ */
+export async function postForFile(path: string, body: unknown, fallback: string): Promise<{ file: Blob; name: string }> {
+  const headers: Record<string, string> = { Accept: 'application/octet-stream, application/problem+json', 'Content-Type': 'application/json' };
+  if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
+  const res = await fetch(`/api/v1${path}`, { method: 'POST', headers, credentials: 'same-origin', body: JSON.stringify(body) });
+  if (!res.ok) {
+    const p = (await res.json().catch(() => undefined)) as unknown;
+    if (isProblem(p)) throw new ApiError(res.status, p.code, p.title, p.detail);
+    throw new ApiError(res.status, 'HTTP_' + String(res.status), `HTTP ${String(res.status)}`);
+  }
+  const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') ?? '')?.[1] ?? fallback;
+  return { file: await res.blob(), name };
 }

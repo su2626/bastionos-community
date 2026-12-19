@@ -254,14 +254,16 @@ func (s *Store) BeginRotation(ctx context.Context, v Vault, org, account, user u
 		if err != nil {
 			return err
 		}
-		var status string
+		var status, platform string
 		var ref *string
 		var asset uuid.UUID
-		if err := tx.QueryRow(ctx, "SELECT status, secret_ref, asset_id FROM accounts WHERE org_id = $1 AND id = $2", org, account).
-			Scan(&status, &ref, &asset); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT ac.status, ac.secret_ref, ac.asset_id, a.platform FROM accounts ac
+			JOIN assets a ON a.org_id = ac.org_id AND a.id = ac.asset_id WHERE ac.org_id = $1 AND ac.id = $2`, org, account).
+			Scan(&status, &ref, &asset, &platform); err != nil {
 			return err
 		}
-		if (credentialType != CredentialPassword && credentialType != CredentialSSHKey) || (ref == nil && via == nil) || status != iam.StatusActive {
+		if (credentialType != CredentialPassword && credentialType != CredentialSSHKey) || (ref == nil && via == nil) || status != iam.StatusActive ||
+			!methodRotates(RotationMethod(platform), credentialType, via != nil, module != "") {
 			return ErrNotRotatable
 		}
 		if via != nil {
@@ -307,6 +309,23 @@ func (s *Store) BeginRotation(ctx context.Context, v Vault, org, account, user u
 		return Rotation{}, err
 	}
 	return r, nil
+}
+
+// methodRotates reports whether a rotation by method rotates an account
+// of credentialType (ADR-0139): passwd rotates passwords and keys, pushed
+// or not; Windows, passwords only; a database, its own password only,
+// for a module (database rotations are queued for the database gateway,
+// which no ticket opens).
+func methodRotates(method, credentialType string, push, module bool) bool {
+	switch method {
+	case RotationPasswd:
+		return true
+	case RotationWindows:
+		return credentialType == CredentialPassword
+	case RotationDatabase:
+		return credentialType == CredentialPassword && !push && module
+	}
+	return false
 }
 
 // pushVia checks that via can push a secret to an account of asset: an
@@ -385,21 +404,33 @@ func (s *Store) QueuedRotations(ctx context.Context, limit int) ([]QueuedRotatio
 	return out, err
 }
 
-// RotationKind returns the credential type of the account a rotation
-// changes (CredentialPassword or CredentialSSHKey), and whether it is
-// pushed through another account (ADR-0086).
-func (s *Store) RotationKind(ctx context.Context, org, id uuid.UUID) (string, bool, error) {
-	var t string
-	var push bool
+// RotationKind is what a gateway must know to make a rotation.
+type RotationKind struct {
+	// CredentialType of the account the rotation changes
+	// (CredentialPassword or CredentialSSHKey).
+	CredentialType string
+	// Push: the secret is pushed through another account (ADR-0086).
+	Push bool
+	// Method is how it is made (RotationPasswd, RotationWindows,
+	// RotationDatabase) and Protocol what it signs in with (ADR-0139).
+	Method, Protocol string
+}
+
+// RotationKind returns the kind of a rotation.
+func (s *Store) RotationKind(ctx context.Context, org, id uuid.UUID) (RotationKind, error) {
+	var k RotationKind
+	var platform string
 	err := s.inOrg(ctx, org, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `SELECT ac.credential_type, r.via_account_id IS NOT NULL FROM account_rotations r
+		return tx.QueryRow(ctx, `SELECT ac.credential_type, r.via_account_id IS NOT NULL, a.platform FROM account_rotations r
 			JOIN accounts ac ON ac.org_id = r.org_id AND ac.id = r.account_id
-			WHERE r.org_id = $1 AND r.id = $2`, org, id).Scan(&t, &push)
+			JOIN assets a ON a.org_id = ac.org_id AND a.id = ac.asset_id
+			WHERE r.org_id = $1 AND r.id = $2`, org, id).Scan(&k.CredentialType, &k.Push, &platform)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, iam.ErrNotFound
+		return RotationKind{}, iam.ErrNotFound
 	}
-	return t, push, err
+	k.Method, k.Protocol = RotationMethod(platform), RotationProtocol(platform)
+	return k, err
 }
 
 // RotationTarget returns the username and credential type of the account

@@ -33,6 +33,10 @@ license is needed.
   invitee with control typed in carries `typed_by`: the user IDs of the
   invitees whose keys reached it (the user's own keys are not listed).
   The control plane accepts only invitees of that connection.
+- A line entered while its web terminal was in a broadcast
+  ([ADR-0148](../adr/0148-broadcast-input.md)) carries `broadcast`: the
+  broadcast's ID, the same on every terminal it reached (migration 0102,
+  also in the audit event). Only terminal lines carry one.
 - SFTP channels have no commands; their file operations are in
   [SSH-FILE-TRANSFERS](SSH-FILE-TRANSFERS.md). A shell without a terminal
   (`ssh host < script`) records nothing but its `exec` command, if any.
@@ -96,7 +100,8 @@ replayed only by auditors, keeps what the terminal displayed.
   `q` (part of the command), `user` (username or display name of the
   connection's user or of an invitee), `asset` (name or address),
   `account`, `protocol`, `decision` (`accepted`, `denied`, `alert`),
-  `from` and `until`. Text filters are substrings, ignoring case. Pages
+  `broadcast` (one broadcast's ID: what it ran on each target), `from`
+  and `until`. Text filters are substrings, ignoring case. Pages
   hold 50 rows (up to 500); `total` counts the matches up to 10,000
   (`total_exact: false` beyond). The index `commands_history`
   (migration 0041) gives the order; text filters are checked row by row
@@ -148,6 +153,6 @@ export holds the same rows as the search and leaves an audit event.
 | `exec` reported before it runs, then its exit status; terminal lines reported with secrets redacted; no terminal, no lines | `proxy.TestCommandsAreReported` |
 | A report that fails refuses the `exec` and ends the shell before the output | `proxy.TestCommandReportFailureEndsTheChannel` |
 | Redaction patterns | `proxy.TestRedactCommand` |
-| Stored once per ID, exit status set once and only on `exec`, only by the connection's gateway, listed by page, permissions, audit event | `service.TestCommands` |
+| Stored once per ID, exit status set once and only on `exec`, only by the connection's gateway, listed by page, permissions, audit event; a broadcast's ID on terminal lines only, listed, filtered and audited | `service.TestCommands` |
 | Against OpenSSH: an `exec` with its exit status and a line typed at a terminal, listed by the API | `e2e.TestSSHThroughTheGateway` |
 | Console: link for `sessions:read`, list with sources, exit statuses, redacted and truncated marks, pages, empty state | `Commands.test.tsx` |

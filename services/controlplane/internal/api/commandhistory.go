@@ -23,7 +23,7 @@ import (
 // the permission of the connection history, sessions:read: who may list
 // the commands of each connection may list them together.
 
-func commandFilter(q, user, asset, account, protocol, decision, order *string, from, until *time.Time) connect.CommandFilter {
+func commandFilter(q, user, asset, account, protocol, decision, order *string, from, until *time.Time, broadcast *uuid.UUID) connect.CommandFilter {
 	f := connect.CommandFilter{Query: strings.TrimSpace(deref(q)), User: strings.TrimSpace(deref(user)),
 		Asset: strings.TrimSpace(deref(asset)), Account: strings.TrimSpace(deref(account)), Protocol: deref(protocol),
 		Decision: deref(decision), Ascending: deref(order) == "asc"}
@@ -32,6 +32,10 @@ func commandFilter(q, user, asset, account, protocol, decision, order *string, f
 	}
 	if until != nil {
 		f.Until = *until
+	}
+	if broadcast != nil {
+		b := *broadcast
+		f.Broadcast = &b
 	}
 	return f
 }
@@ -58,6 +62,7 @@ func toAPICommandRecord(r connect.CommandRecord) apigen.CommandRecord {
 		item.Policy = &apigen.CommandPolicyRef{Id: p.ID, Name: p.Name, Version: p.Version, Action: apigen.CommandPolicyAction(p.Action)}
 	}
 	item.ReviewId, item.ReviewStatus = reviewOf(r.Command)
+	item.Broadcast = r.Broadcast
 	return item
 }
 
@@ -96,7 +101,7 @@ func (s *Server) SearchCommands(ctx context.Context, req apigen.SearchCommandsRe
 			return bad("Invalid cursor.")
 		}
 	}
-	f := commandFilter(p.Q, p.User, p.Asset, p.Account, p.Protocol, (*string)(p.Decision), (*string)(p.Order), p.From, p.Until)
+	f := commandFilter(p.Q, p.User, p.Asset, p.Account, p.Protocol, (*string)(p.Decision), (*string)(p.Order), p.From, p.Until, p.Broadcast)
 	f.Within = scope.Within()
 	h, err := s.Connections.SearchCommands(ctx, req.OrgId, f, at, deref(p.Limit))
 	if errors.Is(err, connect.ErrCommandFilter) {
@@ -126,7 +131,7 @@ func csvCell(v string) string {
 }
 
 var commandCSVHeader = []string{"started_at", "command", "decision", "policy", "user", "user_display_name", "typed_by", "asset",
-	"asset_address", "account", "protocol", "source", "exit_status", "redacted", "truncated", "connection_id", "command_id"}
+	"asset_address", "account", "protocol", "source", "exit_status", "redacted", "truncated", "connection_id", "command_id", "broadcast"}
 
 func commandCSVRow(r connect.CommandRecord) []string {
 	decision, policy := connect.DecisionAccepted, ""
@@ -149,9 +154,13 @@ func commandCSVRow(r connect.CommandRecord) []string {
 	if r.ExitStatus != nil {
 		exit = strconv.Itoa(*r.ExitStatus)
 	}
+	broadcast := ""
+	if r.Broadcast != nil {
+		broadcast = r.Broadcast.String()
+	}
 	row := []string{r.StartedAt.UTC().Format(time.RFC3339), r.Command.Command, decision, policy, r.Username, r.UserDisplay,
 		strings.Join(typists, " "), r.AssetName, r.AssetAddress, r.AccountName, r.Protocol, r.Source, exit,
-		strconv.FormatBool(r.Redacted), strconv.FormatBool(r.Truncated), r.Connection.String(), r.ID.String()}
+		strconv.FormatBool(r.Redacted), strconv.FormatBool(r.Truncated), r.Connection.String(), r.ID.String(), broadcast}
 	for i, v := range row {
 		row[i] = csvCell(v)
 	}
@@ -178,7 +187,7 @@ func (s *Server) ExportCommands(ctx context.Context, req apigen.ExportCommandsRe
 		session = p.Session.ID
 	}
 	p := req.Params
-	f := commandFilter(p.Q, p.User, p.Asset, p.Account, p.Protocol, (*string)(p.Decision), (*string)(p.Order), p.From, p.Until)
+	f := commandFilter(p.Q, p.User, p.Asset, p.Account, p.Protocol, (*string)(p.Decision), (*string)(p.Order), p.From, p.Until, p.Broadcast)
 	f.Within = scope.Within()
 
 	// The export is written as it is read. The status waits for the

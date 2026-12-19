@@ -42,7 +42,7 @@ package `gatewayapi`. Only a peer whose certificate names
 
 | Operation | Result |
 |---|---|
-| `POST /internal/v1/gateway/login {username, password, client_address, relay_id?}` | `200 {session, mfa_state, user_id, username}`; `401 INVALID_CREDENTIALS`, `429 RATE_LIMITED`, `403 MFA_ENROLL_REQUIRED`; `403 RELAY_REFUSED` for every user who came through an access relay (`relay_id`), until external members exist ([ADR-0043](../adr/0043-access-relay.md)) |
+| `POST /internal/v1/gateway/login {username, password, client_address, relay_id?}` | `200 {session, mfa_state, user_id, username}`; `401 INVALID_CREDENTIALS`, `429 RATE_LIMITED`, `403 MFA_ENROLL_REQUIRED`; `403 RELAY_REFUSED` for every user who came through an external access portal (`relay_id`), until external members exist ([ADR-0043](../adr/0043-access-relay.md)) |
 | `POST /internal/v1/gateway/mfa {session, code, client_address}` | `200 {session}` (a new session); `401 INVALID_CODE` (counts towards the lockout), `401 UNAUTHENTICATED`, `429`, `503 UNAVAILABLE` |
 | `POST /internal/v1/gateway/logout {session}` | `204` |
 | `POST /internal/v1/gateway/connections {session, account, asset, org?, protocol: "ssh", client_address, enforces_actions}` | `200` grant: connection ID, organization, asset, address and SSH port, account user name, credential type, **wrapped credential**, trusted host key, actions, expiry. `403 ACCESS_DENIED {reason}`, `404 TARGET_NOT_FOUND`, `409 AMBIGUOUS_TARGET`, `409 NO_SECRET`, `409 GATEWAY_OUTDATED` (a grant without `connect` asked by a gateway that does not send `enforces_actions: true`, such as a previous version during a rolling upgrade; recorded as a denied decision with reason `gateway_outdated`), `401 UNAUTHENTICATED`, `503 UNAVAILABLE` |
@@ -100,7 +100,7 @@ Where clients reach it from outside is told to the control plane by
 the console shows ([SSH-WEB-TERMINAL](SSH-WEB-TERMINAL.md)).
 
 `BASTION_SSH_ENTRY_ADDR` adds a listener for the users who came through
-an access relay ([ADR-0043](../adr/0043-access-relay.md)). Only the relay
+an external access portal ([ADR-0043](../adr/0043-access-relay.md)). Only the relay
 entry reaches it, over internal mTLS (identity `entry`). It sends one line
 first, `BASTION-ENTRY/1 <relay id> <user address>`, within 10 s, then the
 user's bytes. The gateway signs the user in as on the SSH listener, with
@@ -126,7 +126,7 @@ that address and the relay; the control plane refuses them for now.
    the gateway signs in on it as the jump account (its own credential,
    checked and unwrapped the same way), checks its host key as its own,
    then runs SSH to the target inside a `direct-tcpip` channel. The jump
-   host sees only an encrypted stream. A zone behind a site connector
+   host sees only an encrypted stream. A zone behind a site gateway
    ([ADR-0042](../adr/0042-site-connectors.md)) works the same way, over
    a link the connector opened: the gateway holds no link to it
    (`connector_not_connected`) or the connector refuses the destination
@@ -178,7 +178,7 @@ runs, one at a time.
 - Decided for the protocol `telnet`, with the action `connect`: SSH access
   policies do not open Telnet.
 - The hop between the gateway and the device is clear text: put such devices
-  in a zone whose site connector or jump host sits next to them.
+  in a zone whose site gateway or jump host sits next to them.
 
 ## 4. Later
 

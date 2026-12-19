@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import type { Key } from './messages';
+import { useApprovalCount } from './approvals';
 import { useAccessWorkflow } from './accessRequests';
 import { useSecretsAutopilot } from './rotationSchedules';
 import { useCompliance } from './compliance';
@@ -79,6 +80,8 @@ export interface NavItem {
   end?: boolean;
   /** Opens in a new browser tab (the terminal space). */
   newTab?: boolean;
+  /** Things waiting behind the link, shown beside it. */
+  count?: string;
 }
 
 export interface NavSection {
@@ -115,6 +118,8 @@ export function useSpaces(): NavSpace[] {
   const canAlerts = permissions.has('installation:alerts:read');
   const lic = useLicense(canAlerts && license);
   const smsAlerts = canAlerts && (!license || lic.data?.features.includes('sms-alerts') === true);
+  // High availability (ADR-0144): its hosts and joining a new one.
+  const ha = permissions.has('installation:ha:manage');
   const organizations = permissions.has('installation:organizations:read');
   const accounts = has('accounts:read');
   const users = has('members:read', 'installation:users:read');
@@ -123,6 +128,8 @@ export function useSpaces(): NavSpace[] {
   const inventory = has('assets:read');
   const directories = has('directories:read');
   const providers = has('identity_providers:read');
+  // Sign-in rules (ADR-0137): the installation's, for who reads its users.
+  const signIn = permissions.has('installation:users:read');
   const panic = ['panic:freeze', 'panic:lift', 'installation:panic:read', 'installation:panic:freeze'].some((p) => permissions.has(p));
   // Access Workflow (premium, ADR-0075): shown when the installation
   // reaches the module, still readable once the license ends.
@@ -136,7 +143,8 @@ export function useSpaces(): NavSpace[] {
   // reviewer, so the reviews show to all; the campaigns and the evidence
   // packs to those who read or manage compliance.
   const recert = useCompliance() !== undefined;
-  const compliance = recert && (permissions.has('compliance:read') || permissions.has('compliance:manage'));
+  const compliance =
+    recert && (permissions.has('compliance:read') || permissions.has('compliance:manage') || permissions.has('recordings:export'));
   // Operations & HA (premium, ADR-0080): the installation's, for those
   // who read or manage its operations.
   // Background tasks (ADR-0128): every edition.
@@ -146,6 +154,7 @@ export function useSpaces(): NavSpace[] {
   // Security Intelligence (premium, ADR-0087): the organization's
   // detections, in the audit space, for those who read or manage them.
   const security = useSecurity() !== undefined && (permissions.has('security:read') || permissions.has('security:manage'));
+  const waiting = useApprovalCount();
   const pick = (items: (NavItem | false)[]) => items.filter((i): i is NavItem => i !== false);
   const spaces: NavSpace[] = [
     {
@@ -165,11 +174,18 @@ export function useSpaces(): NavSpace[] {
         },
         {
           title: 'nav.sec.tools',
-          items: pick([
+          items: [
             { code: 'ADH', label: 'rail.adhoc', title: 'cls.adhoc', icon: 'adhoc', to: '/adhoc' },
             { code: 'PRT', label: 'rail.shares', title: 'cls.shares', icon: 'shares', to: '/shares' },
+          ],
+        },
+        {
+          title: 'nav.sec.approvals',
+          items: pick([
+            { code: 'APP', label: 'rail.approvals', title: 'cls.approvals', icon: 'reviews', to: '/approvals', ...(waiting.n > 0 ? { count: `${String(waiting.n)}${waiting.more ? '+' : ''}` } : {}) },
             workflow && { code: 'DEM', label: 'rail.requests', title: 'cls.requests', icon: 'requests', to: '/requests' },
             { code: 'VAL', label: 'rail.reviews', title: 'cls.reviews', icon: 'reviews', to: '/command-reviews' },
+            { code: 'COX', label: 'rail.signInReviews', title: 'srev.title', icon: 'reviews', to: '/sign-in-reviews' },
             recert && { code: 'REV', label: 'rail.accessReviews', title: 'cls.accessReviews', icon: 'recert', to: '/access-reviews' },
           ]),
         },
@@ -206,6 +222,7 @@ export function useSpaces(): NavSpace[] {
             roles && { code: 'SUP', label: 'rail.supervision', title: 'cls.supervision', icon: 'supervision', to: '/admin/supervision' },
             directories && { code: 'ANN', label: 'rail.directories', title: 'cls.directories', icon: 'directories', to: '/admin/directories' },
             providers && { code: 'SSO', label: 'rail.providers', title: 'cls.providers', icon: 'providers', to: '/admin/identity-providers' },
+            signIn && { code: 'RCX', label: 'rail.signInRules', title: 'sir.title', icon: 'rules', to: '/admin/sign-in-rules' },
           ]),
         },
         {
@@ -226,28 +243,45 @@ export function useSpaces(): NavSpace[] {
             branding && { code: 'MRQ', label: 'rail.branding', title: 'cls.branding', icon: 'branding', to: '/admin/branding' },
             tasks && { code: 'TAC', label: 'rail.tasks', title: 'cls.tasks', icon: 'history', to: '/admin/tasks' },
             operations && { code: 'EXL', label: 'rail.operations', title: 'cls.operations', icon: 'operations', to: '/admin/operations' },
+            ha && { code: 'HA', label: 'rail.ha', title: 'cls.ha', icon: 'operations', to: '/admin/high-availability' },
             smsAlerts && { code: 'SMS', label: 'rail.smsAlerts', title: 'cls.smsAlerts', icon: 'alerts', to: '/admin/sms-alerts' },
             panic && { code: 'PAN', label: 'rail.panic', title: 'cls.panic', icon: 'panic', to: '/panic' },
           ]),
         },
       ],
     });
-    const trail = pick([
+    // The audit space (EP-AUD-02): the overview first, then what happened
+    // in the sessions, then the journal by kind, then its exports.
+    const overview = pick([audit && { code: 'TDB', label: 'rail.auditOverview', title: 'cls.auditOverview', icon: 'dash', to: '/admin/audit-overview' }]);
+    const inSessions = pick([
       sessions && { code: 'SES', label: 'rail.sessions', title: 'cls.sessions', icon: 'sessions', to: '/admin/sessions' },
       sessions && { code: 'CDE', label: 'rail.commands', title: 'cls.commands', icon: 'history', to: '/admin/commands' },
+      audit && { code: 'TRF', label: 'rail.auditTransfers', title: 'cls.auditTransfers', icon: 'shares', to: '/admin/audit/transfers' },
       recordings && { code: 'RCH', label: 'rail.recordingSearch', title: 'cls.recordingSearch', icon: 'inspect', to: '/admin/recording-search' },
-      audit && { code: 'JRN', label: 'rail.auditLog', title: 'cls.auditLog', icon: 'audit', to: '/admin/audit' },
+    ]);
+    const journal = pick([
+      audit && { code: 'LOG', label: 'rail.auditLogins', title: 'cls.auditLogins', icon: 'users', to: '/admin/audit/logins' },
+      audit && { code: 'CHG', label: 'rail.auditChanges', title: 'cls.auditChanges', icon: 'history', to: '/admin/audit/changes' },
+      audit && { code: 'ACS', label: 'rail.auditAccess', title: 'cls.auditAccess', icon: 'rules', to: '/admin/audit/access' },
+      audit && { code: 'JRN', label: 'rail.auditLog', title: 'cls.auditLog', icon: 'audit', to: '/admin/audit', end: true },
+    ]);
+    const reports = pick([
       auditExport && { code: 'EXP', label: 'rail.auditExport', title: 'cls.auditExport', icon: 'audit', to: '/admin/audit-export' },
       security && { code: 'DET', label: 'rail.security', title: 'cls.security', icon: 'security', to: '/admin/security' },
     ]);
-    if (trail.length > 0) {
+    if (overview.length + inSessions.length + journal.length + reports.length > 0) {
       spaces.push({
         id: 'audit',
         code: 'AUD',
         title: 'nav.space.audit',
         hint: 'nav.hint.audit',
         icon: 'inspect',
-        sections: [{ title: 'nav.sec.activity', items: trail }],
+        sections: [
+          { title: 'nav.sec.overview', items: overview },
+          { title: 'nav.sec.sessions', items: inSessions },
+          { title: 'nav.sec.journal', items: journal },
+          { title: 'nav.sec.reports', items: reports },
+        ],
       });
     }
   }
@@ -256,9 +290,9 @@ export function useSpaces(): NavSpace[] {
 
 /** The space a path belongs to; none for pages shared by all (settings). */
 export function spaceOfPath(pathname: string): SpaceId | undefined {
-  if (pathname === '/admin/audit' || pathname === '/admin/audit-export' || pathname === '/admin/security' || pathname === '/admin/commands' || pathname === '/admin/recording-search' || pathname.startsWith('/admin/sessions')) return 'audit';
+  if (pathname === '/admin/audit' || pathname.startsWith('/admin/audit/') || pathname === '/admin/audit-overview' || pathname === '/admin/audit-export' || pathname === '/admin/security' || pathname === '/admin/commands' || pathname === '/admin/recording-search' || pathname.startsWith('/admin/sessions')) return 'audit';
   if (pathname === '/admin' || pathname.startsWith('/admin/') || pathname === '/panic') return 'console';
-  if (pathname === '/' || /^\/(terminal|connect|databases|desktops|adhoc|shares|requests|command-reviews|access-reviews)(\/|$)/.test(pathname)) return 'work';
+  if (pathname === '/' || /^\/(terminal|connect|databases|desktops|adhoc|shares|requests|command-reviews|sign-in-reviews|access-reviews|approvals)(\/|$)/.test(pathname)) return 'work';
   return undefined;
 }
 
@@ -290,7 +324,12 @@ export function itemOfPath(spaces: NavSpace[], pathname: string): { space: NavSp
 interface NavMemory {
   space?: SpaceId;
   collapsed?: boolean;
+  /** Titles of the sections folded to their heading; Système by default. */
+  shut?: string[];
 }
+
+/** Folded until opened: what is set up once, so that the menu fits a laptop screen. */
+const SHUT_BY_DEFAULT = ['cls.system'];
 
 const listeners = new Set<() => void>();
 const cache = new Map<string, NavMemory>();
@@ -310,6 +349,7 @@ function readMemory(user: string): NavMemory {
       mem = {
         ...(v.space === 'work' || v.space === 'console' || v.space === 'audit' ? { space: v.space } : {}),
         ...(typeof v.collapsed === 'boolean' ? { collapsed: v.collapsed } : {}),
+        ...(Array.isArray(v.shut) ? { shut: v.shut.filter((x): x is string => typeof x === 'string') } : {}),
       };
     }
   } catch {
@@ -353,6 +393,10 @@ export interface NavState {
   toggle: () => void;
   /** Opens a space on its first page. */
   open: (id: SpaceId) => void;
+  /** Whether a section shows only its heading; the one of the open page never does. */
+  shut: (section: NavSection) => boolean;
+  /** Folds or unfolds a section. */
+  fold: (section: NavSection) => void;
 }
 
 export function useNav(): NavState {
@@ -382,5 +426,17 @@ export function useNav(): NavState {
     },
     [spaces, user, navigate],
   );
-  return { spaces, space, collapsed: mem.collapsed ?? false, toggle, open };
+  const current = itemOfPath(spaces, pathname)?.section.title;
+  const folded = mem.shut ?? SHUT_BY_DEFAULT;
+  const shut = useCallback((section: NavSection) => section.title !== undefined && section.title !== current && folded.includes(section.title), [current, folded]);
+  const fold = useCallback(
+    (section: NavSection) => {
+      const title = section.title;
+      if (title === undefined) return;
+      const was = readMemory(user).shut ?? SHUT_BY_DEFAULT;
+      writeMemory(user, { shut: was.includes(title) ? was.filter((x) => x !== title) : [...was, title] });
+    },
+    [user],
+  );
+  return { spaces, space, collapsed: mem.collapsed ?? false, toggle, open, shut, fold };
 }

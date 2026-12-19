@@ -20,14 +20,14 @@ const activity = {
   open: 1,
 };
 
-function server(permissions: string[]) {
+function server(permissions: string[], noAccount = 0) {
   return fakeServer([
     on('GET', '/auth/session', () => ({ status: 200, body: sessionInfo({ preferences: { ui_theme: 'classic', terminal_theme: 'bastion', locale: 'fr', terminal_suggestions: true } }) })),
     on('GET', /^\/orgs\?/, () => ({ status: 200, body: { items: [ORG] } })),
     on('GET', `${base}/permissions`, () => ({ status: 200, body: { permissions } })),
     on('GET', `${base}/inventory/summary`, () => ({
       status: 200,
-      body: { assets_active: 12, assets_disabled: 1, assets_without_account: 0, accounts_active: 20, accounts_privileged: 3, accounts_without_secret: 0, nodes: 2 },
+      body: { assets_active: 12, assets_disabled: 1, assets_without_account: noAccount, accounts_active: 20, accounts_privileged: 3, accounts_without_secret: 0, nodes: 2 },
     })),
     on('GET', /\/connection-activity\?days=7&tz=/, () => ({ status: 200, body: activity })),
     on('GET', /\/connections\?open=true/, () => ({
@@ -93,5 +93,14 @@ describe('classic dashboard', () => {
     expect((await screen.findAllByText('L’activité des connexions demande la permission sessions:read.')).length).toBeGreaterThan(0);
     expect(screen.queryByText('Connexions aujourd’hui')).not.toBeInTheDocument();
     expect(calls.some((c) => c.path.includes('connection-activity') || c.path.includes('/connections'))).toBe(false);
+  });
+
+  it('lists what needs someone, each leading to its page', async () => {
+    server(['assets:read', 'sessions:read'], 2);
+    renderApp('/admin');
+    const todo = await screen.findByRole('region', { name: 'À traiter' });
+    expect(await within(todo).findByRole('link', { name: /1 session\(s\) en cours/ })).toHaveAttribute('href', '/admin/sessions');
+    expect(within(todo).getByRole('link', { name: /2 asset\(s\) sans compte/ })).toHaveAttribute('href', '/admin/assets');
+    expect(within(todo).queryByText(/sans secret/)).not.toBeInTheDocument();
   });
 });

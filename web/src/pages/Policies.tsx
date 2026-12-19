@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Lefeuvre IT Systems
 
+import { Info } from '../components/Info';
 import { useEffect, useMemo, useState, type SyntheticEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { ErrorLine, Loading, StatusLabel } from '../components/ui';
@@ -266,6 +267,7 @@ export function PoliciesPage() {
       <div className="head">
         <h1>{t('policies.title')}</h1>
         <span className="d">{t('policies.subtitle', { allow: allows, deny: denies })}</span>
+        <Info text={t('policies.rule')} />
         {canWrite && (
           <span className="r">
             <Link className="btn pri" to="/admin/policies/new">
@@ -274,15 +276,12 @@ export function PoliciesPage() {
           </span>
         )}
       </div>
-      <div className="pad">
-        <p className="callout">{t('policies.rule')}</p>
-      </div>
       {policies.isError && <ErrorLine error={policies.error} />}
       {policies.isPending ? (
         <Loading />
       ) : (
         <div className="wrap pad-top">
-          <table>
+          <table className="fit">
             <thead>
               <tr>
                 <th>{t('assets.state')}</th>
@@ -306,11 +305,11 @@ export function PoliciesPage() {
                   <td>
                     <StatusLabel status={p.status} />
                   </td>
-                  <td>
+                  <td className="wr">
                     <span className={`st ${p.effect === 'allow' ? 'st-go' : 'st-red'}`}>{t(`policies.${p.effect}`)}</span>
                     <div className="f">{p.actions.map((a) => t(`action.${a}`)).join(', ')}</div>
                   </td>
-                  <td>
+                  <td className="wr">
                     {canWrite ? (
                       <Link className="b link" to={`/admin/policies/${p.id}`} onClick={(e) => { e.stopPropagation(); }}>
                         {p.name}
@@ -321,9 +320,9 @@ export function PoliciesPage() {
                     {p.description && <div className="f">{p.description}</div>}
                     {p.managed_by && <div className="f">{t('policies.managed')}</div>}
                   </td>
-                  <td>{[...list(p.subjects.users), ...list(p.subjects.groups).map((g) => `@${g}`)].join(', ')}</td>
-                  <td className="tag">{[...list(p.targets.nodes).map((n) => `${n}/`), ...list(p.targets.assets), ...list(p.targets.accounts)].join(', ')}</td>
-                  <td className="d">
+                  <td className="wr">{[...list(p.subjects.users), ...list(p.subjects.groups).map((g) => `@${g}`)].join(', ')}</td>
+                  <td className="tag wr">{[...list(p.targets.nodes).map((n) => `${n}/`), ...list(p.targets.assets), ...list(p.targets.accounts)].join(', ')}</td>
+                  <td className="d wr">
                     <Conditions p={p} />
                   </td>
                 </tr>

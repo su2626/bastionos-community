@@ -91,3 +91,16 @@ func TestVerifyApplied(t *testing.T) {
 		t.Fatalf("newer schema not detected: %v", err)
 	}
 }
+
+// A URL listing several hosts reads (ADR-0146): pgx tries each, with the
+// one password.
+func TestPgxConfigMultiHost(t *testing.T) {
+	c := &Config{URL: "postgres://bastionos@10.0.0.1:5432,10.0.0.2:5432/bastionos?sslmode=disable&target_session_attrs=read-write", Password: "s3cret", MaxConns: 2}
+	pc, err := c.pgxConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pc.ConnConfig.Password != "s3cret" || len(pc.ConnConfig.Fallbacks) != 1 || pc.ConnConfig.Fallbacks[0].Host != "10.0.0.2" || pc.ConnConfig.ValidateConnect == nil {
+		t.Fatalf("host %s, %d fallbacks", pc.ConnConfig.Host, len(pc.ConnConfig.Fallbacks))
+	}
+}

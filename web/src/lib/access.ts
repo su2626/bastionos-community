@@ -140,10 +140,14 @@ export interface Opening {
   token?: boolean;
   /** A .rdp file for a native client (ADR-0109), asked for here. */
   rdpFile?: boolean;
+  /** A program of the computer, opened by the BastionOS client (ADR-0130). */
+  launch?: 'ssh' | 'sftp' | 'rdp' | 'vnc' | 'database';
 }
 
 const SQL = new Set(['postgresql', 'mysql', 'sqlserver', 'oracle']);
 const TOKEN = new Set(['postgresql', 'mysql', 'redis', 'mongodb', 'sqlserver', 'kubernetes']);
+/** The database protocols the BastionOS client opens (ADR-0130). */
+const LAUNCH_DB = new Set(['postgresql', 'mysql', 'redis', 'mongodb', 'sqlserver']);
 
 /** The accounts of an asset, whatever the protocol, by username: each once. */
 export function accountsOf(asset: AccessAsset): AccessAccount[] {
@@ -172,8 +176,12 @@ export function endsSoon(asset: AccessAsset, accountId: string, now = Date.now()
   return left > 0 && left <= ENDS_SOON_MS ? latest : undefined;
 }
 
-/** What the account may open on the asset, the main way first. */
-export function openings(asset: AccessAsset, accountId: string): Opening[] {
+/**
+ * What the account may open on the asset, the main way first. With
+ * launcher, also in the programs of the computer, through the BastionOS
+ * client (ADR-0130).
+ */
+export function openings(asset: AccessAsset, accountId: string, launcher = false): Opening[] {
   const out: Opening[] = [];
   for (const p of asset.access) {
     const c = p.accounts.find((x) => x.id === accountId);
@@ -186,6 +194,8 @@ export function openings(asset: AccessAsset, accountId: string): Opening[] {
       case 'ssh':
         if (connect) out.push({ id: 'ssh', protocol: 'ssh', label: 'work.open.shell', primary: true, to: q() });
         if (files) out.push({ id: 'sftp', protocol: 'ssh', label: 'work.open.files', primary: !connect, to: q('sftp') });
+        if (launcher && connect) out.push({ id: 'app-ssh', protocol: 'ssh', label: 'work.open.app.ssh', primary: false, launch: 'ssh' });
+        if (launcher && files) out.push({ id: 'app-sftp', protocol: 'ssh', label: 'work.open.app.sftp', primary: false, launch: 'sftp' });
         break;
       case 'telnet':
         if (connect) out.push({ id: 'telnet', protocol: 'telnet', label: 'work.open.telnet', primary: true, to: q('telnet') });
@@ -193,7 +203,9 @@ export function openings(asset: AccessAsset, accountId: string): Opening[] {
       case 'rdp':
       case 'vnc':
         if (connect) out.push({ id: p.protocol, protocol: p.protocol, label: p.protocol === 'rdp' ? 'work.open.rdp' : 'work.open.vnc', primary: true, to: q(p.protocol) });
-        if (connect) out.push({ id: `${p.protocol}-file`, protocol: p.protocol, label: 'work.open.rdpFile', primary: false, rdpFile: true });
+        if (connect && launcher)
+          out.push({ id: `app-${p.protocol}`, protocol: p.protocol, label: 'work.open.app.rdp', primary: false, launch: p.protocol === 'rdp' ? 'rdp' : 'vnc' });
+        else if (connect) out.push({ id: `${p.protocol}-file`, protocol: p.protocol, label: 'work.open.rdpFile', primary: false, rdpFile: true });
         break;
       case 'web':
         // The web interface in the isolated browser (ADR-0125).
@@ -205,6 +217,8 @@ export function openings(asset: AccessAsset, accountId: string): Opening[] {
         if (TOKEN.has(p.protocol))
           out.push({ id: `token-${p.protocol}`, protocol: p.protocol, label: p.protocol === 'kubernetes' ? 'work.open.kube' : 'work.open.native',
             primary: !SQL.has(p.protocol), token: true });
+        if (launcher && LAUNCH_DB.has(p.protocol))
+          out.push({ id: `app-${p.protocol}`, protocol: p.protocol, label: 'work.open.app.db', primary: false, launch: 'database' });
     }
   }
   // One main way: the first.
@@ -269,7 +283,7 @@ function write(key: string, value: unknown) {
   }
 }
 
-function useStored<T>(key: string, fallback: T): [T, (v: T) => void] {
+export function useStored<T>(key: string, fallback: T): [T, (v: T) => void] {
   const [v, setV] = useState<T>(() => read(key, fallback));
   return [
     v,

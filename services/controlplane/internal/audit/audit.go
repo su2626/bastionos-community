@@ -288,6 +288,11 @@ func (s *Store) Search(ctx context.Context, org uuid.UUID, f Filter, before int6
 	return Search(ctx, s.db, org, f, before, limit)
 }
 
+// Summarize is Summarize on the store's database.
+func (s *Store) Summarize(ctx context.Context, org uuid.UUID, days int, loc *time.Location, now time.Time) (Summary, error) {
+	return Summarize(ctx, s.db, org, days, loc, now)
+}
+
 // Verify is Verify on the store's database.
 func (s *Store) Verify(ctx context.Context, org uuid.UUID) (int64, error) {
 	return Verify(ctx, s.db, org)

@@ -71,6 +71,13 @@ type fakeCP struct {
 	// commandErrors fails every command report while true.
 	commandErrors bool
 	redeemed      bool // the terminal ticket was used
+	// signInReview holds the sign-in for a review that ends so
+	// (ADR-0137); "" holds nothing.
+	signInReview string
+	// confirm holds the connection for a confirmation that ends so
+	// (ADR-0138); confirmed is set once it was approved.
+	confirm   string
+	confirmed bool
 }
 
 func (f *fakeCP) Commands(_ context.Context, _ Grant, items []CommandItem) error {
@@ -178,7 +185,21 @@ func (f *fakeCP) SecondFactor(ctx context.Context, session, code, _ string) (Ses
 	if session != "partial" || code != "123456" {
 		return Session{}, &APIError{Status: 401, Code: "INVALID_CODE"}
 	}
+	if f.signInReview != "" {
+		return Session{Token: "full", MFAState: "approval", Username: "alice"}, nil
+	}
 	return Session{Token: "full", MFAState: "complete", Username: "alice"}, nil
+}
+
+func (f *fakeCP) SignInWait(_ context.Context, session string, _ time.Duration) (SignInState, error) {
+	f.record("sign-in-wait:" + session)
+	switch f.signInReview {
+	case reviewApproved:
+		return SignInState{MFAState: "complete", Status: reviewApproved, Reviewer: "bob"}, nil
+	case reviewDenied:
+		return SignInState{MFAState: "approval", Status: reviewDenied, Reviewer: "bob", Comment: "not today"}, nil
+	}
+	return SignInState{MFAState: "approval", Status: reviewExpired}, nil
 }
 
 func (f *fakeCP) Logout(ctx context.Context, session string) error {
@@ -201,7 +222,27 @@ func (f *fakeCP) Authorize(_ context.Context, session string, t Target, _ string
 	if t.Account != "root" || t.Asset != "web-01" {
 		return Grant{}, &APIError{Status: 403, Code: "ACCESS_DENIED", Reason: "no_matching_policy"}
 	}
+	f.mu.Lock()
+	held := f.confirm != "" && !f.confirmed
+	f.mu.Unlock()
+	if held {
+		return Grant{}, &APIError{Status: 409, Code: codeConfirmationRequired, ReviewID: "rv-1", OrgID: "org-1"}
+	}
 	return f.grant, nil
+}
+
+func (f *fakeCP) ConfirmationWait(_ context.Context, session, org, review string, _ time.Duration) (ConfirmationState, error) {
+	f.record("confirmation-wait:" + session + " " + org + " " + review)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch f.confirm {
+	case reviewApproved:
+		f.confirmed = true
+		return ConfirmationState{Status: reviewApproved, Reviewer: "bob"}, nil
+	case reviewDenied:
+		return ConfirmationState{Status: reviewDenied, Reviewer: "bob", Comment: "not now"}, nil
+	}
+	return ConfirmationState{Status: reviewExpired}, nil
 }
 
 // Terminal redeems "ticket-ok" once; any other ticket is refused. It
@@ -251,7 +292,7 @@ func (f *fakeCP) WebCertificate(_ context.Context, _ Grant, fingerprint string) 
 	return nil
 }
 
-func (f *fakeCP) RDPCertificate(_ context.Context, _ Grant, fingerprint string) error {
+func (f *fakeCP) RDPCertificate(_ context.Context, _ Grant, fingerprint string, _ [][]byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "rdp-certificate")
@@ -997,4 +1038,66 @@ func TestControlPlaneLossLimit(t *testing.T) {
 			t.Fatalf("after the outages: %q", out.String())
 		}
 	})
+}
+
+// A sign-in a rule holds for a reviewer (ADR-0137) goes on once approved,
+// and ends, its session revoked, when denied or expired.
+func TestSignInHeldForAReviewer(t *testing.T) {
+	for _, c := range []struct {
+		status, shown string
+		ok            bool
+	}{
+		{reviewApproved, "Sign-in confirmed by bob.", true},
+		{reviewDenied, "Sign-in refused by bob: not today", false},
+		{reviewExpired, msgApprovalExpired, false},
+	} {
+		g := startGateway(t, grantFor(t, targetServer(t, signer(t))), func(s *Server) {})
+		g.cp.signInReview = c.status
+		var shown strings.Builder
+		client, err := g.dial("alice#root@web-01", "alice-pw", "123456", &shown)
+		if (err == nil) != c.ok {
+			t.Fatalf("%s: %v", c.status, err)
+		}
+		if client != nil {
+			_ = client.Close()
+		}
+		if !strings.Contains(shown.String(), msgApprovalWait) || !strings.Contains(shown.String(), c.shown) {
+			t.Errorf("%s: shown %q", c.status, shown.String())
+		}
+		if !c.ok {
+			waitCalls(t, g.cp, "logout:full")
+		}
+	}
+}
+
+// TestConnectionHeldForAConfirmation: a connection an access policy holds
+// for a reviewer (ADR-0138) waits, then opens once approved; denied or
+// expired, it is refused with the reason.
+func TestConnectionHeldForAConfirmation(t *testing.T) {
+	for _, c := range []struct {
+		status, shown string
+		ok            bool
+	}{
+		{reviewApproved, "Connection confirmed by bob.", true},
+		{reviewDenied, "Connection refused by bob: not now", false},
+		{reviewExpired, msgConfirmExpired, false},
+	} {
+		g := startGateway(t, grantFor(t, targetServer(t, signer(t))), func(s *Server) {})
+		g.cp.confirm = c.status
+		var shown strings.Builder
+		client, err := g.dial("alice#root@web-01", "alice-pw", "123456", &shown)
+		if (err == nil) != c.ok {
+			t.Fatalf("%s: %v", c.status, err)
+		}
+		if client != nil {
+			_ = client.Close()
+		}
+		if !strings.Contains(shown.String(), msgConfirmWait) || !strings.Contains(shown.String(), c.shown) {
+			t.Errorf("%s: shown %q", c.status, shown.String())
+		}
+		waitCalls(t, g.cp, "confirmation-wait:full org-1 rv-1")
+		if !c.ok {
+			waitCalls(t, g.cp, "logout:full")
+		}
+	}
 }

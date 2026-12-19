@@ -1,7 +1,7 @@
 # Target inventory (EP-INV-01)
 
 Status: implemented for nodes, assets, protocols, accounts, zones
-(§8) and site connectors (§9). Labels and import/export are later items (see §6).
+(§8) and site gateways (§9). Labels and import/export are later items (see §6).
 
 ## 1. Scope
 
@@ -86,6 +86,7 @@ a disabled one is not applied (`409 TEMPLATE_DISABLED`).
 | `accounts:read` | yes | yes |
 | `accounts:write` | yes | no |
 | `secrets:write` (store or remove an account secret, never read) | yes | no |
+| `secrets:export` (export the accounts with their secrets, encrypted, ADR-0132) | yes | no |
 
 Deleting an asset needs `assets:write`, `accounts:write` and
 `secrets:write`, since its accounts and their secrets go with it; deleting an
@@ -194,11 +195,13 @@ A zone groups assets that the gateways reach through one jump host
   its asset. A jump host key trusted on first use is recorded on the jump
   host's asset, marked `as_jump_host`.
 
-## 9. Site connectors
+## 9. Site gateways
 
-A site connector is a program at a customer's site that dials out to the
+A site gateway is a program at a customer's site that dials out to the
 central SSH gateway; the gateways reach the assets of a zone through it
-([ADR-0042](../adr/0042-site-connectors.md)).
+([ADR-0042](../adr/0042-site-connectors.md)). It was called "site
+connector" until 1.6.0; the API, the program (`site-connector`) and its
+`BASTION_CONNECTOR_*` variables keep the word `connector`.
 
 - **Fields**: a name (unique per organization, case ignored), a
   description, a status (`active`, `disabled`). Read only: the
@@ -219,7 +222,7 @@ central SSH gateway; the gateways reach the assets of a zone through it
   paginated), `GET/PATCH/DELETE /orgs/{orgId}/connectors/{connectorId}`,
   `POST /orgs/{orgId}/connectors/{connectorId}/token`; `connector_id` on
   zones. Connectors need `assets:read` and `assets:write`.
-- **Console**: the **Site connectors** page (both layouts), with the
+- **Console**: the **Site gateways** page (both layouts), with the
   token shown once and its copy button. The zone form chooses between a
   jump host and a connector, found with a search field.
 - **Audit**: connector `create`, `update`, `delete`, `token.replace`,

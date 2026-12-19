@@ -108,6 +108,11 @@ operator replaces the key.
 - A damaged object detected after the status line was sent cuts the
   connection, so that a response that ends normally is always the whole
   recording.
+- Video export (Enterprise Ultimate, Compliance Center, ADR-0136): with
+  `recordings:export`, a stored channel can be asked as an MP4 from the
+  recordings page; the module reads the recording through the module API
+  (each read audited as `recording.exported`), keeps the video encrypted
+  7 days, and every download is audited.
 
 ## 6. Tests
 

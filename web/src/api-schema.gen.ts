@@ -509,7 +509,9 @@ export interface paths {
          *     Binding `org_admin` in the system organization makes an
          *     installation administrator. An external member holds no role
          *     (ADR-0043): binding one to them is refused
-         *     (`409 MEMBER_EXTERNAL`).
+         *     (`409 MEMBER_EXTERNAL`). An API token binds only a role whose
+         *     permissions it holds itself, and never `org_admin`
+         *     (`403 BROWSER_SESSION_REQUIRED`, ADR-0141).
          */
         post: operations["createRoleBinding"];
         delete?: never;
@@ -710,6 +712,35 @@ export interface paths {
          *     The filters narrow the list (EP-AUD-02); a page cursor keeps them.
          */
         get: operations["listAuditEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/audit-summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * What the audit journal holds, per day
+         * @description Needs `audit:read` in the organization, or `installation:audit:read`.
+         *     The audit dashboard's figures over the last `days` days (today
+         *     included), per calendar day in time zone `tz`: sessions opened,
+         *     commands and refused commands, file transfers, denied accesses,
+         *     sign-ins and failed sign-ins, administrative changes and every
+         *     event; their totals; and the six members who opened the most
+         *     sessions, with their refused commands. Days without events are
+         *     listed with zero counts.
+         */
+        get: operations["getAuditSummary"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1128,7 +1159,8 @@ export interface paths {
          *     administrator never takes over an account shared with others.
          *     Audited; the password is never logged.
          *     A member who holds a role, built-in or custom, needs `roles:write`
-         *     too (`403`, ADR-0045).
+         *     too (`403`, ADR-0045). Closed to API tokens
+         *     (`403 BROWSER_SESSION_REQUIRED`, ADR-0141).
          */
         put: operations["setMemberPassword"];
         post?: never;
@@ -1545,6 +1577,137 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api-token-presets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The ready-made scopes of API tokens
+         * @description Any authenticated user. The ready-made scopes (`read_only`,
+         *     `inventory_read`, `inventory_manage`, `audit_read`,
+         *     `identities_manage`, `access_manage`, `monitoring`), each with its
+         *     permissions, and every permission a custom token may choose. A token
+         *     holds no more than its user: a permission of the scope the user lacks
+         *     gives nothing.
+         */
+        get: operations["listApiTokenPresets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/api-tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The caller's API tokens
+         * @description Any authenticated user, from the console only. Newest first; revoked
+         *     and expired tokens stay listed for 30 days. Never the token itself.
+         */
+        get: operations["listMyApiTokens"];
+        put?: never;
+        /**
+         * Create an API token
+         * @description Any authenticated user, for themselves, from the console only (a
+         *     token never makes another one). The answer holds the token, shown
+         *     once: send it as `Authorization: Bearer bos_…`. The token acts as
+         *     its user: each call holds the user's permissions of the moment
+         *     narrowed to the scope (`preset`: `full` for all of them, `custom`
+         *     for `permissions`, or a ready-made scope of `GET /api-token-presets`)
+         *     and, with `org_id`, to that organization. It expires at
+         *     `expires_at` (one hour to 366 days), and ends when revoked, when its
+         *     user is disabled and when the user's password is set again.
+         *     Operations tied to a browser session (second factor, terminal and
+         *     database tickets, sharing, panic mode, tokens) answer
+         *     `403 BROWSER_SESSION_REQUIRED` to a token. Audited.
+         *     `409 TOO_MANY_TOKENS` past 50 active tokens. Refused while the
+         *     installation is frozen; revoking is not.
+         */
+        post: operations["createMyApiToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/api-tokens/{tokenId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tokenId: components["schemas"]["UUID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke one of the caller's API tokens
+         * @description From the console only. The token stops working at once. Audited.
+         *     `404` for a token of someone else or already revoked.
+         */
+        delete: operations["revokeMyApiToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api-tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every API token of the installation
+         * @description Installation permission `installation:users:read`, from the console
+         *     only. Newest first, with their user; revoked and expired tokens stay
+         *     listed for 30 days. Never the token itself.
+         */
+        get: operations["listApiTokens"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api-tokens/{tokenId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tokenId: components["schemas"]["UUID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke any API token
+         * @description Installation permission `installation:users:write`, from the console
+         *     only. The token stops working at once. Audited.
+         */
+        delete: operations["revokeApiToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/me/preferences": {
         parameters: {
             query?: never;
@@ -1569,6 +1732,227 @@ export interface paths {
          *     Not audited: preferences carry no security meaning.
          */
         patch: operations["updateMyPreferences"];
+        trace?: never;
+    };
+    "/installation/ha": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The hosts of the installation and the joins in progress
+         * @description Needs `installation:ha:manage` (ADR-0144). The hosts each control
+         *     plane recorded (`BASTION_NODE`), their role and state, and the joins
+         *     waiting for acceptance with their pairing codes. Without the
+         *     Enterprise build, `available: false` and no host.
+         */
+        get: operations["getHighAvailability"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/installation/ha/join-tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Make a token for a new host to join
+         * @description Needs `installation:ha:manage` and a current second-factor code
+         *     (ADR-0144). The token is valid 15 minutes, for one host, and is
+         *     shown once with the command to paste on that host. Audited
+         *     (`admin.change`, `ha_join` `token.create`, without the token).
+         *     `400` for role `witness`: witness hosts come in a later step.
+         *     `409 NODE_TAKEN` when a host of that name is recorded;
+         *     `423 FROZEN` during a full freeze.
+         */
+        post: operations["createHAJoinToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/installation/ha/joins/{joinId}/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Accept a host that asked to join
+         * @description Needs `installation:ha:manage` and a current second-factor code.
+         *     Accept only when the host shows the same pairing code. The host
+         *     then receives the shared files at its next poll. Audited
+         *     (`admin.change`, `ha_join` `accept`). `409 HA_NOT_PUBLISHED` while
+         *     no host published the shared files (`bastionos apply`). `409 JOIN_NOT_PENDING`
+         *     when it is not waiting; `423 FROZEN` during a full freeze.
+         */
+        post: operations["acceptHAJoin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/installation/ha/joins/{joinId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Refuse a join or withdraw its token
+         * @description Needs `installation:ha:manage`. The token and the request end; the
+         *     host gets nothing. Audited (`admin.change`, `ha_join` `refuse`).
+         */
+        delete: operations["refuseHAJoin"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/installation/ha/nodes/{node}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Forget a host
+         * @description Needs `installation:ha:manage`. Removes the host's record; a host
+         *     that is still running records itself again. Stop or uninstall the
+         *     host first. Audited (`admin.change`, `ha_node` `remove`).
+         */
+        delete: operations["removeHANode"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/installation/ha/vip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set the virtual IP the full hosts share
+         * @description Needs `installation:ha:manage` (ADR-0145). Each listed host's
+         *     control plane writes the keepalived configuration of its machine
+         *     (VRRP in unicast between the listed addresses); the keepalived
+         *     container of `compose.ha-hosts.yaml` applies it within seconds. The
+         *     virtual IP follows the host whose control plane is ready. Audited
+         *     (`admin.change`, `ha_vip` `set`).
+         */
+        put: operations["setHAVip"];
+        post?: never;
+        /**
+         * Stop managing the virtual IP
+         * @description Needs `installation:ha:manage`. The keepalived containers stop
+         *     holding the address. Audited (`admin.change`, `ha_vip` `clear`).
+         */
+        delete: operations["clearHAVip"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/installation/ha/failover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Hand the active role to a standby host
+         * @description Needs `installation:ha:manage` and a current second-factor code
+         *     (ADR-0145). The control plane that answers gives its lease up and
+         *     steps down: no new connection, open sessions go on until they end;
+         *     a standby control plane takes over within seconds, its gateways
+         *     with it, and the virtual IP follows. Audited (`admin.change`,
+         *     `ha_node` `failover`). `409 NO_STANDBY` when no other full host was
+         *     heard in the last minute.
+         */
+        post: operations["testHAFailover"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ha/join": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * A new host asks to join (with its token)
+         * @description Called by `install.sh join` on the new host (ADR-0144), with the
+         *     token from the console and an X25519 public key the host made.
+         *     The token is spent at once. Answers the pairing code that both the
+         *     host and the console show. `401 UNAUTHENTICATED` for a token that
+         *     is unknown, used or expired. Rate limited per address.
+         */
+        post: operations["requestHAJoin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ha/join/{joinId}/bundle": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The joining host fetches the shared files once accepted
+         * @description Authenticated by the join's token. `202` while the join waits; the
+         *     shared files sealed to the host's public key once accepted, a
+         *     single time (`admin.change`, `ha_join` `bundle.deliver`); `401` for
+         *     a wrong token; `403 JOIN_REFUSED`; `410 GONE` once delivered or
+         *     expired.
+         */
+        post: operations["fetchHABundle"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/panic": {
@@ -1781,6 +2165,183 @@ export interface paths {
          */
         put: operations["setRadiusSettings"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/installation/sign-in-rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The sign-in rules
+         * @description Needs `installation:users:read` (ADR-0137). In the order they are
+         *     tried: priority, then creation. `ignored` is true while
+         *     BASTION_SIGN_IN_RULES=off makes the control plane ignore them.
+         */
+        get: operations["listSignInRules"];
+        put?: never;
+        /**
+         * Add a sign-in rule
+         * @description Needs `installation:users:write` (ADR-0137). `409 LOCKOUT` when the
+         *     rules would then refuse the caller's own sign-in, from the address
+         *     and client they use now; `409 CONFLICT` for a name already taken.
+         *     Audited (`admin.change`, `resource=sign_in_rule`).
+         */
+        post: operations["createSignInRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/installation/sign-in-rules/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * What the rules decide for a sign-in
+         * @description Needs `installation:users:read` (ADR-0137 §8). Signs nobody in;
+         *     tries every active rule as a sign-in would. `at` defaults to now.
+         */
+        post: operations["checkSignInRules"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/installation/sign-in-rules/{ruleId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ruleId: components["parameters"]["RuleId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get a sign-in rule
+         * @description Needs `installation:users:read` (ADR-0137).
+         */
+        get: operations["getSignInRule"];
+        /**
+         * Replace a sign-in rule
+         * @description Needs `installation:users:write` (ADR-0137). `version`, when given,
+         *     must be the rule's current one (`409 STALE` otherwise). `409
+         *     LOCKOUT` as for creating. Open sessions are not cut. Audited.
+         */
+        put: operations["updateSignInRule"];
+        post?: never;
+        /**
+         * Delete a sign-in rule
+         * @description Needs `installation:users:write` (ADR-0137). `409 LOCKOUT` when the
+         *     remaining rules would refuse the caller's own sign-in. Reviews keep
+         *     the rule's name. Audited.
+         */
+        delete: operations["deleteSignInRule"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/sign-in-review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The review that holds the current sign-in
+         * @description For a session in the state `approval` (ADR-0137): its review, so
+         *     the console can show the user that it waits, and who decided. `404`
+         *     when no review holds the session.
+         */
+        get: operations["getMySignInReview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sign-in-reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Sign-ins held for a review
+         * @description The sign-ins a `review` sign-in rule holds (ADR-0137), newest
+         *     first. `view=to_review` (the default) lists the pending reviews
+         *     the caller may decide, `mine` the caller's own sign-ins: both for
+         *     every user. `all` needs `installation:users:read`.
+         */
+        get: operations["listSignInReviews"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sign-in-reviews/{reviewId}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reviewId: components["parameters"]["ReviewId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Let a held sign-in in
+         * @description By one of the review's reviewers, an active user, never the user
+         *     signing in (`403`). A review already decided or past its end
+         *     answers `409`. The session waiting for it is complete at once.
+         *     Audited.
+         */
+        post: operations["approveSignInReview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sign-in-reviews/{reviewId}/deny": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reviewId: components["parameters"]["ReviewId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refuse a held sign-in
+         * @description As for approving; a comment, shown to the user, is required. The
+         *     session waiting for it never completes. Audited.
+         */
+        post: operations["denySignInReview"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2255,6 +2816,101 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/orgs/{orgId}/asset-csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Export the assets as CSV
+         * @description Needs `assets:read`, or `installation:organizations:read`
+         *     (ADR-0131). The assets the filters of the list keep, in creation
+         *     order, as CSV (UTF-8 with a byte order mark, a header line,
+         *     RFC 4180): `name`, `address`, `platform`, `protocols`
+         *     (`ssh:22 rdp:3389`), `node` (its path, `Production/Web`), `zone`
+         *     (its name), `tags` (separated by spaces), `description`,
+         *     `status`. The file is the import's format. No account and no
+         *     secret. Each export is audited (`assets` `export`, with its
+         *     filters) before anything is read. A value a spreadsheet would read
+         *     as a formula (it starts with `=`, `+`, `-`, `@`, a tab or a
+         *     carriage return) is written after an apostrophe, which the import
+         *     removes.
+         */
+        get: operations["exportAssetsCSV"];
+        put?: never;
+        /**
+         * Import assets from CSV
+         * @description Needs `assets:write`, or `installation:organizations:write`
+         *     (ADR-0131). Reads a CSV in the export's format: a header line
+         *     naming the columns in any order (`name`, `address` and `platform`
+         *     required; the platform by its ID or its name), fields separated
+         *     by commas or semicolons, at most 2,000 assets. An asset is matched
+         *     by its name, regardless of case: a name no asset carries creates
+         *     one; an existing asset takes the row's values with
+         *     `update_existing` (an empty cell keeps what it has), or is
+         *     skipped. A node path that does not exist is created; a zone must
+         *     exist. With `dry_run`, nothing is changed and each row says what
+         *     the import would do. Otherwise each row is imported in its own
+         *     transaction and audited (`source` `csv`): a row refused does not
+         *     stop the others; the edition's asset cap (`ASSET_LIMIT_REACHED`)
+         *     stops the creations, the rows after it answering `NOT_TRIED`. A
+         *     file that cannot be read at all answers 400 with why.
+         */
+        post: operations["importAssetsCSV"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/account-exports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Export the accounts with their secrets, encrypted
+         * @description Needs `secrets:export`, held by `org_admin` and grantable in a
+         *     custom role; never an installation permission (ADR-0132). The
+         *     accounts of the organization (of a node and below it, or of one
+         *     asset), with their secrets, as a CSV encrypted with the passphrase
+         *     given: OpenPGP, AES-256, key derived by iterated and salted
+         *     SHA-256, integrity checked, as the backups' secrets (ADR-0055);
+         *     `gpg -d` or Kleopatra opens it. Columns: `asset`, `address`,
+         *     `platform`, `username`, `credential_type`, `privileged`,
+         *     `status`, `description`, `secret_from_template`,
+         *     `secret_updated_at`, `password`, `private_key`,
+         *     `key_passphrase`, `token`, `ca_certificate`. At most 5,000
+         *     accounts (`400 TOO_MANY_ACCOUNTS`: narrow it). The export, its
+         *     filters and the accounts it holds are audited
+         *     (`accounts` `secrets.export`) before any secret is read; the
+         *     passphrase is never kept nor logged. A secret that cannot be read
+         *     fails the export (503).
+         *
+         *     Each export asks again for the caller's second factor: a current
+         *     code of their authenticator app (or of RADIUS while RADIUS is the
+         *     second factor), each code used once (`401 INVALID_CODE`,
+         *     `403 MFA_REQUIRED` without an authenticator app). Only a session
+         *     of the console exports: never an API token
+         *     (`403 BROWSER_SESSION_REQUIRED`).
+         */
+        post: operations["exportAccountSecrets"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/orgs/{orgId}/assets/{assetId}": {
         parameters: {
             query?: never;
@@ -2545,6 +3201,8 @@ export interface paths {
          *     an account; in the same transaction, every account that follows the
          *     template gets the new secret, so one change reaches all of its
          *     assets. Accounts with a secret of their own keep it.
+         *     An API token stores the first secret only: replacing one answers
+         *     `403 BROWSER_SESSION_REQUIRED` (ADR-0141).
          */
         put: operations["setAccountTemplateSecret"];
         post?: never;
@@ -2651,6 +3309,8 @@ export interface paths {
          *     account stops using the template's secret. `409 ROTATION_IN_PROGRESS`
          *     while a rotation of its password is pending or running; an
          *     uncertain rotation is superseded (ADR-0070).
+         *     An API token stores the first secret only: replacing one answers
+         *     `403 BROWSER_SESSION_REQUIRED` (ADR-0141).
          */
         put: operations["setAccountSecret"];
         post?: never;
@@ -2765,7 +3425,9 @@ export interface paths {
          *     Names are unique regardless of case (`409 POLICY_NAME_TAKEN`).
          *     Subjects must be members or groups of the organization and targets
          *     its nodes, assets or accounts (`400 VALIDATION_FAILED` otherwise).
-         *     Supports `Idempotency-Key`. Writes an audit event.
+         *     Supports `Idempotency-Key`. Writes an audit event. An API token
+         *     does not write a policy that names its own user or one of their
+         *     groups (`403 BROWSER_SESSION_REQUIRED`, ADR-0141).
          */
         post: operations["createAccessPolicy"];
         delete?: never;
@@ -2795,13 +3457,18 @@ export interface paths {
          *     body replaces the whole policy, subjects and targets included; an
          *     absent `status` keeps the current one. Writes an audit event. A policy
          *     granted by a module (`managed_by`) answers `409 POLICY_MANAGED`:
-         *     delete it to revoke it.
+         *     delete it to revoke it. An API token does not replace a policy that
+         *     names, or would name, its own user or one of their groups
+         *     (`403 BROWSER_SESSION_REQUIRED`, ADR-0141).
          */
         put: operations["replaceAccessPolicy"];
         post?: never;
         /**
          * Delete an access policy
-         * @description Needs `policies:write`, or `installation:organizations:write`. Writes an audit event.
+         * @description Needs `policies:write`, or `installation:organizations:write`. Writes
+         *     an audit event. An API token does not delete a policy that names its
+         *     own user or one of their groups (`403 BROWSER_SESSION_REQUIRED`,
+         *     ADR-0141).
          */
         delete: operations["deleteAccessPolicy"];
         options?: never;
@@ -3073,6 +3740,109 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/orgs/{orgId}/connection-reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Connections waiting for a confirmation
+         * @description Connections an access policy asks a reviewer to confirm (ADR-0138),
+         *     newest first. `view=to_review` (the default) lists the pending
+         *     ones the caller may decide, `mine` the caller's own: both for every
+         *     member. `all` needs `sessions:read`, or
+         *     `installation:organizations:read`, and stays within the caller's
+         *     supervision scope (ADR-0069).
+         */
+        get: operations["listConnectionReviews"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/connection-reviews/{reviewId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                reviewId: components["parameters"]["ReviewId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get a connection confirmation
+         * @description For the user who asked, its reviewers, and who holds
+         *     `sessions:read` within their supervision scope; `404` for others.
+         *     The console follows it while the user waits, then asks for the
+         *     connection again.
+         */
+        get: operations["getConnectionReview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/connection-reviews/{reviewId}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                reviewId: components["parameters"]["ReviewId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm a connection
+         * @description By one of the reviewers, an active member of the organization,
+         *     never the user who asked (`403`). One already decided or past its
+         *     end answers `409`. The approval opens one connection of the session
+         *     that asked, within 10 minutes. Writes an audit event.
+         */
+        post: operations["approveConnectionReview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/connection-reviews/{reviewId}/deny": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                reviewId: components["parameters"]["ReviewId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refuse a connection
+         * @description As for approving; a comment, shown to the user, is required.
+         *     Writes an audit event.
+         */
+        post: operations["denyConnectionReview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/orgs/{orgId}/command-simulation": {
         parameters: {
             query?: never;
@@ -3175,6 +3945,36 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/orgs/{orgId}/members/{userId}/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                userId: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * What a member may open, and by which rules
+         * @description Needs `policies:read`. The member's effective access now, as
+         *     `my-access` gives it to the member: each asset, protocol and account
+         *     the access rules grant, with the actions and, in `policy_ids`, the
+         *     rules behind each account (the allows that matched and the denies
+         *     that took actions away). The member's address is not known: rules
+         *     limited to some addresses count only when `source_ip` is given.
+         *     Same filters and paging as `my-access`. A user who is not an active
+         *     member gets an empty list.
+         */
+        get: operations["listMemberAccess"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/orgs/{orgId}/terminal-tickets": {
         parameters: {
             query?: never;
@@ -3198,11 +3998,13 @@ export interface paths {
          *     `connect`; ADR-0073: the browser presents it to the database
          *     gateway on `/sql/ws`; `409 NOT_SQL` when the asset offers no
          *     PostgreSQL, MySQL/MariaDB, SQL Server or Oracle, ADR-0088). With
-         *     `client: native` (modes `rdp` and `vnc` only, ADR-0109), the ticket
-         *     is for a native RDP client (mstsc, FreeRDP, Remmina): valid 5
-         *     minutes, given as the user name to the SSH gateway's RDP listener,
-         *     whose address comes with it (`rdp_gateway`); the console puts both
-         *     in a `.rdp` file. The access decision is
+         *     `client: native` (modes `rdp`, `vnc`, `ssh` and `sftp`), the ticket
+         *     is for a native client, valid 5 minutes: an RDP client (mstsc,
+         *     FreeRDP, Remmina, ADR-0109) gives it as the user name to the SSH
+         *     gateway's RDP listener, whose address comes with it
+         *     (`rdp_gateway`), and the console puts both in a `.rdp` file; an
+         *     SSH or SFTP client (PuTTY, OpenSSH, WinSCP, ADR-0130) gives it as
+         *     the login name to the SSH gateway, and is asked for nothing else. The access decision is
          *     checked now (`403 ACCESS_DENIED`, nothing is audited; `403
          *     ASSET_FROZEN` when panic mode froze the asset, ADR-0046), then made
          *     again and audited when the gateway redeems the ticket, for the
@@ -3210,6 +4012,44 @@ export interface paths {
          *     logged, and only its hash is stored.
          */
         post: operations["createTerminalTicket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/launch-codes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Code to open an account in a program of the computer
+         * @description Any member of the organization, with a complete second factor
+         *     (ADR-0130). A single-use code, valid 60 seconds, for the BastionOS
+         *     client installed on the user's computer: the console opens it in a
+         *     `bastionos://launch` link, the client redeems
+         *     the code with `POST /launch-codes/redeem` on the bastion it was set
+         *     up for, and opens the program the user chose for the kind: a
+         *     terminal (`ssh`, needs `connect`), a file client (`sftp`, needs
+         *     `download` or `upload`), an RDP client (`rdp` and `vnc`, need
+         *     `connect`) or a database client (`database`, needs `connect`;
+         *     PostgreSQL, MySQL/MariaDB, SQL Server, MongoDB or Redis; `409
+         *     NOT_LAUNCHABLE` when the asset offers none of the kind's
+         *     protocols). The access decision is checked now (`403
+         *     ACCESS_DENIED`, `403 ASSET_FROZEN`, `403 MASKED_WORKBENCH_ONLY` at
+         *     redemption for a masked database account), made again at
+         *     redemption and again, audited, when the gateway opens the
+         *     connection. The code holds no secret of the account; only its hash
+         *     is stored.
+         */
+        post: operations["createLaunchCode"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3695,6 +4535,35 @@ export interface paths {
          *     `/guest/claim`.
          */
         post: operations["createGuestTicket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/launch-codes/redeem": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Redeem a launch code
+         * @description Public: called by the BastionOS client, with the code of a
+         *     `bastionos://` link (ADR-0130). The code is used once, within 60
+         *     seconds, and only while the console session that asked for it is
+         *     still open, with its second factor and not through an access relay
+         *     (`401 UNAUTHENTICATED` otherwise, as for an unknown or used code).
+         *     The answer is what the client needs to open the connection through
+         *     the bastion: a native ticket of 5 minutes for a terminal, a file
+         *     client or a desktop (`username`), or a database token of one hour
+         *     for a database client (`username` and `password`). An empty `host`
+         *     is the bastion's own. Limited as the sign-in.
+         */
+        post: operations["redeemLaunchCode"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4704,7 +5573,9 @@ export interface paths {
          * Create an approval workflow
          * @description Needs `access_requests:configure`. A workflow says which accounts
          *     may be requested, by whom, for how long and for which actions, and
-         *     who approves, in one to five stages. Users who are not members of
+         *     who approves: one to five stages, or a flow drawn in the designer
+         *     with conditions, copies, escalations and ends (premium ADR-0012).
+         *     It is published as version 1. Users who are not members of
          *     the organization answer `400`; a group that does not exist matches
          *     nobody.
          */
@@ -4732,8 +5603,9 @@ export interface paths {
         get: operations["getApprovalWorkflow"];
         /**
          * Replace an approval workflow
-         * @description Needs `access_requests:configure`. Pending requests keep the stages
-         *     they were created with.
+         * @description Needs `access_requests:configure`. Publishes the definition as the
+         *     next version at once and drops any draft. Pending requests keep the
+         *     path they resolved.
          */
         put: operations["replaceApprovalWorkflow"];
         post?: never;
@@ -4743,6 +5615,109 @@ export interface paths {
          *     stages; granted access stays until its end.
          */
         delete: operations["deleteApprovalWorkflow"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/approval-workflows/{workflowId}/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                workflowId: components["parameters"]["ApprovalWorkflowId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Save a draft of an approval workflow
+         * @description Needs `access_requests:configure`. The definition is checked as on
+         *     publication, then kept aside: requests follow the published version
+         *     until the draft is published (premium ADR-0012).
+         */
+        put: operations["saveApprovalWorkflowDraft"];
+        post?: never;
+        /**
+         * Discard the draft of an approval workflow
+         * @description Needs `access_requests:configure`.
+         */
+        delete: operations["discardApprovalWorkflowDraft"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/approval-workflows/{workflowId}/publish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                workflowId: components["parameters"]["ApprovalWorkflowId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Publish the draft of an approval workflow
+         * @description Needs `access_requests:configure`. The draft becomes the next
+         *     version; pending requests keep the path they resolved. `409
+         *     NO_DRAFT` when there is none.
+         */
+        post: operations["publishApprovalWorkflow"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/approval-workflows/{workflowId}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                workflowId: components["parameters"]["ApprovalWorkflowId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List the published versions of an approval workflow
+         * @description Needs `access_requests:read` or `access_requests:configure`. Newest first, at most 100.
+         */
+        get: operations["listApprovalWorkflowVersions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/approval-workflows/{workflowId}/simulate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                workflowId: components["parameters"]["ApprovalWorkflowId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Try an approval workflow with a made-up request
+         * @description Needs `access_requests:read` or `access_requests:configure`. Says
+         *     whether the workflow takes a request of this member for this
+         *     account, and the path, stages and outcome it would have. Nothing
+         *     is recorded.
+         */
+        post: operations["simulateApprovalWorkflow"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -4991,7 +5966,8 @@ export interface paths {
          * Create a discovery source
          * @description Needs `assets:write`. A NetBox, Proxmox VE or vCenter inventory read
          *     over https with a credential, which is sealed by the module and never
-         *     returned (ADR-0078). The caller becomes the source's owner:
+         *     returned (ADR-0078), or address ranges scanned by the module
+         *     (`network`, no credential). The caller becomes the source's owner:
          *     automatic imports run as them.
          */
         post: operations["createDiscoverySource"];
@@ -5202,6 +6178,178 @@ export interface paths {
         get: operations["listDiscoverySyncs"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/account-discovery-jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List the account discovery jobs
+         * @description Needs `accounts:read` or `accounts:write`. By name, with their last run.
+         */
+        get: operations["listAccountDiscoveryJobs"];
+        put?: never;
+        /**
+         * Create an account discovery job
+         * @description Needs `accounts:write`. A job lists the local accounts of Linux and
+         *     Unix assets: the core signs in to each through one of its SSH
+         *     accounts and reads /etc/passwd and /etc/group (ADR-0140); the module
+         *     never sees a secret. The caller becomes the owner: scans run as them.
+         */
+        post: operations["createAccountDiscoveryJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/account-discovery-jobs/{jobId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                jobId: components["parameters"]["AccountDiscoveryJobId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get an account discovery job
+         * @description Needs `accounts:read` or `accounts:write`.
+         */
+        get: operations["getAccountDiscoveryJob"];
+        /**
+         * Replace an account discovery job
+         * @description Needs `accounts:write`. The caller becomes the owner.
+         */
+        put: operations["replaceAccountDiscoveryJob"];
+        post?: never;
+        /**
+         * Delete an account discovery job
+         * @description Needs `accounts:write`. Its runs and the accounts found stay.
+         */
+        delete: operations["deleteAccountDiscoveryJob"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/account-discovery-jobs/{jobId}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                jobId: components["parameters"]["AccountDiscoveryJobId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run a job now
+         * @description Needs `accounts:write`. Starts a run as the caller and answers at
+         *     once. `409`: `RUN_IN_PROGRESS`, or `JOB_DISABLED`.
+         */
+        post: operations["runAccountDiscoveryJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/account-discovery-runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List the account discovery runs
+         * @description Needs `accounts:read` or `accounts:write`. Newest first.
+         */
+        get: operations["listAccountDiscoveryRuns"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/account-discovery-hosts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List the hosts scanned
+         * @description Needs `accounts:read` or `accounts:write`. The last scan of each asset, with counts of what it found.
+         */
+        get: operations["listAccountDiscoveryHosts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/discovered-accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List the accounts found on the hosts
+         * @description Needs `accounts:read` or `accounts:write`. By asset, then user name.
+         */
+        get: operations["listDiscoveredAccounts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/discovered-accounts/ignore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ignore accounts found, or take them back
+         * @description Needs `accounts:write`.
+         */
+        post: operations["ignoreDiscoveredAccounts"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5574,6 +6722,93 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/orgs/{orgId}/recording-exports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List the video exports of recordings
+         * @description Needs `recordings:export` (ADR-0136). Newest first, only those of
+         *     sessions the caller oversees.
+         */
+        get: operations["listRecordingExports"];
+        put?: never;
+        /**
+         * Make a video of a recording
+         * @description Needs `recordings:export` and Compliance Center entitled
+         *     (Enterprise Ultimate). One recorded channel of a connection whose
+         *     user the caller oversees becomes an H.264 MP4 video, made in the
+         *     background: follow its status. The module reads the recording as
+         *     the caller (`recording.exported` in the audit chain) and records
+         *     the video's SHA-256 (`recording_export.ready`) before it can be
+         *     downloaded. `409` `RECORDING_UNAVAILABLE` when the channel has no
+         *     stored recording, `TOO_MANY_EXPORTS` when ten wait already.
+         */
+        post: operations["createRecordingExport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/recording-exports/{exportId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                exportId: components["parameters"]["RecordingExportId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get a video export, without its content
+         * @description Needs `recordings:export`.
+         */
+        get: operations["getRecordingExport"];
+        put?: never;
+        post?: never;
+        /**
+         * Remove a video export
+         * @description Needs `recordings:export`. The video is removed at once; the removal is audited. Open after the license's expiry.
+         */
+        delete: operations["deleteRecordingExport"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/recording-exports/{exportId}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                exportId: components["parameters"]["RecordingExportId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Download a video export (MP4)
+         * @description Needs `recordings:export`. The exact bytes whose SHA-256 the
+         *     `recording_export.ready` audit event records, in
+         *     `X-Content-SHA256`. Each download is recorded. A stored chunk that
+         *     does not decrypt cuts the connection.
+         */
+        get: operations["getRecordingExportContent"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/system/operations/overview": {
         parameters: {
             query?: never;
@@ -5878,6 +7113,11 @@ export interface components {
             feature?: string;
             /** @description With `EDITION_REQUIRED`, the first edition that opens it. */
             edition?: string;
+            /**
+             * @description With `CONFIRMATION_REQUIRED` (409), the confirmation the
+             *     connection waits for (ADR-0138): follow it, then ask again.
+             */
+            review_id?: components["schemas"]["UUID"];
             /** @description Field-level validation errors. */
             errors?: {
                 field: string;
@@ -5920,7 +7160,7 @@ export interface components {
              * @description The task (ADR-0128).
              * @enum {string}
              */
-            name: "audit_checkpoints" | "directory_sync" | "lost_connections" | "unreported_rotations" | "command_review_expiry" | "recording_text_index" | "access_end_notice" | "module_grant_purge" | "update_check" | "audit_retention" | "recording_retention";
+            name: "audit_checkpoints" | "directory_sync" | "lost_connections" | "unreported_rotations" | "account_scan_sweep" | "command_review_expiry" | "sign_in_review_expiry" | "connection_review_expiry" | "recording_text_index" | "access_end_notice" | "module_grant_purge" | "update_check" | "usage_report" | "audit_retention" | "recording_retention";
             /** @description How often it runs. */
             every_seconds: number;
             /** @description Whether a run was ever recorded. */
@@ -6131,10 +7371,13 @@ export interface components {
              *     administrator who must use a security key signed in with a code
              *     of the app and must register a key (`/me/mfa/webauthn`, ADR-0062). Until it is
              *     `complete`, other operations answer `403 MFA_REQUIRED`
-             *     (`403 SECURITY_KEY_REQUIRED` for `enroll_key`).
+             *     (`403 SECURITY_KEY_REQUIRED` for `enroll_key`). `approval`:
+             *     every factor was given but a sign-in rule holds the session
+             *     until a reviewer confirms it (`GET /auth/sign-in-review`,
+             *     ADR-0137); other operations answer `403 SIGN_IN_APPROVAL_REQUIRED`.
              * @enum {string}
              */
-            mfa_state: "complete" | "verify" | "enroll" | "enroll_key";
+            mfa_state: "complete" | "verify" | "enroll" | "enroll_key" | "approval";
             /**
              * @description Present (true) when the user holds an administrative role but has
              *     no authenticator app: administrators are not required to enrol on
@@ -6157,6 +7400,120 @@ export interface components {
              * @description End of the session without further requests.
              */
             idle_expires_at: string;
+        };
+        /** @description The host's name, its `BASTION_NODE`. */
+        HANodeName: string;
+        HANode: {
+            name: components["schemas"]["HANodeName"];
+            /** @enum {string} */
+            role: "full" | "witness";
+            /**
+             * @description `active` holds the control plane's lease; `silent` has not been heard for over a minute.
+             * @enum {string}
+             */
+            state: "active" | "standby" | "witness" | "silent";
+            version: string;
+            /** Format: date-time */
+            joined_at?: string;
+            /** Format: date-time */
+            last_seen_at: string;
+        };
+        HAJoin: {
+            id: components["schemas"]["UUID"];
+            node: components["schemas"]["HANodeName"];
+            /** @enum {string} */
+            role: "full" | "witness";
+            /**
+             * @description `token`: not used yet; `requested`: the host is waiting, compare `pairing_code`; `accepted`: delivery pending.
+             * @enum {string}
+             */
+            status: "token" | "requested" | "accepted";
+            pairing_code?: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            expires_at: string;
+        };
+        HAVipHost: {
+            node: components["schemas"]["HANodeName"];
+            /** @description The network interface that carries the virtual IP, e.g. eth0. */
+            interface: string;
+            /**
+             * Format: ipv4
+             * @description The host's own address on that interface (VRRP unicast).
+             */
+            address: string;
+        };
+        HAVip: {
+            /** @description The virtual IP with its prefix, e.g. 192.0.2.10/24. */
+            address: string;
+            /** @description VRRP virtual router ID, unique on the network segment. */
+            router_id: number;
+            hosts: components["schemas"]["HAVipHost"][];
+        };
+        HACheck: {
+            /** @enum {string} */
+            name: "hosts" | "versions" | "active" | "shared_files" | "vip" | "witness";
+            ok: boolean;
+            detail?: string;
+        };
+        HAState: {
+            /** @description The build can join hosts (Enterprise). */
+            available: boolean;
+            /** @description The installation runs its own replicated PostgreSQL, OpenBao and object storage ("everything included", ADR-0146): a witness host can join. */
+            bundled?: boolean;
+            /**
+             * @description How many instances of each service serve, from the license (ADR-0143).
+             * @enum {string}
+             */
+            mode: "single" | "active-passive" | "active-active";
+            nodes: components["schemas"]["HANode"][];
+            joins: components["schemas"]["HAJoin"][];
+            vip?: components["schemas"]["HAVip"];
+            checks?: components["schemas"]["HACheck"][];
+        };
+        HAJoinTokenRequest: {
+            node: components["schemas"]["HANodeName"];
+            /** @enum {string} */
+            role: "full" | "witness";
+            /** @description Second-factor code. */
+            code: string;
+        };
+        HAJoinToken: {
+            join: components["schemas"]["HAJoin"];
+            /** @description `bosj_` and 43 characters; shown once. */
+            token: string;
+            /** @description The command to paste on the new host. */
+            command: string;
+        };
+        HAJoinRequest: {
+            token: string;
+            /** @description The host's X25519 public key, base64url. */
+            public_key: string;
+        };
+        HAJoinRequested: {
+            id: components["schemas"]["UUID"];
+            node: components["schemas"]["HANodeName"];
+            pairing_code: string;
+            /** @description The version the installation runs; the host installs the same. */
+            version: string;
+        };
+        HABundleRequest: {
+            token: string;
+        };
+        /**
+         * @description The shared files (a tar archive of `.env` and `.secrets/`) encrypted
+         *     to the host's key: X25519 with an ephemeral key, HKDF-SHA256 (salt:
+         *     the ephemeral then the host's public key; info
+         *     `bastionos-ha-bundle/v1`) into 64 bytes, the first 32 an AES-256-CBC
+         *     key (PKCS#7 padding), the last 32 an HMAC-SHA256 key over the IV then
+         *     the ciphertext. Every part base64url.
+         */
+        HASealedBundle: {
+            ephemeral_key: string;
+            iv: string;
+            ciphertext: string;
+            mac: string;
         };
         MFACode: {
             /** @description 6 digits of the authenticator app, or a recovery code (dashes and spaces ignored) where accepted. */
@@ -6256,6 +7613,58 @@ export interface components {
             credential: {
                 [key: string]: unknown;
             };
+        };
+        ApiTokenPreset: {
+            /** @description inventory_read, audit_read… */
+            name: string;
+            permissions: string[];
+        };
+        ApiTokenPresets: {
+            presets: components["schemas"]["ApiTokenPreset"][];
+            /** @description Every permission a custom token may choose. */
+            permissions: string[];
+        };
+        ApiTokenCreate: {
+            name: string;
+            /** @description `full` (all of the user's rights), `custom` (permissions) or a ready-made scope. */
+            preset: string;
+            /** @description The permissions of a `custom` token. */
+            permissions?: string[];
+            /** @description The only organization the token may act in; absent for all of the user's. */
+            org_id?: components["schemas"]["UUID"];
+            /** Format: date-time */
+            expires_at: string;
+        };
+        ApiToken: {
+            id: components["schemas"]["UUID"];
+            user_id: components["schemas"]["UUID"];
+            username: string;
+            name: string;
+            /** @description The first characters after bos_, to tell tokens apart. */
+            prefix: string;
+            preset: string;
+            /** @description Empty for a `full` token. */
+            permissions: string[];
+            org_id?: components["schemas"]["UUID"];
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            expires_at: string;
+            /** Format: date-time */
+            last_used_at?: string;
+            last_used_address?: string;
+            /** Format: date-time */
+            revoked_at?: string;
+            /** @enum {string} */
+            status: "active" | "expired" | "revoked";
+        };
+        ApiTokenList: {
+            items: components["schemas"]["ApiToken"][];
+        };
+        ApiTokenCreated: {
+            token: components["schemas"]["ApiToken"];
+            /** @description The token (bos_…), shown once. */
+            secret: string;
         };
         SecurityKey: {
             id: components["schemas"]["UUID"];
@@ -6584,6 +7993,15 @@ export interface components {
             readonly ssh_host_key_fingerprint?: string;
             /** @description SHA-256 fingerprint of the RDP server's certificate trusted on the first desktop (ADR-0083), as `SHA256:` then hex pairs separated by colons; absent before it. Another certificate refuses the desktop. */
             readonly rdp_certificate_fingerprint?: string;
+            /**
+             * @description How the RDP certificate is checked (ADR-0135): `first_use` trusts the first one seen (ADR-0083); `pinned` accepts only the fingerprint set with `rdp_certificate_pin`; `authority` requires a chain to `rdp_certificate_ca` (the system's authorities when absent) for `rdp_certificate_name` (the address's host when absent), the fingerprint then following renewals.
+             * @enum {string}
+             */
+            rdp_certificate_check?: "first_use" | "pinned" | "authority";
+            /** @description Authorities (PEM) of the `authority` check; absent for the system's. */
+            rdp_certificate_ca?: string;
+            /** @description Name the certificate must be for with the `authority` check; absent for the address's host. */
+            rdp_certificate_name?: string;
             /** @description SHA-256 fingerprint of the SQL Server's certificate trusted on the first connection (ADR-0105), in the form of `rdp_certificate_fingerprint`; absent before it, and never kept when the gateway verifies certificates (`BASTION_DB_SERVER_TLS=verify-full`). Another certificate refuses the connection. */
             readonly sqlserver_certificate_fingerprint?: string;
             /** @description How the asset's web interface is opened (ADR-0125); present when the asset offers the protocol `web`. */
@@ -6625,6 +8043,17 @@ export interface components {
             forget_ssh_host_key?: boolean;
             /** @description Clears the trusted RDP certificate, after it was renewed; the next desktop trusts the certificate the server presents (ADR-0083). */
             forget_rdp_certificate?: boolean;
+            /**
+             * @description How the RDP certificate is checked (ADR-0135), see `Asset`.
+             * @enum {string}
+             */
+            rdp_certificate_check?: "first_use" | "pinned" | "authority";
+            /** @description Sets the trusted RDP certificate's SHA-256 fingerprint, hex pairs with or without colons and `SHA256:`; not with `forget_rdp_certificate`. */
+            rdp_certificate_pin?: string;
+            /** @description Authorities (PEM certificates) of the `authority` check; empty for the system's. */
+            rdp_certificate_ca?: string;
+            /** @description Name (host name or IP address) checked with `authority`; empty for the address's host. */
+            rdp_certificate_name?: string;
             /** @description Clears the trusted SQL Server certificate, after it was renewed; the next connection trusts the certificate the server presents (ADR-0105). */
             forget_sqlserver_certificate?: boolean;
             /** @description Replaces how the web interface is opened (ADR-0125); the asset must offer the protocol `web`. */
@@ -7760,6 +9189,7 @@ export interface components {
              *     the applicable denies; none left denies it.
              */
             actions?: components["schemas"]["PolicyAction"][];
+            confirmation?: components["schemas"]["PolicyConfirmation"];
         };
         AccessPolicy: {
             id: components["schemas"]["UUID"];
@@ -7788,6 +9218,7 @@ export interface components {
             managed_by?: string;
             /** @description The module's reference, such as the access request. */
             reference?: string;
+            confirmation?: components["schemas"]["PolicyConfirmation"];
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -7852,6 +9283,11 @@ export interface components {
             status: "waiting" | "pending" | "approved" | "denied";
             approvers: components["schemas"]["ApprovalParties"];
             decisions: components["schemas"]["AccessRequestApproval"][];
+            /** @description Hours without a decision before `escalate_to` may decide too (premium ADR-0012). */
+            escalate_after_hours?: number;
+            escalate_to?: components["schemas"]["ApprovalParties"];
+            /** @description The pending stage was escalated. */
+            escalated?: boolean;
         };
         AccessRequest: {
             id: components["schemas"]["UUID"];
@@ -7865,6 +9301,10 @@ export interface components {
             /** Format: date-time */
             starts_at?: string;
             workflow: components["schemas"]["PartyRef"];
+            /** @description The published version of the workflow the request followed. */
+            workflow_version?: number;
+            /** @description The nodes of the workflow's flow the request went through, resolved when it was made (premium ADR-0012). */
+            path?: components["schemas"]["ApprovalPathStep"][];
             stages: components["schemas"]["AccessRequestStage"][];
             /** @description Index of the pending stage, absent once decided. */
             current_stage?: number;
@@ -7928,6 +9368,86 @@ export interface components {
             approvers: components["schemas"]["ApprovalParties"];
             /** @description Approvals needed, from different approvers; the requester never approves their own request. */
             required: number;
+            escalate_after_hours?: number;
+            escalate_to?: components["schemas"]["ApprovalParties"];
+        };
+        /** @description A weekly window; `to` before `from` runs past midnight and belongs to the day it starts. */
+        ApprovalWindow: {
+            days: number[];
+            from: string;
+            to: string;
+            /** @description IANA time zone (default UTC). */
+            timezone?: string;
+        };
+        /**
+         * @description One test of a condition branch, on what the request asks:
+         *     `duration` (`gt`/`lte` `minutes`), `actions` and `protocols`
+         *     (`any_of` `values`), `requester_groups` (`any_of` `groups`),
+         *     `targets` (`in` `targets`), `time` (`within`/`outside` `window`,
+         *     at the start of the access).
+         */
+        ApprovalRule: {
+            /** @enum {string} */
+            field: "duration" | "actions" | "protocols" | "requester_groups" | "targets" | "time";
+            /** @enum {string} */
+            op: "gt" | "lte" | "any_of" | "in" | "within" | "outside";
+            minutes?: number;
+            values?: string[];
+            groups?: components["schemas"]["UUID"][];
+            targets?: components["schemas"]["ApprovalScope"];
+            window?: components["schemas"]["ApprovalWindow"];
+        };
+        ApprovalBranch: {
+            name: string;
+            /**
+             * @description Every rule holds (default), or one.
+             * @enum {string}
+             */
+            match?: "all" | "any";
+            rules: components["schemas"]["ApprovalRule"][];
+            next: string;
+        };
+        /**
+         * @description A box of the workflow designer. `approval`: approvers, how many
+         *     must approve, an optional escalation, then `next`. `notify`: a copy
+         *     to notification channels, then `next`. `condition`: the first
+         *     branch whose rules hold, otherwise `otherwise`. `grant`: access is
+         *     granted (at once when no approval came before). `deny`: refused,
+         *     with `message`.
+         */
+        ApprovalNode: {
+            id: string;
+            /** @enum {string} */
+            kind: "approval" | "condition" | "notify" | "grant" | "deny";
+            name: string;
+            next?: string;
+            approvers?: components["schemas"]["ApprovalParties"];
+            required?: number;
+            escalate_after_hours?: number;
+            escalate_to?: components["schemas"]["ApprovalParties"];
+            channels?: components["schemas"]["UUID"][];
+            branches?: components["schemas"]["ApprovalBranch"][];
+            otherwise?: string;
+            message?: string;
+            x?: number;
+            y?: number;
+        };
+        /**
+         * @description The graph of a workflow (premium ADR-0012): no cycle, every node
+         *     reachable from `start`, every path ending in `grant` or `deny`, at
+         *     most ten approvals on a path.
+         */
+        ApprovalFlow: {
+            start: string;
+            nodes: components["schemas"]["ApprovalNode"][];
+        };
+        ApprovalPathStep: {
+            node: string;
+            /** @enum {string} */
+            kind: "approval" | "condition" | "notify" | "grant" | "deny";
+            name: string;
+            /** @description The branch a condition took; absent when none held. */
+            branch?: string;
         };
         ApprovalWorkflowInput: {
             name: string;
@@ -7942,7 +9462,38 @@ export interface components {
             max_duration_minutes: number;
             /** @description Hours a request may wait for its decisions (default 72). */
             pending_hours?: number;
-            stages: components["schemas"]["ApprovalStageInput"][];
+            /** @description Ordered stages (ADR-0002), turned into a chain of approvals; give `stages` or `flow`. */
+            stages?: components["schemas"]["ApprovalStageInput"][];
+            flow?: components["schemas"]["ApprovalFlow"];
+        };
+        /** @description A workflow as published or as drafted. */
+        ApprovalWorkflowDefinition: {
+            name: string;
+            description?: string;
+            status?: components["schemas"]["OrganizationStatus"];
+            priority?: number;
+            targets: components["schemas"]["ApprovalScope"];
+            requesters: components["schemas"]["ApprovalRequesters"];
+            actions?: components["schemas"]["PolicyAction"][];
+            max_duration_minutes: number;
+            pending_hours?: number;
+            flow: components["schemas"]["ApprovalFlow"];
+        };
+        /** @description A definition saved but not published. */
+        ApprovalWorkflowDraft: {
+            name: string;
+            description?: string;
+            status?: components["schemas"]["OrganizationStatus"];
+            priority?: number;
+            targets: components["schemas"]["ApprovalScope"];
+            requesters: components["schemas"]["ApprovalRequesters"];
+            actions?: components["schemas"]["PolicyAction"][];
+            max_duration_minutes: number;
+            pending_hours?: number;
+            flow: components["schemas"]["ApprovalFlow"];
+            /** Format: date-time */
+            saved_at: string;
+            saved_by: components["schemas"]["PartyRef"];
         };
         ApprovalWorkflow: {
             id: components["schemas"]["UUID"];
@@ -7956,11 +9507,52 @@ export interface components {
             actions: components["schemas"]["PolicyAction"][];
             max_duration_minutes: number;
             pending_hours: number;
-            stages: components["schemas"]["ApprovalStageInput"][];
+            flow: components["schemas"]["ApprovalFlow"];
+            /** @description Publications so far, from 1. */
+            version: number;
+            /** Format: date-time */
+            published_at: string;
+            published_by?: components["schemas"]["PartyRef"];
+            draft?: components["schemas"]["ApprovalWorkflowDraft"];
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
             updated_at: string;
+        };
+        ApprovalWorkflowVersion: {
+            version: number;
+            /** Format: date-time */
+            published_at: string;
+            published_by?: components["schemas"]["PartyRef"];
+            definition: components["schemas"]["ApprovalWorkflowDefinition"];
+        };
+        ApprovalWorkflowVersionList: {
+            items: components["schemas"]["ApprovalWorkflowVersion"][];
+        };
+        ApprovalWorkflowSimulation: {
+            requester_id: components["schemas"]["UUID"];
+            account_id: components["schemas"]["UUID"];
+            actions?: components["schemas"]["PolicyAction"][];
+            duration_minutes?: number;
+            /** Format: date-time */
+            starts_at?: string;
+            /** @description Try the draft rather than the published version. */
+            draft?: boolean;
+        };
+        ApprovalWorkflowSimulationResult: {
+            /** @description The workflow covers the account, the requester, the duration and the actions. */
+            applies: boolean;
+            /** @enum {string} */
+            reason?: "targets" | "requesters" | "duration" | "actions" | "account_disabled";
+            /** @description Requests for this account by this requester use this workflow now. */
+            chosen: boolean;
+            chosen_other?: components["schemas"]["PartyRef"];
+            /** @enum {string} */
+            outcome?: "approval" | "granted" | "denied";
+            message?: string;
+            path: components["schemas"]["ApprovalPathStep"][];
+            stages: components["schemas"]["ApprovalStageInput"][];
+            version: number;
         };
         ApprovalWorkflowPage: {
             items: components["schemas"]["ApprovalWorkflow"][];
@@ -8064,6 +9656,8 @@ export interface components {
             /** @description 24 is any time. */
             hours: number;
         };
+        /** @enum {string} */
+        RotationSystem: "unix" | "windows" | "database";
         RotationScheduleInput: {
             name: string;
             description?: string;
@@ -8079,6 +9673,12 @@ export interface components {
              *     SSH keys or both. Default `[password]`.
              */
             credential_types?: ("password" | "ssh_key")[];
+            /**
+             * @description Where the schedule rotates (ADR-0139): `unix` (Linux, Unix, macOS,
+             *     network devices), `windows`, `database` (passwords only).
+             *     Default `[unix]`.
+             */
+            systems?: components["schemas"]["RotationSystem"][];
         };
         RotationSchedule: {
             id: components["schemas"]["UUID"];
@@ -8092,6 +9692,8 @@ export interface components {
             password_length: number;
             /** @description The kinds of accounts it rotates; absent from a module that rotates passwords only. */
             credential_types?: ("password" | "ssh_key")[];
+            /** @description Where it rotates; absent from a module that rotates on Unix hosts only. */
+            systems?: components["schemas"]["RotationSystem"][];
             /** @description The member the rotations run as, who last saved the schedule. */
             owner: {
                 id: components["schemas"]["UUID"];
@@ -8157,7 +9759,7 @@ export interface components {
             next_cursor?: string;
         };
         /** @enum {string} */
-        DiscoverySourceKind: "netbox" | "proxmox" | "vcenter" | "aws" | "azure" | "gcp";
+        DiscoverySourceKind: "netbox" | "proxmox" | "vcenter" | "aws" | "azure" | "gcp" | "network";
         DiscoverySourceInput: {
             name: string;
             kind: components["schemas"]["DiscoverySourceKind"];
@@ -8165,9 +9767,16 @@ export interface components {
              * @description https URL of the inventory (NetBox, Proxmox on 8006, vCenter), without user, query or fragment;
              *     for aws the region's EC2 endpoint (https://ec2.REGION.amazonaws.com), for azure the subscription
              *     (https://management.azure.com/subscriptions/ID), for gcp the project
-             *     (https://compute.googleapis.com/compute/v1/projects/PROJECT).
+             *     (https://compute.googleapis.com/compute/v1/projects/PROJECT); empty for network.
              */
             url: string;
+            /**
+             * @description network only: what to scan, as addresses, CIDR prefixes (IPv4 /20 or narrower,
+             *     IPv6 /116 or narrower) or ranges (10.0.0.10-10.0.0.50, 10.0.0.10-50); 4096 addresses at most.
+             */
+            ranges?: string[];
+            /** @description network only, the TCP ports tried; empty for the usual ones (SSH, Telnet, RDP, VNC, WinRM, databases). */
+            ports?: number[];
             /** @description PEM certificates trusted for this source, on top of the system's; TLS is never skipped. */
             ca_pem?: string;
             /** @description The vCenter user (vcenter), the access key ID (aws) or TENANT/CLIENT-ID (azure); empty otherwise. */
@@ -8212,6 +9821,8 @@ export interface components {
             zone_id?: components["schemas"]["UUID"];
             name_prefix: string;
             tags: string[];
+            ranges?: string[];
+            ports?: number[];
             auto_import: boolean;
             interval_minutes: number;
             /** @description The member automatic imports run as, who last saved the source. */
@@ -8254,6 +9865,8 @@ export interface components {
             platform: string;
             description: string;
             power: string;
+            /** @description network sources, the TCP ports found open. */
+            ports?: number[];
             /** @enum {string} */
             status: "new" | "imported" | "ignored";
             /** @description Not listed by the last sync. */
@@ -8340,6 +9953,49 @@ export interface components {
                 certificate?: components["schemas"]["HypervisorCertificate"];
             };
         };
+        AssetCSVImport: {
+            /** @description The content of the file, UTF-8. */
+            csv: string;
+            /** @description Existing assets take the row's values; otherwise they are skipped. */
+            update_existing?: boolean;
+            /** @description Change nothing; say what each row would do. */
+            dry_run?: boolean;
+        };
+        AssetCSVImportResult: {
+            dry_run: boolean;
+            rows: {
+                /** @description The line of the file. */
+                line: number;
+                name: string;
+                /**
+                 * @description With `dry_run`, what the import would do; otherwise what it did.
+                 * @enum {string}
+                 */
+                action: "create" | "update" | "unchanged" | "skip" | "fail";
+                /**
+                 * @description Why the row fails: INVALID_NAME, INVALID_ADDRESS,
+                 *     UNKNOWN_PLATFORM, INVALID_PROTOCOLS, INVALID_NODE,
+                 *     UNKNOWN_ZONE, INVALID_TAGS, INVALID_DESCRIPTION,
+                 *     INVALID_STATUS, DUPLICATE_NAME (twice in the file),
+                 *     ZONE_NOT_ALLOWED (a zone's jump host), EDITION_REQUIRED,
+                 *     ASSET_NAME_TAKEN, ASSET_LIMIT_REACHED, NOT_TRIED,
+                 *     VALIDATION_FAILED, NOT_FOUND.
+                 */
+                code?: string;
+                /** @description What an update changes. */
+                fields?: string[];
+                asset_id?: components["schemas"]["UUID"];
+            }[];
+            /** @description The node paths created, or to create. */
+            new_nodes: string[];
+        };
+        AccountSecretsExport: {
+            /** @description Encrypts the file; at least 12 characters. Never kept. */
+            passphrase: string;
+            code: components["schemas"]["TotpCode"];
+            node_id?: components["schemas"]["UUID"];
+            asset_id?: components["schemas"]["UUID"];
+        };
         HypervisorImportRequest: {
             kind: components["schemas"]["HypervisorKind"];
             /** @description The hypervisor read, recorded in the audit (its host only). */
@@ -8412,6 +10068,126 @@ export interface components {
             items: components["schemas"]["DiscoverySync"][];
             /** @description Absent on the last page. */
             next_cursor?: string;
+        };
+        AccountDiscoveryJobInput: {
+            name: string;
+            /** @description Every Linux and Unix asset with an SSH account. */
+            all_assets?: boolean;
+            /** @description The assets of these nodes. */
+            node_ids?: components["schemas"]["UUID"][];
+            asset_ids?: components["schemas"]["UUID"][];
+            /** @enum {string} */
+            status?: "active" | "disabled";
+            /** @description 0 (only when asked) or 60 to 43200. */
+            interval_minutes?: number;
+        };
+        AccountDiscoveryRun: {
+            id: components["schemas"]["UUID"];
+            org_id: components["schemas"]["UUID"];
+            job_id?: components["schemas"]["UUID"];
+            job_name: string;
+            /** @enum {string} */
+            trigger: "manual" | "schedule";
+            user_id?: components["schemas"]["UUID"];
+            /** @enum {string} */
+            status: "running" | "succeeded" | "failed";
+            /** @description MODULE_NOT_ENTITLED, USER_NOT_ALLOWED, FROZEN, INTERRUPTED... */
+            error?: string;
+            hosts: number;
+            scanned: number;
+            failed: number;
+            found: number;
+            /** @description Accounts seen for the first time. */
+            added: number;
+            /** Format: date-time */
+            started_at: string;
+            /** Format: date-time */
+            ended_at?: string;
+        };
+        AccountDiscoveryRunList: {
+            items: components["schemas"]["AccountDiscoveryRun"][];
+        };
+        AccountDiscoveryJob: {
+            id: components["schemas"]["UUID"];
+            org_id: components["schemas"]["UUID"];
+            name: string;
+            all_assets: boolean;
+            node_ids: components["schemas"]["UUID"][];
+            asset_ids: components["schemas"]["UUID"][];
+            /** @enum {string} */
+            status: "active" | "disabled";
+            interval_minutes: number;
+            /** @description The member scans run as, who last saved the job. */
+            owner: {
+                id: components["schemas"]["UUID"];
+                name: string;
+            };
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: date-time */
+            ran_at?: string;
+            last_run?: components["schemas"]["AccountDiscoveryRun"];
+        };
+        AccountDiscoveryJobList: {
+            items: components["schemas"]["AccountDiscoveryJob"][];
+        };
+        AccountDiscoveryHost: {
+            asset_id: components["schemas"]["UUID"];
+            asset_name: string;
+            account_id: components["schemas"]["UUID"];
+            /** @description The account the scan signed in with. */
+            username: string;
+            /** @enum {string} */
+            status: "succeeded" | "failed";
+            /** @description Why the last scan failed (scan_refused, scan_timeout, no_gateway, ACCESS_DENIED...). */
+            reason?: string;
+            /** Format: date-time */
+            scanned_at: string;
+            accounts: number;
+            unmanaged: number;
+            privileged: number;
+        };
+        AccountDiscoveryHostList: {
+            items: components["schemas"]["AccountDiscoveryHost"][];
+        };
+        DiscoveredAccount: {
+            id: components["schemas"]["UUID"];
+            asset_id: components["schemas"]["UUID"];
+            asset_name: string;
+            username: string;
+            /** Format: int64 */
+            uid: number;
+            /** Format: int64 */
+            gid: number;
+            home: string;
+            shell: string;
+            groups: string[];
+            /** @description Has a login shell. */
+            login: boolean;
+            /** @description UID 0, or a member of root, sudo, wheel or admin. */
+            privileged: boolean;
+            /** @description A system account (UID below 1000). */
+            system: boolean;
+            /** @description An account of the asset in BastionOS. */
+            managed: boolean;
+            ignored: boolean;
+            /** @description Not listed by the last scan. */
+            missing: boolean;
+            /** Format: date-time */
+            first_seen_at: string;
+            /** Format: date-time */
+            seen_at: string;
+        };
+        DiscoveredAccountPage: {
+            items: components["schemas"]["DiscoveredAccount"][];
+            /** @description Absent on the last page. */
+            next_cursor?: string;
+        };
+        DiscoveredAccountIgnoreRequest: {
+            ids: components["schemas"]["UUID"][];
+            ignored: boolean;
         };
         ComplianceMember: {
             id: components["schemas"]["UUID"];
@@ -8651,6 +10427,72 @@ export interface components {
             updated_at: string;
             /** @description Whether the installation can send e-mail. */
             mail_configured?: boolean;
+        };
+        RecordingExportInput: {
+            connection_id: components["schemas"]["UUID"];
+            channel: number;
+            /**
+             * @description Pauses longer than this are shortened to it (0 keeps the session's pace). The clock above the picture still tells the real time.
+             * @default 0
+             */
+            idle_limit_seconds: number;
+            /**
+             * @description IANA time zone of the clock above the picture.
+             * @default UTC
+             */
+            time_zone: string;
+        };
+        RecordingExportSession: {
+            user_id?: components["schemas"]["UUID"];
+            username?: string;
+            account_id?: components["schemas"]["UUID"];
+            account?: string;
+            asset_id?: components["schemas"]["UUID"];
+            asset?: string;
+            protocol?: string;
+            /** Format: date-time */
+            started_at?: string;
+            /** Format: date-time */
+            ended_at?: string;
+        };
+        RecordingExport: {
+            id: components["schemas"]["UUID"];
+            org_id: components["schemas"]["UUID"];
+            connection_id: components["schemas"]["UUID"];
+            channel: number;
+            requested_by: components["schemas"]["ComplianceMember"];
+            session: components["schemas"]["RecordingExportSession"];
+            idle_limit_seconds: number;
+            time_zone: string;
+            /** @enum {string} */
+            status: "queued" | "running" | "ready" | "failed" | "expired";
+            /** @description Why it failed (FORBIDDEN, TOO_LONG, TOO_LARGE, RECORDING_CORRUPT, INTERRUPTED...). */
+            error?: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            started_at?: string;
+            /** Format: date-time */
+            ready_at?: string;
+            /**
+             * Format: date-time
+             * @description When the video is removed.
+             */
+            expires_at?: string;
+            /** @enum {string} */
+            kind?: "terminal" | "desktop";
+            width?: number;
+            height?: number;
+            /** Format: int64 */
+            duration_ms: number;
+            sha256?: string;
+            /** Format: int64 */
+            size_bytes: number;
+        };
+        RecordingExportPage: {
+            items: components["schemas"]["RecordingExport"][];
+            /** @description Absent on the last page. */
+            next_cursor?: string;
         };
         OperationsMember: {
             id: components["schemas"]["UUID"];
@@ -8909,6 +10751,37 @@ export interface components {
             /** @description Absent on the last page. */
             next_cursor?: string;
         };
+        AuditCounts: {
+            /** @description Sessions opened. */
+            sessions: number;
+            commands: number;
+            /** @description Commands a command policy refused. */
+            commands_refused: number;
+            /** @description File operations (SFTP). */
+            transfers: number;
+            /** @description Connections the access rules refused. */
+            access_denied: number;
+            logins: number;
+            logins_failed: number;
+            admin_changes: number;
+            /** @description Every event, of any kind. */
+            events: number;
+        };
+        AuditSummary: {
+            /** @description Oldest first, one per day of the period. */
+            days: (components["schemas"]["AuditCounts"] & {
+                /** Format: date */
+                day: string;
+            })[];
+            totals: components["schemas"]["AuditCounts"];
+            /** @description At most 6, most sessions first. */
+            top_users: {
+                id: string;
+                display?: string;
+                sessions: number;
+                commands_refused: number;
+            }[];
+        };
         ConnectionActivity: {
             /** @description Oldest first, one per day of the period. */
             days: {
@@ -9014,19 +10887,23 @@ export interface components {
             /**
              * @description `export`: a download from the SQL workbench (ADR-0093); its
              *     path names what was exported and the file's format.
+             *     `paste` and `copy`: text that crossed the clipboard of a native
+             *     RDP client (ADR-0135), to the desktop and to the user's
+             *     computer; their path is `clipboard`. Files of a native client's
+             *     exchange drive are `upload` and `download`, under `BastionOS/`.
              * @enum {string}
              */
-            operation: "download" | "upload" | "remove" | "rename" | "mkdir" | "rmdir" | "setstat" | "symlink" | "link" | "export";
+            operation: "download" | "upload" | "remove" | "rename" | "mkdir" | "rmdir" | "setstat" | "symlink" | "link" | "export" | "paste" | "copy";
             /** @description The path as the client sent it (relative paths are relative to the account's home directory); for an export, what was exported. */
             path: string;
             /** @description The new name (`rename`) or what the link points to (`symlink`, `link`). */
             target_path?: string;
             /**
              * Format: int64
-             * @description Bytes read (`download`), written (`upload`) or received by the browser (`export`); 0 otherwise.
+             * @description Bytes read (`download`), written (`upload`), received by the browser (`export`) or crossing the clipboard (`paste`, `copy`); 0 otherwise.
              */
             bytes: number;
-            /** @description SHA-256 of what the browser received, in lower-case hexadecimal (`export`). */
+            /** @description SHA-256 of what the browser received (`export`), of a file of the exchange drive or of clipboard text (ADR-0135), in lower-case hexadecimal. */
             sha256?: string;
             /**
              * @description `failed`: the target refused or failed it; `denied`: the
@@ -9048,6 +10925,54 @@ export interface components {
             /** @description Absent on the last page. */
             next_cursor?: string;
         };
+        /**
+         * @description What the BastionOS client opens (ADR-0130): a terminal, a file
+         *     client, a remote desktop, or a database client.
+         * @enum {string}
+         */
+        LaunchKind: "ssh" | "sftp" | "rdp" | "vnc" | "database";
+        LaunchCodeRequest: {
+            /** @description User name of the account on the asset. */
+            account: string;
+            /** @description Name of the asset (case-insensitive). */
+            asset: string;
+            kind: components["schemas"]["LaunchKind"];
+        };
+        LaunchCode: {
+            /** @description The code, single use: `blc_` then base64url. The console hands it to the client in `bastionos://launch?bastion=<host[:port] of the console>&code=<code>`. */
+            code: string;
+            kind: components["schemas"]["LaunchKind"];
+            /** @description The protocol of the asset the launch opens. */
+            protocol: string;
+            asset_name: string;
+            account_username: string;
+            /** Format: date-time */
+            expires_at: string;
+        };
+        LaunchRedeemRequest: {
+            code: string;
+        };
+        Launch: {
+            kind: components["schemas"]["LaunchKind"];
+            /** @description The BastionOS user who asked for the code: the client shows it before opening a link that came from a browser. */
+            user: string;
+            /** @description ssh, rdp, vnc, or the database protocol. */
+            protocol: string;
+            /** @description Where the client connects; absent: the bastion's own host. */
+            host?: string;
+            port: number;
+            /** @description The login name: the native ticket, or `user#account@asset` for a database. */
+            username: string;
+            /** @description A database client's password: the database token. Absent otherwise. */
+            password?: string;
+            asset_name: string;
+            account_username: string;
+            /**
+             * Format: date-time
+             * @description When the ticket or the token can no longer be used to connect.
+             */
+            expires_at: string;
+        };
         TerminalTicketRequest: {
             /** @description User name of the account on the asset. */
             account: string;
@@ -9055,7 +10980,7 @@ export interface components {
             asset: string;
             mode?: components["schemas"]["TerminalMode"];
             /**
-             * @description `native`: for a native RDP client (modes `rdp` and `vnc`, ADR-0109), valid 5 minutes.
+             * @description `native`: for a native client, valid 5 minutes: an RDP client (modes `rdp` and `vnc`, ADR-0109), an SSH or SFTP client (modes `ssh` and `sftp`, ADR-0130).
              * @default browser
              * @enum {string}
              */
@@ -9198,6 +11123,12 @@ export interface components {
              *     no end. The console shows it when it is less than a week away.
              */
             ends_at?: string;
+            /**
+             * @description The access rules behind this account, in ID order: the allows
+             *     that matched and the denies that took actions away. Only in
+             *     `members/{userId}/access`, for a caller with `policies:read`.
+             */
+            policy_ids?: components["schemas"]["UUID"][];
         };
         MyTargetNode: {
             id: components["schemas"]["UUID"];
@@ -9465,6 +11396,8 @@ export interface components {
             typed_by?: components["schemas"]["UUID"][];
             review_id?: components["schemas"]["UUID"];
             review_status?: components["schemas"]["CommandReviewStatus"];
+            /** @description The broadcast the web terminal was in when the line was entered (ADR-0148). What the user typed in one terminal went to the others of the same broadcast too, each under its own checks; absent otherwise. */
+            broadcast?: components["schemas"]["UUID"];
         };
         /**
          * @description `deny` refuses the command where the gateway can; `alert` lets it
@@ -9655,6 +11588,54 @@ export interface components {
             /** @description Absent on the last page. */
             next_cursor?: string;
         };
+        ConnectionReview: {
+            id: components["schemas"]["UUID"];
+            user_id: components["schemas"]["UUID"];
+            /** @description Who asked to connect. */
+            username: string;
+            display_name?: string;
+            account_id: components["schemas"]["UUID"];
+            account_username: string;
+            asset_name: string;
+            protocol: string;
+            client_address: string;
+            /** @description The access policies that asked for it. */
+            policy_ids: components["schemas"]["UUID"][];
+            review_users: components["schemas"]["UUID"][];
+            review_groups: components["schemas"]["UUID"][];
+            status: components["schemas"]["CommandReviewStatus"];
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            expires_at: string;
+            /** Format: date-time */
+            decided_at?: string;
+            decided_by?: components["schemas"]["UUID"];
+            decided_by_username?: string;
+            comment: string;
+            /**
+             * Format: date-time
+             * @description When the approval opened its connection.
+             */
+            used_at?: string;
+            /** @description The caller may approve or deny it now. */
+            may_decide: boolean;
+        };
+        ConnectionReviewPage: {
+            items: components["schemas"]["ConnectionReview"][];
+            next_cursor?: string;
+        };
+        /**
+         * @description A reviewer confirms each connection this allow grants before it
+         *     opens (ADR-0138): one of the users, or a member of one of the
+         *     groups, never the user who connects.
+         */
+        PolicyConfirmation: {
+            users?: components["schemas"]["UUID"][];
+            groups?: components["schemas"]["UUID"][];
+            /** @description The longest wait (default 5); past it the connection is refused. */
+            minutes?: number;
+        };
         /**
          * @description Of a command held for a review (ADR-0076): only `approved` lets it
          *     run; `expired` is a review nobody decided in time.
@@ -9700,6 +11681,130 @@ export interface components {
             /** @description Shown to the user; needed to deny. */
             comment?: string;
         };
+        /**
+         * @description `allow` lets the sign-in in; `deny` refuses it, answered like wrong
+         *     credentials; `review` holds it until one of the reviewers confirms
+         *     it (ADR-0137).
+         * @enum {string}
+         */
+        SignInRuleAction: "allow" | "deny" | "review";
+        /**
+         * @description `console`: the web console and single sign-on; `ssh`: an SSH client through the gateway.
+         * @enum {string}
+         */
+        SignInClient: "console" | "ssh";
+        SignInRuleInput: {
+            name: string;
+            description?: string;
+            status?: components["schemas"]["OrganizationStatus"];
+            /** @description Lowest first (default 50); equal priorities in creation order. */
+            priority?: number;
+            /** @description Every user; `users` and `groups` are then ignored. */
+            all_users?: boolean;
+            users?: components["schemas"]["UUID"][];
+            /** @description Groups of any organization. */
+            groups?: components["schemas"]["UUID"][];
+            /** @description Clients the rule applies to; empty or absent for all. */
+            clients?: components["schemas"]["SignInClient"][];
+            /** @description Client networks the rule applies to; empty or absent for any. */
+            source_cidrs?: string[];
+            /** @description IANA time zone of the schedule (default `UTC`). */
+            time_zone?: string;
+            /** @description Weekly windows the rule applies in; empty or absent for any time. */
+            schedule?: components["schemas"]["ScheduleWindow"][];
+            action: components["schemas"]["SignInRuleAction"];
+            /** @description For `review` only, 1 to 50 users; none otherwise. */
+            reviewers?: components["schemas"]["UUID"][];
+            /** @description Longest wait of a review (default 5). */
+            review_minutes?: number;
+            /** @description On replace, the version read; absent replaces whatever is stored. */
+            version?: number;
+        };
+        SignInRuleUser: {
+            id: components["schemas"]["UUID"];
+            username: string;
+            display_name?: string;
+        };
+        SignInRuleGroup: {
+            id: components["schemas"]["UUID"];
+            name: string;
+            organization?: string;
+        };
+        SignInRule: {
+            id: components["schemas"]["UUID"];
+            name: string;
+            description: string;
+            status: components["schemas"]["OrganizationStatus"];
+            priority: number;
+            all_users: boolean;
+            users: components["schemas"]["SignInRuleUser"][];
+            /** @description A group that no longer exists has an empty name. */
+            groups: components["schemas"]["SignInRuleGroup"][];
+            clients: components["schemas"]["SignInClient"][];
+            source_cidrs: string[];
+            time_zone: string;
+            schedule: components["schemas"]["ScheduleWindow"][];
+            action: components["schemas"]["SignInRuleAction"];
+            reviewers: components["schemas"]["SignInRuleUser"][];
+            review_minutes: number;
+            version: number;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        SignInRuleList: {
+            items: components["schemas"]["SignInRule"][];
+            /** @description BASTION_SIGN_IN_RULES=off: the control plane ignores the rules. */
+            ignored: boolean;
+        };
+        SignInRuleCheck: {
+            user_id: components["schemas"]["UUID"];
+            client: components["schemas"]["SignInClient"];
+            /** @description The client address; absent for an unknown one. */
+            source_ip?: string;
+            /** Format: date-time */
+            at?: string;
+        };
+        SignInRuleDecision: {
+            action: components["schemas"]["SignInRuleAction"];
+            /** @description The rule that decided; absent when none matched (allow). */
+            rule_id?: components["schemas"]["UUID"];
+            rule_name?: string;
+        };
+        SignInReview: {
+            id: components["schemas"]["UUID"];
+            user_id: components["schemas"]["UUID"];
+            /** @description Who signs in. */
+            username: string;
+            display_name?: string;
+            rule_id: components["schemas"]["UUID"];
+            rule_name: string;
+            /** @description The reviewers the rule named when the sign-in was held. */
+            reviewers: components["schemas"]["UUID"][];
+            client: components["schemas"]["SignInClient"];
+            client_address: string;
+            user_agent?: string;
+            /** @description How the first factor was given: local, ldap, oidc, saml… */
+            method: string;
+            status: components["schemas"]["CommandReviewStatus"];
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            expires_at: string;
+            /** Format: date-time */
+            decided_at?: string;
+            decided_by?: components["schemas"]["UUID"];
+            decided_by_username?: string;
+            comment: string;
+            /** @description The caller may approve or deny it now. */
+            may_decide: boolean;
+        };
+        SignInReviewPage: {
+            items: components["schemas"]["SignInReview"][];
+            /** @description Absent on the last page. */
+            next_cursor?: string;
+        };
         /** @description A command with the connection it was observed on. */
         CommandRecord: {
             id: components["schemas"]["UUID"];
@@ -9723,6 +11828,8 @@ export interface components {
             }[];
             review_id?: components["schemas"]["UUID"];
             review_status?: components["schemas"]["CommandReviewStatus"];
+            /** @description The broadcast the web terminal was in when the line was entered (ADR-0148). What the user typed in one terminal went to the others of the same broadcast too, each under its own checks; absent otherwise. */
+            broadcast?: components["schemas"]["UUID"];
             user_id: components["schemas"]["UUID"];
             username: string;
             user_display_name: string;
@@ -10045,6 +12152,8 @@ export interface components {
             actions: components["schemas"]["PolicyAction"][];
             /** @enum {string} */
             reason: "allowed" | "denied_by_policy" | "no_matching_policy" | "not_member" | "user_disabled" | "organization_disabled" | "account_disabled" | "asset_disabled" | "protocol_not_enabled";
+            /** @description When allowed, the reviewers who must confirm the connection first (ADR-0138). */
+            confirmation?: components["schemas"]["PolicyConfirmation"];
             /**
              * @description When denied, the denies that matched; when allowed, the allows
              *     that matched and the denies that took actions away; empty
@@ -10142,10 +12251,12 @@ export interface components {
         AccessNotificationChannelId: components["schemas"]["UUID"];
         RotationScheduleId: components["schemas"]["UUID"];
         DiscoverySourceId: components["schemas"]["UUID"];
+        AccountDiscoveryJobId: components["schemas"]["UUID"];
         RecertificationCampaignId: components["schemas"]["UUID"];
         SecurityFindingId: components["schemas"]["UUID"];
         EvidencePackId: components["schemas"]["UUID"];
         ComplianceReportId: components["schemas"]["UUID"];
+        RecordingExportId: components["schemas"]["UUID"];
         DrillId: components["schemas"]["UUID"];
         ConnectionId: components["schemas"]["UUID"];
         ShareId: components["schemas"]["UUID"];
@@ -10164,6 +12275,8 @@ export interface components {
         CommandProtocol: string;
         /** @description `accepted`: no command policy refused it, it ran; `denied`: a policy refused it; `alert`: a policy let it through and flagged it. */
         CommandDecision: "accepted" | "denied" | "alert";
+        /** @description The commands of one broadcast of the web terminal (ADR-0148), in every terminal it reached. */
+        CommandBroadcast: components["schemas"]["UUID"];
         /** @description Commands started at or after this time. */
         CommandFrom: string;
         /** @description Commands started before this time. */
@@ -10187,8 +12300,10 @@ export interface components {
         AccountId: components["schemas"]["UUID"];
         RotationId: components["schemas"]["UUID"];
         RunId: components["schemas"]["UUID"];
+        RuleId: components["schemas"]["UUID"];
         ReviewId: components["schemas"]["UUID"];
         PolicyId: components["schemas"]["UUID"];
+        JoinId: components["schemas"]["UUID"];
         /** @description Client-chosen key; a retry by the same user with the same key and body within 24 h returns the first response. */
         IdempotencyKey: string;
     };
@@ -11189,6 +13304,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AuditEventPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getAuditSummary: {
+        parameters: {
+            query?: {
+                days?: number;
+                /** @description IANA time zone name of the day boundaries, such as Europe/Paris. */
+                tz?: string;
+            };
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The summary. */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["NoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditSummary"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -12436,6 +14582,148 @@ export interface operations {
             409: components["responses"]["Conflict"];
         };
     };
+    listApiTokenPresets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The scopes. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiTokenPresets"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    listMyApiTokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The tokens. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiTokenList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    createMyApiToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApiTokenCreate"];
+            };
+        };
+        responses: {
+            /** @description Created; the token is shown once. */
+            201: {
+                headers: {
+                    "Cache-Control": components["headers"]["NoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiTokenCreated"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    revokeMyApiToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tokenId: components["schemas"]["UUID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Revoked. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    listApiTokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The tokens. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiTokenList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    revokeApiToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tokenId: components["schemas"]["UUID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Revoked. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
     getMyPreferences: {
         parameters: {
             query?: never;
@@ -12483,6 +14771,284 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    getHighAvailability: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The hosts and joins. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HAState"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    createHAJoinToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HAJoinTokenRequest"];
+            };
+        };
+        responses: {
+            /** @description The token, shown once. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HAJoinToken"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    acceptHAJoin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                joinId: components["parameters"]["JoinId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MFACode"];
+            };
+        };
+        responses: {
+            /** @description Accepted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    refuseHAJoin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                joinId: components["parameters"]["JoinId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Refused. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    removeHANode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node: components["schemas"]["HANodeName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Forgotten. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    setHAVip: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HAVip"];
+            };
+        };
+        responses: {
+            /** @description The settings kept. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HAVip"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    clearHAVip: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cleared. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    testHAFailover: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MFACode"];
+            };
+        };
+        responses: {
+            /** @description Handing over. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    requestHAJoin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HAJoinRequest"];
+            };
+        };
+        responses: {
+            /** @description Waiting for an administrator. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HAJoinRequested"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    fetchHABundle: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                joinId: components["parameters"]["JoinId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HABundleRequest"];
+            };
+        };
+        responses: {
+            /** @description The sealed shared files. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HASealedBundle"];
+                };
+            };
+            /** @description Waiting for an administrator. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description Delivered already, or expired (code GONE). */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
         };
     };
     getPanicStatus: {
@@ -12767,6 +15333,284 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             413: components["responses"]["PayloadTooLarge"];
             503: components["responses"]["Unavailable"];
+        };
+    };
+    listSignInRules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The rules. */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["NoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInRuleList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    createSignInRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SignInRuleInput"];
+            };
+        };
+        responses: {
+            /** @description The rule. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInRule"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    checkSignInRules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SignInRuleCheck"];
+            };
+        };
+        responses: {
+            /** @description The decision. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInRuleDecision"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    getSignInRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ruleId: components["parameters"]["RuleId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The rule. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInRule"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    updateSignInRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ruleId: components["parameters"]["RuleId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SignInRuleInput"];
+            };
+        };
+        responses: {
+            /** @description The rule. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInRule"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    deleteSignInRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ruleId: components["parameters"]["RuleId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    getMySignInReview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The review. */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["NoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInReview"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    listSignInReviews: {
+        parameters: {
+            query?: {
+                view?: "to_review" | "mine" | "all";
+                status?: components["schemas"]["CommandReviewStatus"];
+                /** @description Page size. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Opaque cursor from a previous page's `next_cursor`. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of reviews. */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["NoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInReviewPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    approveSignInReview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reviewId: components["parameters"]["ReviewId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["CommandReviewDecision"];
+            };
+        };
+        responses: {
+            /** @description The review as decided. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInReview"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    denySignInReview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reviewId: components["parameters"]["ReviewId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CommandReviewDecision"];
+            };
+        };
+        responses: {
+            /** @description The review as decided. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInReview"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
         };
     };
     getBranding: {
@@ -13663,6 +16507,112 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    exportAssetsCSV: {
+        parameters: {
+            query?: {
+                /** @description Only assets in this node or one of its sub-nodes. */
+                node_id?: components["schemas"]["UUID"];
+                status?: components["schemas"]["OrganizationStatus"];
+                platform?: components["schemas"]["PlatformId"];
+                /** @description Case-insensitive substring of the name or address. */
+                q?: string;
+                /** @description Only assets of this zone. */
+                zone_id?: components["schemas"]["UUID"];
+                /** @description Only assets that carry every tag given (repeat the parameter for several). */
+                tag?: string[];
+            };
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The export. */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["NoStore"];
+                    /** @description `attachment`, with a file name. */
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": string;
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    importAssetsCSV: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssetCSVImport"];
+            };
+        };
+        responses: {
+            /** @description What was done, or would be done, with each row. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssetCSVImportResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    exportAccountSecrets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccountSecretsExport"];
+            };
+        };
+        responses: {
+            /** @description The encrypted file. */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["NoStore"];
+                    /** @description `attachment`, with a file name ending in `.csv.gpg`. */
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     getAsset: {
@@ -15113,6 +18063,131 @@ export interface operations {
             409: components["responses"]["Conflict"];
         };
     };
+    listConnectionReviews: {
+        parameters: {
+            query?: {
+                view?: "to_review" | "mine" | "all";
+                status?: components["schemas"]["CommandReviewStatus"];
+                /** @description Page size. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Opaque cursor from a previous page's `next_cursor`. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of confirmations. */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["NoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionReviewPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getConnectionReview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                reviewId: components["parameters"]["ReviewId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The confirmation. */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["NoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionReview"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    approveConnectionReview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                reviewId: components["parameters"]["ReviewId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["CommandReviewDecision"];
+            };
+        };
+        responses: {
+            /** @description The confirmation as decided. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionReview"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    denyConnectionReview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                reviewId: components["parameters"]["ReviewId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CommandReviewDecision"];
+            };
+        };
+        responses: {
+            /** @description The confirmation as decided. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionReview"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
     simulateCommand: {
         parameters: {
             query?: never;
@@ -15202,6 +18277,39 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
+    listMemberAccess: {
+        parameters: {
+            query?: {
+                q?: string;
+                platform?: components["schemas"]["PlatformId"][];
+                source_ip?: string;
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                userId: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of the member's access. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MyAccess"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
     createTerminalTicket: {
         parameters: {
             query?: never;
@@ -15225,6 +18333,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TerminalTicket"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    createLaunchCode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LaunchCodeRequest"];
+            };
+        };
+        responses: {
+            /** @description The code. */
+            201: {
+                headers: {
+                    "Cache-Control": components["headers"]["NoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LaunchCode"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -15811,6 +18952,38 @@ export interface operations {
             429: components["responses"]["TooManyRequests"];
         };
     };
+    redeemLaunchCode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LaunchRedeemRequest"];
+            };
+        };
+        responses: {
+            /** @description How to open the connection. */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["NoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Launch"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
     listMyShares: {
         parameters: {
             query?: never;
@@ -16035,6 +19208,8 @@ export interface operations {
                 protocol?: components["parameters"]["CommandProtocol"];
                 /** @description `accepted`: no command policy refused it, it ran; `denied`: a policy refused it; `alert`: a policy let it through and flagged it. */
                 decision?: components["parameters"]["CommandDecision"];
+                /** @description The commands of one broadcast of the web terminal (ADR-0148), in every terminal it reached. */
+                broadcast?: components["parameters"]["CommandBroadcast"];
                 /** @description Commands started at or after this time. */
                 from?: components["parameters"]["CommandFrom"];
                 /** @description Commands started before this time. */
@@ -16126,6 +19301,8 @@ export interface operations {
                 protocol?: components["parameters"]["CommandProtocol"];
                 /** @description `accepted`: no command policy refused it, it ran; `denied`: a policy refused it; `alert`: a policy let it through and flagged it. */
                 decision?: components["parameters"]["CommandDecision"];
+                /** @description The commands of one broadcast of the web terminal (ADR-0148), in every terminal it reached. */
+                broadcast?: components["parameters"]["CommandBroadcast"];
                 /** @description Commands started at or after this time. */
                 from?: components["parameters"]["CommandFrom"];
                 /** @description Commands started before this time. */
@@ -17387,6 +20564,156 @@ export interface operations {
             503: components["responses"]["Unavailable"];
         };
     };
+    saveApprovalWorkflowDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                workflowId: components["parameters"]["ApprovalWorkflowId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApprovalWorkflowInput"];
+            };
+        };
+        responses: {
+            /** @description The workflow, with its draft. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalWorkflow"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    discardApprovalWorkflowDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                workflowId: components["parameters"]["ApprovalWorkflowId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The workflow, without a draft. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalWorkflow"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    publishApprovalWorkflow: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                workflowId: components["parameters"]["ApprovalWorkflowId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The workflow. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalWorkflow"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listApprovalWorkflowVersions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                workflowId: components["parameters"]["ApprovalWorkflowId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The versions. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalWorkflowVersionList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    simulateApprovalWorkflow: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                workflowId: components["parameters"]["ApprovalWorkflowId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApprovalWorkflowSimulation"];
+            };
+        };
+        responses: {
+            /** @description What would happen. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalWorkflowSimulationResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
     listAccessNotificationChannels: {
         parameters: {
             query?: never;
@@ -18178,6 +21505,309 @@ export interface operations {
             503: components["responses"]["Unavailable"];
         };
     };
+    listAccountDiscoveryJobs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The jobs. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountDiscoveryJobList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createAccountDiscoveryJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccountDiscoveryJobInput"];
+            };
+        };
+        responses: {
+            /** @description Created. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountDiscoveryJob"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getAccountDiscoveryJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                jobId: components["parameters"]["AccountDiscoveryJobId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The job. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountDiscoveryJob"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    replaceAccountDiscoveryJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                jobId: components["parameters"]["AccountDiscoveryJobId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccountDiscoveryJobInput"];
+            };
+        };
+        responses: {
+            /** @description The job. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountDiscoveryJob"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    deleteAccountDiscoveryJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                jobId: components["parameters"]["AccountDiscoveryJobId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    runAccountDiscoveryJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                jobId: components["parameters"]["AccountDiscoveryJobId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The run, running. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountDiscoveryRun"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listAccountDiscoveryRuns: {
+        parameters: {
+            query?: {
+                job_id?: components["schemas"]["UUID"];
+                /** @description Page size. */
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The runs. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountDiscoveryRunList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listAccountDiscoveryHosts: {
+        parameters: {
+            query?: {
+                /** @description Page size. */
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The hosts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountDiscoveryHostList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listDiscoveredAccounts: {
+        parameters: {
+            query?: {
+                asset_id?: components["schemas"]["UUID"];
+                /** @description unmanaged (not an account of BastionOS, not ignored), managed, ignored or missing (gone from the host). */
+                state?: "unmanaged" | "managed" | "ignored" | "missing";
+                privileged?: boolean;
+                /** @description A case-insensitive part of the asset or user name. */
+                q?: string;
+                /** @description Page size. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Opaque cursor from a previous page's `next_cursor`. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of accounts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiscoveredAccountPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    ignoreDiscoveredAccounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiscoveredAccountIgnoreRequest"];
+            };
+        };
+        responses: {
+            /** @description How many accounts changed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        changed: number;
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
     listRecertificationCampaigns: {
         parameters: {
             query?: {
@@ -18794,6 +22424,153 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listRecordingExports: {
+        parameters: {
+            query?: {
+                /** @description Page size. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Opaque cursor from a previous page's `next_cursor`. */
+                cursor?: components["parameters"]["Cursor"];
+                /** @description Only the exports of this connection. */
+                connection_id?: components["schemas"]["UUID"];
+            };
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of exports. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingExportPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createRecordingExport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecordingExportInput"];
+            };
+        };
+        responses: {
+            /** @description The export, queued. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingExport"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getRecordingExport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                exportId: components["parameters"]["RecordingExportId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The export. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingExport"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    deleteRecordingExport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                exportId: components["parameters"]["RecordingExportId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getRecordingExportContent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                exportId: components["parameters"]["RecordingExportId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The video. */
+            200: {
+                headers: {
+                    "X-Content-SHA256"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "video/mp4": string;
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             503: components["responses"]["Unavailable"];
         };
     };

@@ -192,3 +192,64 @@ func (r *Registry) DoAs(ctx context.Context, id, method, path string, query url.
 	}
 	return Response{Status: res.StatusCode, Body: b}, nil
 }
+
+// StreamTimeout bounds a streamed answer (a video, ADR-0136).
+const StreamTimeout = time.Hour
+
+// Stream sends a GET to module id at path for c and returns its answer
+// unread, for a file too large for DoAs: the caller reads and closes the
+// body. Only a 200 of media type accept is returned; any other answer is
+// read as DoAs reads it and returned as a Response with a nil body.
+func (r *Registry) Stream(ctx context.Context, id, path string, c Caller, accept string) (*http.Response, Response, error) {
+	if !r.Configured(id) {
+		return nil, Response{}, ErrUnavailable
+	}
+	u := *r.urls[id]
+	u.Path += "/module/v1" + path
+	ctx, cancel := context.WithTimeout(ctx, StreamTimeout)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		cancel()
+		return nil, Response{}, err
+	}
+	req.Header.Set("Accept", accept+", application/problem+json")
+	req.Header.Set(HeaderOrg, c.Org.String())
+	req.Header.Set(HeaderUser, c.User.String())
+	req.Header.Set(HeaderUserName, url.QueryEscape(c.Username))
+	req.Header.Set(HeaderPermissions, strings.Join(c.Permissions, ","))
+	if rid := audit.CorrelationFrom(ctx); rid != "" {
+		req.Header.Set(HeaderRequestID, rid)
+	}
+	// The client's timeout bounds whole answers; a stream is bounded by
+	// StreamTimeout.
+	hc := *r.clients[id]
+	hc.Timeout = 0
+	res, err := hc.Do(req)
+	if err != nil {
+		cancel()
+		return nil, Response{}, fmt.Errorf("%w: %s", ErrUnavailable, err.Error())
+	}
+	mt, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
+	if res.StatusCode == http.StatusOK && mt == accept {
+		res.Body = &cancelOnClose{ReadCloser: res.Body, cancel: cancel}
+		return res, Response{Status: http.StatusOK, ContentType: mt}, nil
+	}
+	defer cancel()
+	defer func() { _ = res.Body.Close() }()
+	b, err := io.ReadAll(io.LimitReader(res.Body, MaxResponse+1))
+	if err != nil || len(b) > MaxResponse || ((mt != "application/json" && mt != "application/problem+json") || !json.Valid(b)) {
+		return nil, Response{}, fmt.Errorf("%w: answer of status %d is not JSON", ErrUnavailable, res.StatusCode)
+	}
+	return nil, Response{Status: res.StatusCode, Body: b}, nil
+}
+
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (c *cancelOnClose) Close() error {
+	err := c.ReadCloser.Close()
+	c.cancel()
+	return err
+}

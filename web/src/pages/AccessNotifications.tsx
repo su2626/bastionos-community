@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Lefeuvre IT Systems
 
+import { Info } from '../components/Info';
 import { useState, type SyntheticEvent } from 'react';
 import { ErrorLine, Loading, StatusLabel } from '../components/ui';
 import {
@@ -249,14 +250,12 @@ export function AccessNotifications({ org, editable, workflows }: { org: string;
       <div className="head">
         <h2>{t('anot.title')}</h2>
         <span className="d">{t('anot.subtitle')}</span>
+        <Info text={t('anot.rule')} />
         {editable && editing === null && (
           <span className="r">
             <button className="btn" type="button" onClick={() => { setEditing('new'); }}>+ {t('anot.new')}</button>
           </span>
         )}
-      </div>
-      <div className="pad">
-        <p className="callout">{t('anot.rule')}</p>
       </div>
       {editable && editing !== null && (editing === 'new' || current) && (
         <div className="pn">

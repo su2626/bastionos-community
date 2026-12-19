@@ -43,12 +43,12 @@ This repository is **BastionOS Community**: free and open source, under the
 
 | Area | What works |
 |---|---|
-| Sign-in | local accounts, TOTP and passkeys (MFA for everyone), LDAP and Active Directory with user and group sync and high availability, predefined roles |
-| Inventory | unlimited assets in searchable trees, import of the VMs of Proxmox VE, vCenter or ESXi, accounts whose secrets are write-only in OpenBao, manual and scheduled rotation, zones and jump hosts |
-| Access | access rules (deny wins) with an end date announced a week ahead, command rules (alert, block, review), approval requests, ad hoc commands, panic mode |
+| Sign-in | local accounts, TOTP and passkeys (MFA for everyone), sign-in rules (networks, hours, client, confirmation by a reviewer), API tokens with ready-made scopes, LDAP and Active Directory with user and group sync and high availability, predefined roles |
+| Inventory | unlimited assets in searchable trees, import of the VMs of Proxmox VE, vCenter or ESXi, import and export as CSV, accounts whose secrets are write-only in OpenBao, manual and scheduled rotation, encrypted export of the accounts, zones and jump hosts |
+| Access | access rules (deny wins) with an end date announced a week ahead, command rules (alert, block, review), approval requests, confirmation at each connection, ad hoc commands, panic mode |
 | SSH | gateway for OpenSSH clients and the web terminal, SFTP/SCP, Telnet devices, short-lived SSH certificates signed by OpenBao (no secret stored), recordings, command records, session sharing with users or with a guest by link |
 | Databases | native proxy for PostgreSQL, MySQL/MariaDB, ClickHouse, MongoDB, Redis/Valkey and Kubernetes; a SQL workbench in the browser with column masking and exports |
-| Desktops | RDP and VNC in the browser and from native RDP clients |
+| Desktops | RDP and VNC in the browser and from native RDP clients, with clipboard, a shared drive and a certificate check per asset; a desktop client that opens PuTTY, mstsc, WinSCP or DBeaver through BastionOS |
 | Web interfaces | admin pages (Proxmox, iDRAC/iLO, vCenter, firewalls, NAS) opened in an isolated browser, credentials filled in for the user, recorded like a desktop |
 | Audit | a signed audit chain kept locally, with search and retention; full-text search in recorded sessions, replay from the moment found |
 | Operations | a page of the background tasks (sync, checkpoints, retention, indexing) with their last run, failures and errors |
@@ -60,7 +60,7 @@ Community covers one organization on one node. The **Enterprise** editions
 - single sign-on (OIDC and SAML), SCIM and RADIUS;
 - custom roles, supervision and more than one organization;
 - SQL Server and Oracle Database;
-- remote gateways and access relays;
+- remote gateways and external access portals;
 - audit export to a SIEM, high availability, and the premium modules.
 
 They are not in this repository: they are distributed as signed images to

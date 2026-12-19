@@ -137,7 +137,7 @@ func (s *Server) RotateAccountPassword(ctx context.Context, req apigen.RotateAcc
 	case errors.Is(err, inventory.ErrNotRotatable):
 		return apigen.RotateAccountPassword409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse: apigen.ConflictApplicationProblemPlusJSONResponse(
 			newProblem(http.StatusConflict, "NOT_ROTATABLE", "This secret cannot be rotated",
-				"Only an active password or SSH key account with a stored secret can be rotated."))}, nil
+				"Only an active password or SSH key account of a Unix host, or password account of a Windows host, with a stored secret can be rotated here; database accounts rotate on a schedule."))}, nil
 	case errors.Is(err, inventory.ErrVaultUnavailable), errors.Is(err, connect.ErrRotationsUnavailable):
 		s.Log.WarnContext(ctx, "beginning a rotation failed", "account", req.AccountId.String(), "error", err)
 		return apigen.RotateAccountPassword503ApplicationProblemPlusJSONResponse{UnavailableApplicationProblemPlusJSONResponse: secretsUnavailable()}, nil

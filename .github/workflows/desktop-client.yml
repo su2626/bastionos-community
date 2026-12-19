@@ -1,0 +1,197 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 Lefeuvre IT Systems
+name: desktop client
+
+# The BastionOS client (clients/desktop, ADR-0130).
+#
+# - check: tests and a Linux build of every change, here and in the public
+#   copy.
+# - installers: Windows, macOS and Linux installers, built only in the
+#   public copy bastionos-community, whose GitHub-hosted runners are free
+#   and which SignPath's open source program signs from. On a version tag
+#   the installers are attached to the tag's release.
+# - The Windows installers are signed by SignPath once the secrets below
+#   exist in bastionos-community; without them, they are published
+#   unsigned (SmartScreen then warns "unknown publisher"):
+#     SIGNPATH_API_TOKEN            (secret)
+#     SIGNPATH_ORGANIZATION_ID      (variable)
+#     SIGNPATH_PROJECT_SLUG         (variable, e.g. bastionos-client)
+#     SIGNPATH_SIGNING_POLICY_SLUG  (variable, e.g. release-signing)
+#   The artifact configuration of the SignPath project signs the .exe and
+#   .msi found at the root of the uploaded zip (docs/guides/DESKTOP-CLIENT.md).
+# - macOS builds are signed ad hoc only: Gatekeeper asks the user to open
+#   them from the context menu once, until an Apple Developer ID exists.
+
+on:
+  pull_request:
+    paths: ["clients/desktop/**", ".github/workflows/desktop-client.yml"]
+  push:
+    branches: [main]
+    paths: ["clients/desktop/**", ".github/workflows/desktop-client.yml"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-client-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: check (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    container:
+      image: rust:1.97-bookworm
+    defaults:
+      run:
+        working-directory: clients/desktop/src-tauri
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: system libraries
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libxdo-dev libssl-dev >/dev/null
+          rustup component add rustfmt clippy
+      - name: format
+        run: cargo fmt --check
+      - name: lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: tests
+        run: cargo test --locked
+      - name: settings page
+        working-directory: clients/desktop/ui
+        run: |
+          apt-get install -y -qq --no-install-recommends nodejs >/dev/null
+          node --check settings.js
+
+  installers:
+    name: installers (${{ matrix.os }})
+    needs: check
+    # Never in the private repository: GitHub-hosted runners cost there,
+    # and SignPath signs builds of the public repository only.
+    if: github.repository == 'su2626/bastionos-community'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            bundles: nsis,msi
+          - os: macos-latest
+            bundles: app,dmg
+            target: universal-apple-darwin
+          - os: ubuntu-22.04
+            bundles: deb,rpm,appimage
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      SIGN: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: clients/desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: ${{ matrix.target == 'universal-apple-darwin' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - name: system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libxdo-dev libssl-dev patchelf >/dev/null
+      - name: version
+        id: version
+        run: |
+          # A version tag gives its number to the installers; other builds
+          # keep the one of tauri.conf.json.
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            v="${GITHUB_REF#refs/tags/v}"
+            node -e 'const f="src-tauri/tauri.conf.json",fs=require("fs"),c=JSON.parse(fs.readFileSync(f));c.version=process.argv[1];fs.writeFileSync(f,JSON.stringify(c,null,2))' "$v"
+          fi
+          echo "version=$(node -p 'require("./src-tauri/tauri.conf.json").version')" >> "$GITHUB_OUTPUT"
+      - name: build
+        run: |
+          npm ci --no-audit --no-fund
+          args=(--bundles "${{ matrix.bundles }}" --ci)
+          [ -z "${{ matrix.target }}" ] || args+=(--target "${{ matrix.target }}")
+          npx tauri build "${args[@]}"
+      - name: collect
+        run: |
+          mkdir -p ../../out
+          root=src-tauri/target/${{ matrix.target && format('{0}/', matrix.target) || '' }}release/bundle
+          find "$root" -maxdepth 2 -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) \
+            -exec cp {} ../../out/ \;
+          ls -l ../../out
+      - name: keep the unsigned installers
+        id: unsigned
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-${{ runner.os }}
+          path: out/*
+          if-no-files-found: error
+      - name: sign (SignPath)
+        if: runner.os == 'Windows' && env.SIGN == 'true'
+        uses: SignPath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+      - name: use the signed installers
+        if: runner.os == 'Windows' && hashFiles('signed/*') != ''
+        working-directory: .
+        run: |
+          rm -f out/*.exe out/*.msi
+          cp signed/*.exe signed/*.msi out/
+      - name: checksums
+        working-directory: out
+        run: |
+          if command -v sha256sum >/dev/null; then sha256sum * > "SHA256SUMS-${{ runner.os }}.txt"; else shasum -a 256 * > "SHA256SUMS-${{ runner.os }}.txt"; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: client-${{ runner.os }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    name: attach to the release
+    needs: installers
+    if: github.repository == 'su2626/bastionos-community' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: client-*
+          path: out
+          merge-multiple: true
+      - name: upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # The release is made by the snapshot of the private repository
+          # (scripts/community-releases.sh): wait for it rather than make
+          # another.
+          for _ in $(seq 1 40); do
+            gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 && break
+            sleep 30
+          done
+          gh release upload "$TAG" out/* --clobber -R "$GITHUB_REPOSITORY"

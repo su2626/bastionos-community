@@ -90,15 +90,18 @@ var sftpReadOnlyExtensions = map[string]bool{
 
 // TransferItem is one file operation reported to the control plane.
 type TransferItem struct {
-	ID         string    `json:"id"`
-	Channel    int       `json:"channel"`
-	Operation  string    `json:"operation"`
-	Path       string    `json:"path"`
-	TargetPath string    `json:"target_path,omitempty"`
-	Bytes      int64     `json:"bytes,omitempty"`
-	Outcome    string    `json:"outcome"`
-	StartedAt  time.Time `json:"started_at"`
-	EndedAt    time.Time `json:"ended_at"`
+	ID         string `json:"id"`
+	Channel    int    `json:"channel"`
+	Operation  string `json:"operation"`
+	Path       string `json:"path"`
+	TargetPath string `json:"target_path,omitempty"`
+	Bytes      int64  `json:"bytes,omitempty"`
+	// SHA256 is the digest of a file copied whole (exchange drive,
+	// clipboard: ADR-0135).
+	SHA256    string    `json:"sha256,omitempty"`
+	Outcome   string    `json:"outcome"`
+	StartedAt time.Time `json:"started_at"`
+	EndedAt   time.Time `json:"ended_at"`
 }
 
 // outcomeStarted is the outcome of the report made before a request

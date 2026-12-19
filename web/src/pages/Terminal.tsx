@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Lefeuvre IT Systems
 
-import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent, type ReactNode, type SyntheticEvent } from 'react';
+import { useEffect, useId, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent, type ReactNode, type SyntheticEvent } from 'react';
 import { useSearchParams } from 'react-router';
 import { AssetIcon } from '../components/AssetIcon';
 import { NoAccessList } from '../components/NoAccess';
@@ -9,7 +9,9 @@ import type { DesktopState } from '../components/RemoteDesktop';
 import { FileBrowser } from '../components/FileBrowser';
 import { SharePanel } from '../components/SharePanel';
 import { ErrorLine, Loading } from '../components/ui';
-import { WebTerminal, type TermState } from '../components/WebTerminal';
+import { WebTerminal, type TermState, type Typed } from '../components/WebTerminal';
+import { Info } from '../components/Info';
+import { castSplit, groupOf, MAX_TARGETS, roleOf, start, toggle, without, type Cast } from '../lib/broadcast';
 import { kindName } from '../lib/access';
 import { ORACLE_SERVICE, protocolName, useNewDatabaseToken } from '../lib/databases';
 import { useRdpFile } from '../lib/desktop';
@@ -93,6 +95,8 @@ const MODE_AS: Record<Mode, Key> = {
 const MODE_TAG: Record<Mode, string> = { ssh: '', sftp: 'SFTP', telnet: 'Telnet', rdp: 'RDP', vnc: 'VNC', web: 'Web', sql: 'SQL' };
 /** A tab that holds a whole tool of its own (a desktop, the workbench), with its own bar. */
 const isApp = (m: Mode) => m === 'rdp' || m === 'vnc' || m === 'web' || m === 'sql';
+/** A shell in a web terminal: what a broadcast reaches (ADR-0148). */
+const isShell = (m: Mode) => m === 'ssh' || m === 'telnet';
 
 /**
  * Every way the window and the card offer to open asset, in a fixed order:
@@ -781,6 +785,161 @@ function SessionPanel({
   );
 }
 
+/** Waves from a point: the broadcast (ADR-0148), in the colour of the text. */
+function CastIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
+      <circle cx="3" cy="7" r="1.4" fill="currentColor" stroke="none" />
+      <path d="M6 4.2a4 4 0 0 1 0 5.6M8.6 2.4a6.6 6.6 0 0 1 0 9.2M11.2 0.8a9 9 0 0 1 0 12.4" />
+    </svg>
+  );
+}
+
+/** The role of a tab in the broadcast, on the tab. */
+function CastMark({ role }: { role: 'source' | 'target' | '' }) {
+  const t = useT();
+  if (!role) return null;
+  return (
+    <span className={`cast-mark ${role}`} title={t(role === 'source' ? 'trm.cast.source' : 'trm.cast.target')}>
+      {role === 'source' ? <CastIcon /> : '›'}
+    </span>
+  );
+}
+
+/** The menu of a tab, at the pointer; Escape, a click elsewhere or a choice closes it. */
+function TabMenu({ label, x, y, items, onClose }: { label: string; x: number; y: number; items: { label: string; run: () => void; sep?: boolean }[]; onClose: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    ref.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+    const away = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) onClose();
+    };
+    document.addEventListener('mousedown', away);
+    return () => { document.removeEventListener('mousedown', away); };
+  }, [onClose]);
+  // Kept inside the window.
+  const left = Math.min(x, window.innerWidth - 240);
+  const top = Math.min(y, window.innerHeight - 40 - items.length * 30);
+  return (
+    <div
+      ref={ref}
+      className="tab-menu"
+      role="menu"
+      aria-label={label}
+      style={{ left: Math.max(0, left), top: Math.max(0, top) }}
+      onKeyDown={(e) => {
+        const all = [...(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
+        const at = all.indexOf(document.activeElement as HTMLElement);
+        if (e.key === 'Escape' || e.key === 'Tab') {
+          e.preventDefault();
+          onClose();
+        } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          all[(at + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length]?.focus();
+        }
+      }}
+    >
+      {items.map((it, i) => (
+        <button
+          key={it.label}
+          type="button"
+          role="menuitem"
+          className={it.sep && i > 0 ? 'sep' : undefined}
+          onClick={() => {
+            onClose();
+            it.run();
+          }}
+        >
+          {it.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Chooses the terminals a broadcast reaches, at most MAX_TARGETS. */
+function CastDialog({
+  source,
+  terminals,
+  chosen,
+  onChange,
+  onStart,
+  onClose,
+}: {
+  source: Tab | undefined;
+  terminals: readonly Tab[];
+  chosen: readonly string[];
+  onChange: (targets: string[]) => void;
+  onStart: () => void;
+  onClose: () => void;
+}) {
+  const t = useT();
+  const title = useId();
+  if (!source) return null;
+  return (
+    <div className="overlay" onClick={onClose}>
+      <form
+        className="dialog cast-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={title}
+        onClick={(e) => { e.stopPropagation(); }}
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (chosen.length > 0) onStart();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            onClose();
+          }
+        }}
+      >
+        <div className="dialog-head">
+          <CastIcon />
+          <b id={title}>{t('trm.cast.title', { source: tabName(source) })}</b>
+          <Info text={t('trm.cast.info')} />
+          <button type="button" className="x r" aria-label={t('common.close')} onClick={onClose}>
+            ×
+          </button>
+        </div>
+        {terminals.length === 0 ? (
+          <p className="d">{t('trm.cast.none')}</p>
+        ) : (
+          <fieldset className="cast-list">
+            <legend className="f">{t('trm.cast.pick', { n: chosen.length, max: MAX_TARGETS })}</legend>
+            {terminals.map((x, i) => {
+              const on = chosen.includes(x.key);
+              return (
+                <label key={x.key} className={on ? 'on' : undefined}>
+                  <input
+                    type="checkbox"
+                    checked={on}
+                    autoFocus={i === 0}
+                    disabled={!on && chosen.length >= MAX_TARGETS}
+                    onChange={() => { onChange(toggle(chosen, x.key)); }}
+                  />
+                  <TabMark tab={x} />
+                  <span className="b">{tabName(x)}</span>
+                  {MODE_TAG[x.mode] && <span className="f">{MODE_TAG[x.mode]}</span>}
+                </label>
+              );
+            })}
+          </fieldset>
+        )}
+        <div className="actions">
+          <button className="btn pri" type="submit" disabled={chosen.length === 0}>
+            {t('trm.cast.go')}
+          </button>
+          <button className="btn" type="button" onClick={onClose}>
+            {t('common.cancel')} <kbd>{t('trm.esc')}</kbd>
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 /** The four layouts drawn as their panes, in the colour of the text. */
 function LayoutIcon({ layout }: { layout: Layout }) {
   const n = SLOTS[layout];
@@ -868,7 +1027,36 @@ function Workspace({ org, theme, user, data }: { org: string; theme: TerminalThe
   // With no session open, the space is the new session page whatever the layout.
   const many = split.panes.length > 1 && !zoom && tabs.length > 0;
   const [left, setLeft] = useState(true);
-  const [right, setRight] = useState(true);
+  // The session panel opens on demand: the terminals take the room.
+  const [right, setRight] = useState(false);
+  // The broadcast (ADR-0148), the window that chooses its targets, the
+  // menu of a tab, and how to type in each open terminal.
+  const [cast, setCast] = useState<Cast | null>(null);
+  const [picking, setPicking] = useState<{ source: string; targets: string[] } | null>(null);
+  const [menu, setMenu] = useState<{ key: string; x: number; y: number } | null>(null);
+  const feeds = useRef(new Map<string, (typed: Typed) => void>());
+  const castRef = useRef(cast);
+  useEffect(() => {
+    castRef.current = cast;
+  });
+  /** What the source typed, typed in each target. */
+  const broadcastTyped = (typed: Typed) => {
+    for (const k of castRef.current?.targets ?? []) feeds.current.get(k)?.(typed);
+  };
+  const feedOf = (key: string) => (feed: ((typed: Typed) => void) | null) => {
+    if (feed) feeds.current.set(key, feed);
+    else feeds.current.delete(key);
+  };
+  /** Starts (or changes) a broadcast and shows all of it on screen. */
+  const broadcast = (source: string, targets: readonly string[]) => {
+    setPicking(null);
+    const c = start(source, targets, cast?.source === source ? cast.group : crypto.randomUUID());
+    setCast(c);
+    if (!c) return;
+    setZoom(false);
+    setSplit(castSplit(c));
+    setFocusAsk((n) => n + 1);
+  };
 
   const open = (asset: MyTargetAsset, mode: Mode, account: MyTargetAccount) => {
     setDialog(null);
@@ -898,6 +1086,7 @@ function Workspace({ org, theme, user, data }: { org: string; theme: TerminalThe
     setTabs((all) => all.map((x) => (x.key === key ? fn(x) : x)));
   };
   const close = (key: string) => {
+    setCast((c) => without(c, key));
     setTabs(tabs.filter((x) => x.key !== key));
     setSplit((sp) => closed(sp, key, tabs.map((x) => x.key)));
   };
@@ -972,10 +1161,20 @@ function Workspace({ org, theme, user, data }: { org: string; theme: TerminalThe
         </button>
         <div className="sess-tabs" role="tablist" aria-label={t('trm.sessions')}>
           {tabs.map((x) => (
-            <span key={x.key} className={`sess-tab${x.key === active ? ' on' : many && split.panes.includes(x.key) ? ' shown' : ''}`}>
+            <span
+              key={x.key}
+              className={`sess-tab${x.key === active ? ' on' : many && split.panes.includes(x.key) ? ' shown' : ''}${roleOf(cast, x.key) ? ` cast-${roleOf(cast, x.key)}` : ''}`}
+            >
               <button
                 type="button"
                 role="tab"
+                aria-haspopup="menu"
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  // From the keyboard (menu key, Shift+F10): under the tab.
+                  const r = e.currentTarget.getBoundingClientRect();
+                  setMenu({ key: x.key, x: e.clientX || r.left, y: e.clientY || r.bottom });
+                }}
                 id={`tab-${x.key}`}
                 aria-selected={x.key === active}
                 aria-controls={`panel-${x.key}`}
@@ -993,6 +1192,7 @@ function Workspace({ org, theme, user, data }: { org: string; theme: TerminalThe
                 <TabMark tab={x} />
                 <span className="sess-name">{tabName(x)}</span>
                 {MODE_TAG[x.mode] && <span className="f sess-mode">{MODE_TAG[x.mode]}</span>}
+                {roleOf(cast, x.key) && <CastMark role={roleOf(cast, x.key)} />}
               </button>
               <button type="button" className="x" aria-label={t('trm.closeTab', { target: tabName(x) })} onClick={() => { close(x.key); }}>
                 ×
@@ -1014,6 +1214,20 @@ function Workspace({ org, theme, user, data }: { org: string; theme: TerminalThe
             +
           </button>
         </div>
+        <button
+          type="button"
+          className={`ws-layout ws-cast${cast ? ' on' : ''}`}
+          aria-pressed={cast !== null}
+          aria-label={t('trm.cast.button')}
+          title={cast ? t('trm.cast.stop') : current && isShell(current.mode) ? t('trm.cast.button') : t('trm.cast.notTerm')}
+          disabled={!cast && !(current && isShell(current.mode))}
+          onClick={() => {
+            if (cast) setCast(null);
+            else if (current) setPicking({ source: current.key, targets: [] });
+          }}
+        >
+          <CastIcon />
+        </button>
         <div className="ws-layouts" role="group" aria-label={t('trm.layout')}>
           {LAYOUTS.map((l, i) => (
             <button
@@ -1152,7 +1366,12 @@ function Workspace({ org, theme, user, data }: { org: string; theme: TerminalThe
           const pane = split.panes.indexOf(x.key);
           const shown = pane >= 0 && (!zoom || pane === split.focus);
           const slot = zoom ? 0 : pane;
-          const follow = (s: TermState) => { update(x.key, (y) => ({ ...y, state: s })); };
+          const follow = (s: TermState) => {
+            update(x.key, (y) => ({ ...y, state: s }));
+            // A terminal whose session ended leaves the broadcast: keys typed
+            // in a dead source must not run unseen on the targets.
+            if (s.kind === 'ended' || s.kind === 'refused') setCast((c) => without(c, x.key));
+          };
           // Hide and disconnect, after the session's own tools.
           const own = (
             <>
@@ -1172,7 +1391,7 @@ function Workspace({ org, theme, user, data }: { org: string; theme: TerminalThe
               id={`panel-${x.key}`}
               role="tabpanel"
               aria-labelledby={`tab-${x.key}`}
-              className={`${isApp(x.mode) ? 'ws-app' : 'webterm-page'} pane slot-${String(Math.max(slot, 0))}${many && pane === split.focus ? ' on' : ''}`}
+              className={`${isApp(x.mode) ? 'ws-app' : 'webterm-page'} pane slot-${String(Math.max(slot, 0))}${many && pane === split.focus ? ' on' : ''}${roleOf(cast, x.key) ? ` cast-${roleOf(cast, x.key)}` : ''}`}
               data-pane={shown ? pane : undefined}
               // A file browser has no keyboard field: the pane itself takes the keys.
               tabIndex={-1}
@@ -1204,6 +1423,23 @@ function Workspace({ org, theme, user, data }: { org: string; theme: TerminalThe
                     <span className={line.tone} role="status">
                       {line.text}
                     </span>
+                    {cast && roleOf(cast, x.key) === 'source' && (
+                      <span className="cast-chip" title={t('trm.cast.chipHint', { n: cast.targets.length })}>
+                        <CastIcon />
+                        {t('trm.cast.chip', { n: cast.targets.length })}
+                        <button type="button" className="x" aria-label={t('trm.cast.stop')} title={t('trm.cast.stop')} onClick={() => { setCast(null); }}>
+                          ×
+                        </button>
+                      </span>
+                    )}
+                    {cast && roleOf(cast, x.key) === 'target' && (
+                      <span className="cast-chip tgt">
+                        {t('trm.cast.target')}
+                        <button type="button" className="x" aria-label={t('trm.cast.leave')} title={t('trm.cast.leave')} onClick={() => { setCast((c) => without(c, x.key)); }}>
+                          ×
+                        </button>
+                      </span>
+                    )}
                     <span className="r actions">
                       {done && (
                         <button type="button" className="btn" onClick={() => { update(x.key, (y) => ({ ...y, attempt: y.attempt + 1, state: { kind: 'connecting' } })); }}>
@@ -1225,6 +1461,9 @@ function Workspace({ org, theme, user, data }: { org: string; theme: TerminalThe
                       attempt={x.attempt}
                       telnet={x.mode === 'telnet'}
                       focusOnReady={x.key === active}
+                      broadcast={groupOf(cast, x.key)}
+                      onTyped={roleOf(cast, x.key) === 'source' ? broadcastTyped : undefined}
+                      onFeed={feedOf(x.key)}
                       onState={follow}
                     />
                   )}
@@ -1257,12 +1496,58 @@ function Workspace({ org, theme, user, data }: { org: string; theme: TerminalThe
         {current && <span>{current.mode.toUpperCase()}</span>}
         {many && <span>{t('trm.paneCount', { n: split.panes.filter(Boolean).length, of: split.panes.length })}</span>}
         {zoom && <span className="hi">{t('trm.zoomed')}</span>}
+        {cast && (
+          <span className="hi">
+            {t('trm.cast.status', { source: tabName(tabs.find((x) => x.key === cast.source) ?? { asset: '?', account: '?', n: 1 }), n: cast.targets.length })}
+          </span>
+        )}
         <span className="r">{t('trm.tabCount', { n: tabs.length })}</span>
         <span className={connected > 0 ? 'go' : ''}>{t('trm.connectedCount', { n: connected })}</span>
         <span className="f" title={t('trm.soon')}>
           {t('trm.transfers')}
         </span>
       </div>
+
+      {menu && (() => {
+        const x = tabs.find((y) => y.key === menu.key);
+        if (!x) return null;
+        const role = roleOf(cast, x.key);
+        const asset = byId.get(x.assetId);
+        const account = asset && accountsFor(asset, x.mode).find((c) => c.username === x.account);
+        const items: { label: string; run: () => void; sep?: boolean }[] = [];
+        if (asset && account && allows(account, x.mode)) items.push({ label: t('trm.menu.duplicate'), run: () => { open(asset, x.mode, account); } });
+        if (!isApp(x.mode)) items.push({ label: t('trm.menu.reconnect'), run: () => { update(x.key, (y) => ({ ...y, attempt: y.attempt + 1, state: { kind: 'connecting' } })); } });
+        if (isShell(x.mode)) {
+          if (role === 'source') {
+            items.push({ label: t('trm.cast.targets'), run: () => { setPicking({ source: x.key, targets: cast?.targets ?? [] }); }, sep: true });
+            items.push({ label: t('trm.cast.stop'), run: () => { setCast(null); } });
+          } else {
+            items.push({ label: t('trm.cast.from'), run: () => { setPicking({ source: x.key, targets: [] }); }, sep: true });
+            if (role === 'target') items.push({ label: t('trm.cast.leave'), run: () => { setCast((c) => without(c, x.key)); } });
+          }
+        }
+        items.push({ label: t('trm.menu.close'), run: () => { close(x.key); }, sep: true });
+        return (
+          <TabMenu
+            label={t('trm.menu', { target: tabName(x) })}
+            x={menu.x}
+            y={menu.y}
+            items={items}
+            onClose={() => { setMenu(null); }}
+          />
+        );
+      })()}
+
+      {picking && (
+        <CastDialog
+          source={tabs.find((x) => x.key === picking.source)}
+          terminals={tabs.filter((x) => isShell(x.mode) && x.key !== picking.source)}
+          chosen={picking.targets}
+          onChange={(targets) => { setPicking({ ...picking, targets }); }}
+          onStart={() => { broadcast(picking.source, picking.targets); }}
+          onClose={() => { setPicking(null); }}
+        />
+      )}
 
       {dialog && (
         <ConnectDialog
@@ -1375,10 +1660,7 @@ export function TerminalPage() {
   const theme = TERMINAL_THEMES.find((th) => th.id === session.preferences.terminal_theme) ?? TERMINAL_THEMES[0];
   return (
     <>
-      <div className="head">
-        <h1>{t('term.title')}</h1>
-        <span className="d">{t('trm.subtitle')}</span>
-      </div>
+      <h1 className="sr-only">{t('term.title')}</h1>
       {!org || !theme ? (
         <p className="d pad">{t('home.noOrg')}</p>
       ) : (

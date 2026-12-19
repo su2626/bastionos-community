@@ -4,6 +4,13 @@
 # Enterprise only (ADR-0114): with the Enterprise build's images
 # (compose.enterprise.yaml). The Community images run one instance of
 # each service: a second one waits for the lease of the first, then fails.
+# The license decides the rest (ADR-0143): every instance serves with
+# Ultimate (active/active); with Standard (active/passive) the second
+# instances wait on standby (/readyz answers 503 "standby") and take over
+# when the first ones stop; with Basic or a lapsed license they fail and
+# are restarted, as in Community. One machine protects against a service
+# that stops, not against losing the machine: for two machines, see
+# docs/deployment/HA-TWO-HOSTS.md.
 #
 # The second control plane answers on the same name as the first one
 # (a network alias): gateways and the console reach either, and the other
@@ -58,6 +65,8 @@ services:
     # when it starts (ADR-0052), so two must never share one.
     volumes:
       - {type: volume, source: ssh-gateway-2-recordings, target: /var/lib/bastionos/recordings}
+      # Its own exchange drives too: it empties them when it starts.
+      - {type: volume, source: ssh-gateway-2-drives, target: /var/lib/bastionos/drives}
     ports: !override
       - "${BASTION_BIND_ADDR:-127.0.0.1}:${BASTION_SSH2_PORT:-2223}:2222"
 
@@ -66,6 +75,8 @@ services:
   guacd-2:
     extends: {file: compose.yaml, service: guacd}
     network_mode: service:ssh-gateway-2
+    volumes:
+      - {type: volume, source: ssh-gateway-2-drives, target: /var/lib/bastionos/drives}
     depends_on: !override
       ssh-gateway-2: {condition: service_started, restart: true}
 
@@ -83,3 +94,4 @@ services:
 
 volumes:
   ssh-gateway-2-recordings:
+  ssh-gateway-2-drives:

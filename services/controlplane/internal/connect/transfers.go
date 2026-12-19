@@ -34,6 +34,10 @@ const (
 	// OpExport is a download from the SQL workbench (ADR-0093), reported
 	// by the database gateway with the SHA-256 of what the browser got.
 	OpExport = "export"
+	// OpPaste and OpCopy are text that crossed the clipboard of a native
+	// RDP client (ADR-0135): to the desktop, to the user's computer.
+	OpPaste = "paste"
+	OpCopy  = "copy"
 
 	OutcomeOK          = "ok"          // done
 	OutcomeFailed      = "failed"      // the target refused or failed it
@@ -45,11 +49,15 @@ const (
 )
 
 var (
-	operations = map[string]bool{OpDownload: true, OpUpload: true, OpExport: true, "remove": true, "rename": true, "mkdir": true,
+	operations = map[string]bool{OpDownload: true, OpUpload: true, OpExport: true, OpPaste: true, OpCopy: true, "remove": true, "rename": true, "mkdir": true,
 		"rmdir": true, "setstat": true, "symlink": true, "link": true}
 	// twoPaths are the operations with a second path: the new name, or
 	// what the link points to.
 	twoPaths = map[string]bool{"rename": true, "symlink": true, "link": true}
+	// whole are the operations that move data, with its size and, when
+	// the gateway saw it whole, its SHA-256 (exports, the exchange drive
+	// and clipboard of native RDP clients).
+	whole    = map[string]bool{OpDownload: true, OpUpload: true, OpExport: true, OpPaste: true, OpCopy: true}
 	outcomes = map[string]bool{OutcomeOK: true, OutcomeFailed: true, OutcomeDenied: true, OutcomeInterrupted: true,
 		OutcomeStarted: true}
 )
@@ -91,8 +99,8 @@ func (t Transfer) valid() bool {
 		!operations[t.Operation], !outcomes[t.Outcome],
 		!validPath(t.Path, true), !validPath(t.TargetPath, twoPaths[t.Operation]),
 		!twoPaths[t.Operation] && t.TargetPath != "",
-		t.Bytes < 0, t.Bytes > 0 && t.Operation != OpDownload && t.Operation != OpUpload && t.Operation != OpExport,
-		t.SHA256 != "" && (t.Operation != OpExport || !sha256RE.MatchString(t.SHA256)),
+		t.Bytes < 0, t.Bytes > 0 && !whole[t.Operation],
+		t.SHA256 != "" && (!whole[t.Operation] || !sha256RE.MatchString(t.SHA256)),
 		t.Outcome == OutcomeStarted && (t.Bytes != 0 || t.SHA256 != "" || t.Operation == OpExport),
 		t.StartedAt.IsZero(), t.EndedAt.Before(t.StartedAt):
 		return false
@@ -148,7 +156,7 @@ func (s *Service) AddTransfers(ctx context.Context, org, id uuid.UUID, gateway s
 			if t.TargetPath != "" {
 				data["target_path"] = t.TargetPath
 			}
-			if t.Operation == OpDownload || t.Operation == OpUpload || t.Operation == OpExport {
+			if whole[t.Operation] {
 				data["bytes"] = t.Bytes
 			}
 			if t.SHA256 != "" {

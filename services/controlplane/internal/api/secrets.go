@@ -35,6 +35,17 @@ func (s *Server) SetAccountSecret(ctx context.Context, req apigen.SetAccountSecr
 	case s.Vault == nil:
 		return apigen.SetAccountSecret503ApplicationProblemPlusJSONResponse{UnavailableApplicationProblemPlusJSONResponse: secretsUnavailable()}, nil
 	}
+	if _, token := tokenUser(ctx); token {
+		a, err := s.Inventory.GetAccount(ctx, req.OrgId, req.AccountId)
+		if errors.Is(err, iam.ErrNotFound) {
+			return nf, nil
+		} else if err != nil {
+			return nil, err
+		}
+		if tokenReplacesSecret(ctx, a.HasSecret) {
+			return apigen.SetAccountSecret403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: consoleOnly(replaceSecretDetail)}, nil
+		}
+	}
 	sec := inventory.Secret{Password: deref(req.Body.Password), PrivateKey: deref(req.Body.PrivateKey), Passphrase: deref(req.Body.Passphrase),
 		Token: deref(req.Body.Token), CACertificate: deref(req.Body.CaCertificate)}
 	_, err = s.Inventory.SetSecret(ctx, s.Vault, req.OrgId, req.AccountId, sec)

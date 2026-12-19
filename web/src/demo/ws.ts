@@ -29,6 +29,8 @@ class DemoSocket extends EventTarget {
 
   readyState = 0;
   binaryType: BinaryType = 'blob';
+  /** The broadcast the terminal is in, '' for none. */
+  private group = '';
   readonly url: string;
   readonly protocol = '';
   readonly extensions = '';
@@ -100,6 +102,11 @@ class DemoSocket extends EventTarget {
     const ticket = typeof m.ticket === 'string' ? m.ticket : '';
     if (ticket.startsWith('live|')) {
       this.watch(ticket.slice(5));
+      return;
+    }
+    if (m.type === 'broadcast') {
+      // The gateway marks the lines of a broadcast (ADR-0148).
+      this.group = typeof m.group === 'string' ? m.group : '';
       return;
     }
     if (m.type !== 'start') return;
@@ -228,6 +235,7 @@ class DemoSocket extends EventTarget {
       ...(denied ? {} : { exit_status: 0 }),
       started_at: D.iso(Date.now()),
       ended_at: D.iso(Date.now() + 200),
+      ...(this.group ? { broadcast: this.group } : {}),
       ...(denied ? { policy: { id: D.policyDenyRebootId, name: 'production-no-reboot', version: 2, action: 'deny' } } : {}),
       user_id: D.me.id,
       username: D.me.username,

@@ -33,7 +33,8 @@ import (
 // opens a terminal and a shell on the target as the account. Binary
 // messages then carry the terminal: what the user types one way, what the
 // terminal displays the other. Text messages are control messages:
-// {"type":"resize","cols":…,"rows":…} from the browser; {"type":"ready",
+// {"type":"resize","cols":…,"rows":…} and {"type":"broadcast","group":…}
+// (ADR-0148) from the browser; {"type":"ready",
 // "asset":…,"account":…,"connection":…,"recorded":…},
 // {"type":"exit","status":…,"reason":…} and {"type":"error","code":…,
 // "message":…} from the gateway.
@@ -93,6 +94,9 @@ type webMessage struct {
 	// Outcome comes with the rotation message of a password rotation
 	// (rotate.go): succeeded, failed or uncertain, and Reason why.
 	Outcome string `json:"outcome,omitempty"`
+	// Group comes with a broadcast message of the console (ADR-0148): the
+	// broadcast the terminal joined, "" when it left it.
+	Group string `json:"group,omitempty"`
 }
 
 // WebHandler serves web terminals until ctx ends. origins lists the
@@ -637,7 +641,19 @@ func (s *Server) webShell(cctx, ctx, life context.Context, ws *websocket.Conn, t
 				continue
 			}
 			var m webMessage
-			if json.Unmarshal(data, &m) != nil || m.Type != "resize" || m.Cols == 0 || m.Rows == 0 {
+			if json.Unmarshal(data, &m) != nil {
+				continue
+			}
+			if m.Type == "broadcast" {
+				// The console sends what is typed in one terminal to the
+				// others of the group as ordinary keys (ADR-0148): the
+				// group only marks the lines reported meanwhile.
+				if !cmds.Broadcast(m.Group) {
+					log.Warn("broadcast group refused", "group_length", len(m.Group))
+				}
+				continue
+			}
+			if m.Type != "resize" || m.Cols == 0 || m.Rows == 0 {
 				continue
 			}
 			c, r := min(m.Cols, 10000), min(m.Rows, 10000)

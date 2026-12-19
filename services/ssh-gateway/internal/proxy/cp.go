@@ -35,7 +35,7 @@ type ControlPlane interface {
 	// RDPCertificate reports the SHA-256 fingerprint of the certificate an
 	// RDP target presented (ADR-0083): trusted on first use, required
 	// afterwards (409 CERTIFICATE_MISMATCH).
-	RDPCertificate(ctx context.Context, g Grant, fingerprint string) error
+	RDPCertificate(ctx context.Context, g Grant, fingerprint string, chain [][]byte) error
 	// WebCertificate reports the SHA-256 of the public key of a web
 	// asset's certificate that no system authority vouches for (ADR-0125):
 	// trusted on first use, required afterwards (409
@@ -124,6 +124,8 @@ type Grant struct {
 	// Rotation is the password rotation of a grant of mode rotate
 	// (ADR-0070): the new password, at the account's own secret path.
 	Rotation *RotationGrant `json:"rotation,omitempty"`
+	// AccountScan is the scan of a grant of mode scan (ADR-0140).
+	AccountScan *ScanGrant `json:"account_scan,omitempty"`
 	// Web is what a grant of mode web opens (ADR-0125).
 	Web       *WebTarget `json:"web,omitempty"`
 	ExpiresAt time.Time  `json:"expires_at"`
@@ -136,6 +138,9 @@ type RotationGrant struct {
 	// Push is set when the secret is pushed through the grant's account,
 	// a privileged one (ADR-0086): the account whose secret is set.
 	Push *PushAccount `json:"push,omitempty"`
+	// Method is how the rotation is made (ADR-0139): "windows", or ""
+	// and "passwd" for passwd and authorized_keys.
+	Method string `json:"method,omitempty"`
 }
 
 // PushAccount is the account a pushed secret is set for.
@@ -173,6 +178,10 @@ type APIError struct {
 	Status int
 	Code   string `json:"code"`
 	Reason string `json:"reason"`
+	// The confirmation a connection waits for (CONFIRMATION_REQUIRED,
+	// ADR-0138).
+	ReviewID string `json:"review_id,omitempty"`
+	OrgID    string `json:"org_id,omitempty"`
 }
 
 func (e *APIError) Error() string {
@@ -299,7 +308,10 @@ func (c *HTTPControlPlane) Authorize(ctx context.Context, session string, t Targ
 		"telnet": true,
 		// Certificate accounts sign in with the SSH certificate issued
 		// for the connection (ADR-0120).
-		"ssh_certificates": true}
+		"ssh_certificates": true,
+		// The gateway holds the user while a reviewer confirms the
+		// connection (ADR-0138).
+		"can_confirm": true}
 	if t.Relay != "" {
 		body["relay_id"] = t.Relay
 	}
@@ -312,10 +324,10 @@ func (c *HTTPControlPlane) HostKey(ctx context.Context, g Grant, key string, jum
 	return c.call(ctx, "/connections/"+g.ID+"/host-key", map[string]any{"org_id": g.OrgID, "key": key, "jump": jump}, nil)
 }
 
-// RDPCertificate reports the certificate an RDP target presented; nil
-// when trusted.
-func (c *HTTPControlPlane) RDPCertificate(ctx context.Context, g Grant, fingerprint string) error {
-	return c.call(ctx, "/connections/"+g.ID+"/rdp-certificate", map[string]any{"org_id": g.OrgID, "fingerprint": fingerprint}, nil)
+// RDPCertificate reports the certificate an RDP target presented, with
+// the chain it sent (ADR-0135); nil when trusted.
+func (c *HTTPControlPlane) RDPCertificate(ctx context.Context, g Grant, fingerprint string, chain [][]byte) error {
+	return c.call(ctx, "/connections/"+g.ID+"/rdp-certificate", map[string]any{"org_id": g.OrgID, "fingerprint": fingerprint, "chain": chain}, nil)
 }
 
 // WebCertificate reports the public key of a web asset's certificate;
@@ -394,7 +406,7 @@ func (c *HTTPControlPlane) Rotation(ctx context.Context, g Grant, outcome, reaso
 func (c *HTTPControlPlane) Terminal(ctx context.Context, ticket, relay string) (Grant, error) {
 	var g Grant
 	req := map[string]any{"ticket": ticket, "enforces_actions": true, "modes": true, "exec": true, "jumps": true,
-		"connectors": c.Connectors, "desktops": c.Desktops, "web_sessions": c.WebSessions, "rotations": true, "key_rotations": true, "account_push": true, "telnet": true, "ssh_certificates": true}
+		"connectors": c.Connectors, "desktops": c.Desktops, "web_sessions": c.WebSessions, "rotations": true, "key_rotations": true, "account_push": true, "windows_rotations": true, "telnet": true, "ssh_certificates": true}
 	if relay != "" {
 		req["relay_id"] = relay
 	}
@@ -406,11 +418,28 @@ func (c *HTTPControlPlane) Terminal(ctx context.Context, ticket, relay string) (
 // waiting at most wait; found is false when none came.
 func (c *HTTPControlPlane) ClaimRotation(ctx context.Context, wait time.Duration) (g Grant, found bool, err error) {
 	req := map[string]any{"wait_seconds": int(wait / time.Second), "enforces_actions": true, "jumps": true, "connectors": c.Connectors,
-		"key_rotations": true, "account_push": true, "ssh_certificates": true}
+		"key_rotations": true, "account_push": true, "windows_rotations": true, "ssh_certificates": true}
 	if err := c.call(ctx, "/rotations/claim", req, &g); err != nil {
 		return Grant{}, false, err
 	}
 	return g, g.ID != "", nil
+}
+
+// ClaimAccountScan asks for an account scan a module asked for
+// (ADR-0140), waiting at most wait; found is false when none came.
+func (c *HTTPControlPlane) ClaimAccountScan(ctx context.Context, wait time.Duration) (g Grant, found bool, err error) {
+	req := map[string]any{"wait_seconds": int(wait / time.Second), "enforces_actions": true, "jumps": true, "connectors": c.Connectors,
+		"ssh_certificates": true}
+	if err := c.call(ctx, "/account-scans/claim", req, &g); err != nil {
+		return Grant{}, false, err
+	}
+	return g, g.ID != "", nil
+}
+
+// AccountScan reports what the scan of g found.
+func (c *HTTPControlPlane) AccountScan(ctx context.Context, g Grant, outcome, reason string, accounts []FoundAccount) error {
+	return c.call(ctx, "/connections/"+g.ID+"/account-scan", map[string]any{"org_id": g.OrgID, "outcome": outcome, "reason": reason,
+		"accounts": accounts}, nil)
 }
 
 // AttachConnector names the connector a token belongs to.
@@ -440,8 +469,13 @@ func (c *HTTPControlPlane) ConnectorsSeen(ctx context.Context, links []Connector
 func (c *HTTPControlPlane) Lease(ctx context.Context, holder string, release bool) error {
 	err := c.call(ctx, "/lease", map[string]any{"holder": holder, "release": release}, nil)
 	var e *APIError
-	if errors.As(err, &e) && e.Code == "SINGLE_INSTANCE" {
-		return lease.ErrHeld
+	if errors.As(err, &e) {
+		switch e.Code {
+		case "SINGLE_INSTANCE":
+			return lease.ErrHeld
+		case "STANDBY":
+			return lease.ErrStandby
+		}
 	}
 	return err
 }

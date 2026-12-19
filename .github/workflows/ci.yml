@@ -69,10 +69,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: runner hygiene (bounded clean-up, keeps what saves a download)
+        working-directory: .
+        run: scripts/ci/runner-hygiene.sh
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.work
-          cache-dependency-path: "**/go.sum"
+          # Self-hosted runners keep their Go caches between jobs (bounded
+          # by scripts/ci/runner-hygiene.sh): the GitHub cache would only
+          # download a copy of them at each job.
+          cache: false
       - name: gofmt
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
       - name: go vet
@@ -134,6 +140,10 @@ jobs:
           printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n' > "$RUNNER_TEMP/ldap.ext"
           openssl x509 -req -in "$RUNNER_TEMP/ldap.csr" -CA "$dir/ca.crt" -CAkey "$RUNNER_TEMP/ldap-ca.key" -CAcreateserial \
             -days 1 -extfile "$RUNNER_TEMP/ldap.ext" -out "$dir/ldap.crt" 2>/dev/null
+          # Without dhparam.pem the image generates a 2048-bit safe prime at
+          # start, minutes on a busy runner: hand it the standard RFC 7919
+          # group instead, made at once.
+          openssl genpkey -genparam -algorithm DH -pkeyopt group:ffdhe2048 -out "$dir/dhparam.pem"
           chmod 644 "$dir"/*
           pw="$(openssl rand -hex 24)"
           name="ldap-${GITHUB_RUN_ID}-${GITHUB_JOB}-${RANDOM}"
@@ -147,7 +157,7 @@ jobs:
           # The image first runs a temporary slapd to set itself up, then
           # stops it: only the final one logs "slapd starting".
           ready=false
-          for _ in $(seq 120); do
+          for _ in $(seq 180); do
             if docker logs "$name" 2>&1 | grep -q 'slapd starting' \
               && openssl s_client -connect "127.0.0.1:$ldaps" -servername localhost -CAfile "$dir/ca.crt" </dev/null 2>/dev/null \
                 | grep -q 'Verify return code: 0'; then
@@ -371,8 +381,6 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: web/package-lock.json
       - run: npm ci --ignore-scripts
       - run: npm run lint
       - run: npm run typecheck
@@ -392,10 +400,11 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.work
+          cache: false
       - name: install helm and kubeconform
         run: |
-          go install helm.sh/helm/v3/cmd/helm@${HELM_VERSION}
-          go install github.com/yannh/kubeconform/cmd/kubeconform@${KUBECONFORM_VERSION}
+          scripts/ci/retry.sh go install helm.sh/helm/v3/cmd/helm@${HELM_VERSION}
+          scripts/ci/retry.sh go install github.com/yannh/kubeconform/cmd/kubeconform@${KUBECONFORM_VERSION}
       - name: installer versions (bastionos upgrade with no version)
         run: ./scripts/installer-version-test.sh
       - name: license and headers (ADR-0118)
@@ -504,7 +513,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.work
-          cache-dependency-path: "**/go.sum"
+          cache: false
       - name: policies up to date
         run: |
           for c in controlplane ssh-gateway db-gateway; do
@@ -526,12 +535,10 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.work
-          cache-dependency-path: "**/go.sum"
+          cache: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: web/package-lock.json
       - run: npm ci --ignore-scripts
         working-directory: web
       - name: regenerate and compare
@@ -556,22 +563,14 @@ jobs:
           # images are pinned by digest, so a cached layer is the same input;
           # the scans below still run on every image that was built.
           driver: docker
+      - name: runner hygiene (bounded clean-up, keeps what saves a download)
+        run: scripts/ci/runner-hygiene.sh
       - name: build images
         # A cut network (a VPN switch on the runner host) freezes a build:
-        # fail fast instead of waiting for the job timeout.
-        timeout-minutes: 12
-        run: |
-          for s in controlplane ssh-gateway db-gateway; do
-            docker buildx build --load -f build/docker/go-service.Dockerfile \
-              --build-arg SERVICE=$s --build-arg VERSION=0.0.0-ci --build-arg COMMIT=${GITHUB_SHA} \
-              -t bastionos/$s:dev .
-          done
-          docker buildx build --load -f build/docker/web.Dockerfile -t bastionos/web:dev .
-          # The isolated browsers of web sessions (ADR-0125).
-          docker buildx build --load -f build/docker/web-browser.Dockerfile --build-arg VERSION=0.0.0-ci \
-            --build-arg COMMIT=${GITHUB_SHA} -t bastionos/web-browser:dev .
-          # The deployment bundle of the bastionos command (ADR-0095).
-          docker buildx build --load -f build/docker/installer.Dockerfile -t bastionos/installer:dev .
+        # fail fast instead of waiting for the job timeout. A build that
+        # fails on the network is tried again (scripts/ci/retry.sh).
+        timeout-minutes: 25
+        run: scripts/ci/build-images.sh
       - name: release images refuse the development license (ADR-0081)
         run: |
           for s in controlplane ssh-gateway db-gateway; do
@@ -604,7 +603,7 @@ jobs:
           echo "the Trivy database could not be downloaded" >&2; exit 1
       - name: trivy (fail on fixable CRITICAL, report HIGH)
         run: |
-          for s in controlplane ssh-gateway db-gateway web web-browser; do
+          for s in controlplane ssh-gateway db-gateway web web-browser keepalived ha-node; do
             docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$TRIVY_DB_VOLUME:/root/.cache/trivy" "$TRIVY_IMAGE" image \
               --quiet --skip-db-update --ignore-unfixed --severity HIGH bastionos/$s:dev
             docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$TRIVY_DB_VOLUME:/root/.cache/trivy" "$TRIVY_IMAGE" image \
@@ -616,7 +615,7 @@ jobs:
           test -n "$images"
           for img in $images; do
             case "$img" in *@sha256:*) ;; *) echo "$img is not pinned by digest" >&2; exit 1;; esac
-            docker pull -q "$img"
+            scripts/ci/pull.sh "$img"
             docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$TRIVY_DB_VOLUME:/root/.cache/trivy" "$TRIVY_IMAGE" image \
               --quiet --skip-db-update --ignore-unfixed --severity HIGH "$img"
             docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/build/security:/cfg:ro" -v "$TRIVY_DB_VOLUME:/root/.cache/trivy" "$TRIVY_IMAGE" image \
@@ -631,7 +630,7 @@ jobs:
       - name: SBOM (SPDX JSON)
         run: |
           mkdir -p sbom
-          for s in controlplane ssh-gateway db-gateway web web-browser; do
+          for s in controlplane ssh-gateway db-gateway web web-browser keepalived ha-node; do
             docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$SYFT_IMAGE" \
               bastionos/$s:dev -o spdx-json > sbom/sbom-$s.spdx.json
           done
@@ -641,15 +640,26 @@ jobs:
               "$img" -o spdx-json > "sbom/sbom-third-party-$name.spdx.json"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        # A convenience copy: the account's artifact storage is small, and a
-        # full quota must not fail the build. Kept a week.
+        # A convenience copy: the account's artifact storage is small (it
+        # was full on 2026-12-14), and a full quota must not fail the
+        # build. Not for pull requests (each push of each pull request
+        # added one); kept three days. Old ones: artifacts-cleanup.yml.
+        if: github.event_name != 'pull_request'
         continue-on-error: true
         with:
           name: sbom
           path: sbom/
-          retention-days: 7
+          retention-days: 3
+      - name: images of the SSH labs (pulled once per runner)
+        # The targets of the end-to-end tests and of the certificates lab,
+        # pinned by digest: pulled with retries before the labs start, so
+        # that a dropped connection does not fail a test half-way.
+        run: |
+          scripts/ci/pull.sh $(grep -hoE 'image: *[^ $]+@sha256:[0-9a-f]+' \
+            deploy/compose/compose.ssh-e2e.yaml deploy/compose/compose.ssh-cert-lab.yaml | sed 's/image: *//' | sort -u)
       - name: compose smoke test
         run: |
+          scripts/ci/build-images.sh --missing
           ./scripts/dev-secrets.sh
           docker compose -f deploy/compose/compose.yaml up -d --no-build --wait --wait-timeout 480
           docker compose -f deploy/compose/compose.yaml ps
@@ -669,7 +679,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.work
-          cache-dependency-path: "**/go.sum"
+          cache: false
       - name: SSH gateway end-to-end test (real OpenSSH target)
         # The test reaches Enterprise functions (ADR-0098): the control
         # plane runs, for this step only, a development build that accepts
@@ -680,7 +690,8 @@ jobs:
         env:
           BASTION_E2E_CONTROLPLANE_IMAGE: bastionos/controlplane:dev-devlicense
         run: |
-          docker buildx build --load -f build/docker/go-service.Dockerfile \
+          scripts/ci/build-images.sh --missing
+          scripts/ci/retry.sh docker buildx build --load -f build/docker/go-service.Dockerfile \
             --build-arg SERVICE=controlplane --build-arg VERSION=0.0.0-ci --build-arg COMMIT=${GITHUB_SHA} \
             --build-arg GO_TAGS=devlicense -t "$BASTION_E2E_CONTROLPLANE_IMAGE" .
           ./scripts/ssh-e2e.sh
@@ -688,15 +699,18 @@ jobs:
         # ADR-0120, on the Community build: the setup script on real
         # distributions, sign-ins by certificate only, and the refusals
         # (server never prepared, freezes, OpenBao sealed).
-        run: ./scripts/ssh-cert-lab.sh
+        run: |
+          scripts/ci/build-images.sh --missing
+          ./scripts/ssh-cert-lab.sh
       - name: air-gapped bundle
         # Built from the images above, signed with a throwaway key: the
         # signature is checked and a wrong key refused, the images load, and
         # every image the bundle's Compose files name is in the bundle.
         run: |
+          scripts/ci/build-images.sh --missing
           t="$RUNNER_TEMP/airgap"
           rm -rf "$t" && mkdir -p "$t"
-          for s in controlplane ssh-gateway db-gateway web web-browser installer; do
+          for s in controlplane ssh-gateway db-gateway web web-browser keepalived ha-node installer; do
             docker tag bastionos/$s:dev bastionos/$s:0.0.0-ci
           done
           openssl genpkey -algorithm ed25519 -out "$t/release.key"
@@ -722,6 +736,7 @@ jobs:
         # the environment, secrets, start, health, first administrator; then
         # an upgrade and a backup. The smoke stack goes first: same project.
         run: |
+          scripts/ci/build-images.sh --missing
           docker compose -f deploy/compose/compose.yaml down -v
           d="$RUNNER_TEMP/bastionos-install"
           rm -rf "$d" && mkdir -p "$d"
@@ -735,7 +750,7 @@ jobs:
           rm -rf "$RUNNER_TEMP/bundle-$GITHUB_RUN_ID"
           # The HTTPS front (ADR-0096) with a self-signed certificate, on free
           # ports: its image is the only one the jobs above did not pull.
-          docker pull -q "$(sed -n 's/^ *image: *\(traefik:[^ ]*\)$/\1/p' deploy/compose/compose.tls.yaml)" >/dev/null
+          scripts/ci/pull.sh "$(sed -n 's/^ *image: *\(traefik:[^ ]*\)$/\1/p' deploy/compose/compose.tls.yaml)" >/dev/null
           export BASTION_INSTALL_NO_PULL=1 BASTION_INSTALL_YES=1 BASTION_INSTALL_HOST=localhost \
             BASTION_TLS_MODE=selfsigned BASTION_HTTPS_PORT=18443 BASTION_HTTP_PORT=18080 BASTION_BIND_ADDR=127.0.0.1 \
             BASTION_INSTALL_OPENBAO=bundled BASTION_INSTALL_PREMIUM=no BASTION_INSTALL_DEMOS=no \
@@ -845,8 +860,10 @@ jobs:
       SERVICES: controlplane ssh-gateway db-gateway
       # web: nginx and the console. web-browser: the isolated browsers of
       # web sessions (ADR-0125). installer: the deployment bundle
-      # (ADR-0095), files only.
-      EXTRA_IMAGES: web web-browser installer
+      # (ADR-0095), files only. keepalived: the virtual IP of two hosts
+      # (ADR-0145), root with network capabilities only. ha-node: PostgreSQL
+      # under Patroni and etcd, replicated by the hosts themselves (ADR-0146).
+      EXTRA_IMAGES: web web-browser keepalived ha-node installer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -896,6 +913,10 @@ jobs:
             -t "$REGISTRY/web:$LOCAL_TAG" .
           docker buildx build --load -f build/docker/web-browser.Dockerfile $labels --build-arg VERSION="$VERSION" \
             --build-arg COMMIT="$GITHUB_SHA" --build-arg BUILD_DATE="$BUILD_DATE" -t "$REGISTRY/web-browser:$LOCAL_TAG" .
+          docker buildx build --load -f build/docker/keepalived.Dockerfile $labels --build-arg VERSION="$VERSION" \
+            -t "$REGISTRY/keepalived:$LOCAL_TAG" .
+          docker buildx build --load -f build/docker/ha-node.Dockerfile $labels --build-arg VERSION="$VERSION" \
+            -t "$REGISTRY/ha-node:$LOCAL_TAG" .
           docker buildx build --load -f build/docker/installer.Dockerfile $labels --build-arg VERSION="$VERSION" \
             -t "$REGISTRY/installer:$LOCAL_TAG" .
       - name: release checks (no development license, non-root)
@@ -983,6 +1004,14 @@ jobs:
         # on its command line), keeps it in a 0600 file mounted read-only,
         # and removes the file when the step ends. One token per image: it
         # lives a few minutes.
+        #
+        # cosign runs as the container's root: with a rootless Docker
+        # (2026-12-19, runners on a second machine) the runner's own uid in
+        # the container is a subordinate uid on the host, which cannot read
+        # the 0600 token file nor the Docker credentials ("open /idtoken:
+        # permission denied"). The container's root is the runner's user
+        # there, and with a rootful Docker it reads them as before. Both
+        # mounts stay read-only and /tmp is a tmpfs.
         run: |
           idtoken="$RUNNER_TEMP/cosign-idtoken-$GITHUB_RUN_ID"
           trap 'rm -f "$idtoken"' EXIT
@@ -998,7 +1027,7 @@ jobs:
             [ -s "$idtoken" ] || { echo "::error::no OIDC identity token for cosign"; return 1; }
           }
           verify() {
-            docker run --rm --user "$(id -u):$(id -g)" --tmpfs /tmp -e HOME=/tmp -e DOCKER_CONFIG=/docker -v "$DOCKER_CONFIG:/docker:ro" \
+            docker run --rm --user 0:0 --tmpfs /tmp -e HOME=/tmp -e DOCKER_CONFIG=/docker -v "$DOCKER_CONFIG:/docker:ro" \
               "$COSIGN_IMAGE" verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
               --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/ci.yml@$GITHUB_REF" "$1" >/dev/null 2>&1
           }
@@ -1013,7 +1042,7 @@ jobs:
             for wait in 0 30 60 120 240 420; do
               sleep "$wait"
               fetch_idtoken
-              if docker run --rm --user "$(id -u):$(id -g)" --tmpfs /tmp -e HOME=/tmp -e DOCKER_CONFIG=/docker -v "$DOCKER_CONFIG:/docker:ro" \
+              if docker run --rm --user 0:0 --tmpfs /tmp -e HOME=/tmp -e DOCKER_CONFIG=/docker -v "$DOCKER_CONFIG:/docker:ro" \
                 -v "$idtoken:/idtoken:ro" \
                 "$COSIGN_IMAGE" sign --yes --identity-token /idtoken "$ref"; then
                 signed=1
@@ -1022,7 +1051,15 @@ jobs:
               echo "::warning::signing $ref failed, trying again"
             done
             [ -n "$signed" ] || { echo "::error::could not sign $ref"; exit 1; }
-            verify "$ref" || { echo "::error::signature of $ref does not verify"; exit 1; }
+            # The new signature can take a moment to be readable (2026-12-12:
+            # signed, then not verified 12 s later): checked again before
+            # failing.
+            verified=
+            for wait in 0 15 45 90; do
+              sleep "$wait"
+              if verify "$ref"; then verified=1; break; fi
+            done
+            [ -n "$verified" ] || { echo "::error::signature of $ref does not verify"; exit 1; }
           done < "$RUNNER_TEMP/pushed-$GITHUB_RUN_ID.txt"
           echo "Signed with cosign (keyless): \`https://github.com/$GITHUB_REPOSITORY/.github/workflows/ci.yml@$GITHUB_REF\`" >> "$GITHUB_STEP_SUMMARY"
       - name: clean up credentials and local tags
@@ -1159,7 +1196,7 @@ jobs:
     name: Community token
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: github.repository == 'su2626/bastionos' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+    if: github.repository == 'su2626/bastionos' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'))
     permissions:
       contents: read
     steps:

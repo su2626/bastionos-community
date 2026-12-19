@@ -38,6 +38,7 @@ import (
 	"github.com/su2626/bastionos/services/controlplane/internal/iam"
 	"github.com/su2626/bastionos/services/controlplane/internal/inventory"
 	"github.com/su2626/bastionos/services/controlplane/internal/mfa"
+	"github.com/su2626/bastionos/services/controlplane/internal/signin"
 )
 
 // Prefix of every route.
@@ -66,6 +67,9 @@ type Handler struct {
 	Leases Leases
 	// Peer returns the caller's verified SPIFFE ID (mtls.PeerID by default).
 	Peer func(*http.Request) string
+	// SignIn holds the reviews of the sign-in rules (ADR-0137); nil: a
+	// sign-in held for a review cannot be waited for, and ends.
+	SignIn *signin.Store
 }
 
 // Register adds the routes to mux.
@@ -73,6 +77,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+Prefix+"/login", h.login)
 	mux.HandleFunc("POST "+Prefix+"/mfa", h.secondFactor)
 	mux.HandleFunc("POST "+Prefix+"/logout", h.logout)
+	mux.HandleFunc("POST "+Prefix+"/sign-in/wait", h.signInWait)
+	mux.HandleFunc("POST "+Prefix+"/connection-confirmation/wait", h.confirmationWait)
 	mux.HandleFunc("POST "+Prefix+"/connections", h.authorize)
 	mux.HandleFunc("POST "+Prefix+"/connections/{id}/host-key", h.hostKey)
 	mux.HandleFunc("POST "+Prefix+"/connections/{id}/rdp-certificate", h.rdpCertificate)
@@ -88,6 +94,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+Prefix+"/connections/{id}/command-reviews/{rid}/wait", h.waitReview)
 	mux.HandleFunc("POST "+Prefix+"/connections/{id}/rotation", h.rotation)
 	mux.HandleFunc("POST "+Prefix+"/rotations/claim", h.claimRotation)
+	mux.HandleFunc("POST "+Prefix+"/account-scans/claim", h.claimAccountScan)
+	mux.HandleFunc("POST "+Prefix+"/connections/{id}/account-scan", h.accountScanResult)
 	mux.HandleFunc("POST "+Prefix+"/terminal", h.terminal)
 	mux.HandleFunc("POST "+Prefix+"/database", h.database)
 	mux.HandleFunc("POST "+Prefix+"/database/oracle-route", h.oracleRoute)
@@ -123,13 +131,21 @@ const (
 	// certificate than the one trusted (ADR-0083).
 	CodeCertificateMismatch = "CERTIFICATE_MISMATCH"
 	CodeState               = "CONNECTION_STATE"
-	CodeConnectorToken      = "CONNECTOR_TOKEN" // #nosec G101 -- an error code, not a credential
+	// CodeConfirmationRequired: the connection waits for a reviewer's
+	// confirmation (ADR-0138).
+	CodeConfirmationRequired = "CONFIRMATION_REQUIRED"
+	CodeConnectorToken       = "CONNECTOR_TOKEN" // #nosec G101 -- an error code, not a credential
 )
 
 // Error is an error body.
 type Error struct {
 	Code   string `json:"code"`
 	Reason string `json:"reason,omitempty"`
+	// The confirmation a connection waits for (CodeConfirmationRequired,
+	// ADR-0138).
+	ReviewID  *uuid.UUID `json:"review_id,omitempty"`
+	OrgID     *uuid.UUID `json:"org_id,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 }
 
 // LoginRequest opens a session for a user with a password.
@@ -187,6 +203,10 @@ type ConnectionRequest struct {
 	// SSHCertificates: the gateway signs in certificate accounts with the
 	// SSH certificate issued for the connection (ADR-0120).
 	SSHCertificates bool `json:"ssh_certificates,omitempty"`
+	// CanConfirm: the gateway holds the user while a reviewer confirms
+	// the connection (ADR-0138), following the review it is answered
+	// with; without it such a connection is refused.
+	CanConfirm bool `json:"can_confirm,omitempty"`
 }
 
 // Jump is the jump host a grant goes through (ADR-0040).
@@ -256,6 +276,9 @@ type Grant struct {
 	// Rotation is set for a grant of mode rotate (ADR-0070): the password
 	// to set on the target, at the account's own secret path.
 	Rotation *RotationGrant `json:"rotation,omitempty"`
+	// AccountScan is set for a grant of mode scan (ADR-0140): the scan
+	// the gateway reports on.
+	AccountScan *ScanGrant `json:"account_scan,omitempty"`
 	// Web is set for a grant of mode web (ADR-0125): how the browser opens
 	// the asset.
 	Web       *WebTarget `json:"web,omitempty"`
@@ -290,6 +313,10 @@ type RotationGrant struct {
 	// account whose secret it sets. Only a gateway that declared
 	// account_push gets one.
 	Push *PushAccount `json:"push,omitempty"`
+	// Method is how the gateway makes it (ADR-0139): passwd, windows or
+	// database; Protocol, what it signs in with (a database's protocol).
+	Method   string `json:"method,omitempty"`
+	Protocol string `json:"protocol,omitempty"`
 }
 
 // PushAccount is the account a pushed secret is set for.
@@ -328,6 +355,13 @@ type RotationClaimRequest struct {
 	AccountPush bool `json:"account_push,omitempty"`
 	// SSHCertificates: as for ConnectionRequest (ADR-0120).
 	SSHCertificates bool `json:"ssh_certificates,omitempty"`
+	// WindowsRotations: the SSH gateway rotates Windows passwords
+	// (ADR-0139); without it, Windows rotations are left for another.
+	WindowsRotations bool `json:"windows_rotations,omitempty"`
+	// DatabaseProtocols: the protocols a database gateway rotates
+	// (ADR-0139). A database gateway is handed database rotations only,
+	// and an SSH gateway none, whatever this says.
+	DatabaseProtocols []string `json:"database_protocols,omitempty"`
 }
 
 // MaxRotationWait is the longest one claim waits; the gateway asks again.
@@ -362,6 +396,10 @@ type HostKeyRequest struct {
 type RDPCertificateRequest struct {
 	OrgID       uuid.UUID `json:"org_id"`
 	Fingerprint string    `json:"fingerprint"`
+	// Chain is what an RDP server sent, its own certificate first (DER,
+	// base64 in JSON), for an asset checked against authorities
+	// (ADR-0135).
+	Chain [][]byte `json:"chain,omitempty"`
 }
 
 // HeartbeatResponse tells the gateway whether an administrator asked for
@@ -456,6 +494,10 @@ type TerminalRequest struct {
 	// account (ADR-0086). A pushed rotation is refused to a gateway that
 	// does not: it would change the privileged account's own secret.
 	AccountPush bool `json:"account_push,omitempty"`
+	// WindowsRotations: the gateway rotates Windows passwords (ADR-0139).
+	// The rotation of a Windows account is refused to a gateway that does
+	// not: it would run passwd.
+	WindowsRotations bool `json:"windows_rotations,omitempty"`
 	// Telnet: the gateway opens shells on Telnet targets (mode telnet,
 	// ADR-0074). A Telnet ticket is refused to a gateway that does not.
 	Telnet bool `json:"telnet,omitempty"`
@@ -488,6 +530,9 @@ type CommandItem struct {
 	// ReviewID is the review a review policy held the command for
 	// (ADR-0076); the control plane reads what it decided.
 	ReviewID *uuid.UUID `json:"review_id,omitempty"`
+	// Broadcast is the broadcast of the web terminal the line was entered
+	// in (ADR-0148).
+	Broadcast *uuid.UUID `json:"broadcast,omitempty"`
 }
 
 // ReviewRequest asks for a command a review policy matched to be held
@@ -636,7 +681,7 @@ func clientOf(addr string) (auth.Client, netip.Addr, bool) {
 		return auth.Client{}, netip.Addr{}, false
 	}
 	a = a.Unmap()
-	return auth.Client{Address: a.String(), UserAgent: "BastionOS ssh-gateway"}, a, true
+	return auth.Client{Address: a.String(), UserAgent: "BastionOS ssh-gateway", SSH: true}, a, true
 }
 
 func (h *Handler) internal(w http.ResponseWriter, err error) {
@@ -831,7 +876,8 @@ func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) {
 	g, err := h.Connect.Authorize(ctx, connect.Request{User: p.User, Session: p.Session.ID,
 		Target:   connect.Target{Account: req.Account, Asset: req.Asset, Org: req.Org},
 		Protocol: req.Protocol, Gateway: gw, Client: addr, EnforcesActions: req.EnforcesActions, Jumps: req.Jumps,
-		Connectors: req.Connectors, Instance: inst, Peer: peer, Relay: relay, Telnet: req.Telnet, SSHCertificates: req.SSHCertificates})
+		Connectors: req.Connectors, Instance: inst, Peer: peer, Relay: relay, Telnet: req.Telnet, SSHCertificates: req.SSHCertificates,
+		CanConfirm: req.CanConfirm})
 	h.grantResult(w, gw, p.User.ID, g, err, "")
 }
 
@@ -874,7 +920,7 @@ func (h *Handler) sessionRelay(w http.ResponseWriter, r *http.Request, p auth.Pr
 // (ADR-0077), as a grant of mode rotate decided for the user it runs as,
 // or 204 when none came within the wait.
 func (h *Handler) claimRotation(w http.ResponseWriter, r *http.Request) {
-	gw, ok := h.gateway(w, r)
+	gw, ok := h.gatewayOf(w, r, mtls.SSHGateway, mtls.DBGateway)
 	inst, peer := replica(r)
 	if !ok {
 		return
@@ -883,7 +929,8 @@ func (h *Handler) claimRotation(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	if req.WaitSeconds < 0 || req.WaitSeconds > MaxRotationWait {
+	database := isKind(gw, mtls.DBGateway)
+	if req.WaitSeconds < 0 || req.WaitSeconds > MaxRotationWait || len(req.DatabaseProtocols) > 16 || (!database && len(req.DatabaseProtocols) > 0) {
 		fail(w, http.StatusBadRequest, CodeBadRequest, "")
 		return
 	}
@@ -892,7 +939,8 @@ func (h *Handler) claimRotation(w http.ResponseWriter, r *http.Request) {
 	for {
 		c, found, err := h.Connect.ClaimRotation(ctx, connect.Request{Gateway: gw, Instance: inst, Peer: peer,
 			EnforcesActions: req.EnforcesActions, Jumps: req.Jumps, Connectors: req.Connectors, KeyRotations: req.KeyRotations,
-			AccountPush: req.AccountPush, SSHCertificates: req.SSHCertificates})
+			AccountPush: req.AccountPush, SSHCertificates: req.SSHCertificates, WindowsRotations: req.WindowsRotations && !database,
+			DatabaseRotations: database, DatabaseProtocols: req.DatabaseProtocols})
 		if err != nil {
 			h.internal(w, err)
 			return
@@ -901,7 +949,8 @@ func (h *Handler) claimRotation(w http.ResponseWriter, r *http.Request) {
 			h.Log.Info("rotation claimed", "rotation_id", c.Rotation.ID, "org_id", c.Rotation.Org, "module", c.Rotation.Module,
 				"gateway", gw)
 			h.grantResultWith(w, gw, c.Rotation.RequestedBy, c.Grant, nil, connect.ModeRotate,
-				&RotationGrant{ID: c.Rotation.ID, NewPassword: c.NewPassword, Push: pushAccount(c.Push)})
+				&RotationGrant{ID: c.Rotation.ID, NewPassword: c.NewPassword, Push: pushAccount(c.Push), Method: c.Method,
+					Protocol: c.Protocol})
 			return
 		}
 		left := time.Until(deadline)
@@ -967,6 +1016,7 @@ func (h *Handler) terminal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rotate := c.Mode == connect.ModeRotate
+	method := ""
 	// A rotation that will not run fails at once: nothing ran.
 	failRotation := func(reason string) {
 		if !rotate {
@@ -994,8 +1044,10 @@ func (h *Handler) terminal(w http.ResponseWriter, r *http.Request) {
 		// A gateway that rotates passwords only would refuse the key; one
 		// that does not push would change the privileged account's own
 		// secret.
-		makes, kerr := h.Connect.GatewayMakes(ctx, connect.Request{KeyRotations: req.KeyRotations, AccountPush: req.AccountPush},
-			c.Org, c.Rotation)
+		kind, kerr := h.Connect.RotationKind(ctx, c.Org, c.Rotation)
+		makes, _ := h.Connect.GatewayMakes(ctx, connect.Request{KeyRotations: req.KeyRotations, AccountPush: req.AccountPush,
+			WindowsRotations: req.WindowsRotations}, c.Org, c.Rotation)
+		method = kind.Method
 		if kerr != nil && !errors.Is(kerr, iam.ErrNotFound) {
 			h.internal(w, kerr)
 			return
@@ -1007,7 +1059,7 @@ func (h *Handler) terminal(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	g, err := h.Connect.Authorize(ctx, connect.Request{User: p.User, Session: p.Session.ID, Org: c.Org, Account: c.Account,
+	g, err := h.Connect.Authorize(ctx, connect.Request{User: p.User, Session: p.Session.ID, Org: c.Org, Account: c.Account, Confirmed: c.Confirmed,
 		Protocol: connect.TicketProtocol(c.Mode), Gateway: gw, Client: c.Client, EnforcesActions: req.EnforcesActions,
 		Jumps: req.Jumps, Connectors: req.Connectors, Instance: inst, Peer: peer, Relay: relay,
 		NeedsConnect:    c.Mode == connect.ModeExec || connect.IsDesktop(c.Mode) || rotate || c.Mode == connect.ModeTelnet || c.Mode == connect.ModeWeb,
@@ -1036,7 +1088,7 @@ func (h *Handler) terminal(w http.ResponseWriter, r *http.Request) {
 				}
 				err = fmt.Errorf("%w: %w", connect.ErrUnavailable, rerr)
 			} else {
-				rotation = &RotationGrant{ID: c.Rotation, NewPassword: np.NewSecret, Push: pushAccount(np.Push)}
+				rotation = &RotationGrant{ID: c.Rotation, NewPassword: np.NewSecret, Push: pushAccount(np.Push), Method: method}
 			}
 		}
 	}
@@ -1104,7 +1156,7 @@ func (h *Handler) database(w http.ResponseWriter, r *http.Request) {
 		h.internal(w, err)
 		return
 	}
-	g, err := h.Connect.Authorize(ctx, connect.Request{User: c.User, Session: c.Token, Org: c.Org, Account: c.Account,
+	g, err := h.Connect.Authorize(ctx, connect.Request{User: c.User, Session: c.Token, Org: c.Org, Account: c.Account, Confirmed: c.Confirmed,
 		Protocol: req.Protocol, Gateway: gw, Client: addr, EnforcesActions: true, NeedsConnect: true, Instance: inst, Peer: peer,
 		ClientCertificates: req.ClientCertificates})
 	h.grantResult(w, gw, c.User.ID, g, err, "")
@@ -1209,7 +1261,7 @@ func (h *Handler) workbench(w http.ResponseWriter, r *http.Request, gw string, r
 		fail(w, http.StatusUnauthorized, CodeUnauthenticated, "")
 		return
 	}
-	g, err := h.Connect.Authorize(ctx, connect.Request{User: p.User, Session: p.Session.ID, Org: c.Org, Account: c.Account,
+	g, err := h.Connect.Authorize(ctx, connect.Request{User: p.User, Session: p.Session.ID, Org: c.Org, Account: c.Account, Confirmed: c.Confirmed,
 		Protocol: req.Protocol, Gateway: gw, Client: c.Client, EnforcesActions: true, NeedsConnect: true, Instance: inst, Peer: peer,
 		Relay: relay, ClientCertificates: req.ClientCertificates, Workbench: true, Masks: req.Masks})
 	h.grantResult(w, gw, p.User.ID, g, err, "")
@@ -1225,10 +1277,21 @@ func (h *Handler) grantResult(w http.ResponseWriter, gw string, user uuid.UUID, 
 // rotate.
 func (h *Handler) grantResultWith(w http.ResponseWriter, gw string, user uuid.UUID, g connect.Grant, err error, mode string,
 	rotation *RotationGrant) {
+	h.grantResultScan(w, gw, user, g, err, mode, rotation, nil)
+}
+
+// grantResultScan is grantResultWith with the scan of a grant of mode
+// scan.
+func (h *Handler) grantResultScan(w http.ResponseWriter, gw string, user uuid.UUID, g connect.Grant, err error, mode string,
+	rotation *RotationGrant, scan *ScanGrant) {
 	var denied *connect.DeniedError
+	var waiting *connect.ConfirmationError
 	switch {
 	case errors.As(err, &denied):
 		fail(w, http.StatusForbidden, CodeAccessDenied, denied.Reason)
+	case errors.As(err, &waiting):
+		write(w, http.StatusConflict, Error{Code: CodeConfirmationRequired, ReviewID: &waiting.Review, OrgID: &waiting.Org,
+			ExpiresAt: &waiting.ExpiresAt})
 	case errors.Is(err, connect.ErrTargetNotFound):
 		fail(w, http.StatusNotFound, CodeTargetNotFound, "")
 	case errors.Is(err, connect.ErrAmbiguous):
@@ -1248,8 +1311,9 @@ func (h *Handler) grantResultWith(w http.ResponseWriter, gw string, user uuid.UU
 		out := Grant{ID: g.ID, OrgID: g.Org, AssetID: g.Asset, AccountID: g.Account, AssetName: g.AssetName,
 			Address: g.Address, Port: g.Port, Username: g.Username, CredentialType: g.CredentialType,
 			Credential: g.Credential, HostKey: g.HostKey, Actions: g.Actions, Mode: mode, Command: g.Command, ExpiresAt: g.ExpiresAt,
-			CommandPolicies: g.CommandPolicies, MaskingPolicies: g.MaskingPolicies, Rotation: rotation, ClientCertificate: g.ClientCertificate,
-			SSHCertificate: g.SSHCertificate}
+			CommandPolicies: g.CommandPolicies, MaskingPolicies: g.MaskingPolicies, Rotation: rotation, AccountScan: scan,
+			ClientCertificate: g.ClientCertificate,
+			SSHCertificate:    g.SSHCertificate}
 		if out.CommandPolicies == nil {
 			out.CommandPolicies = []cmdpolicy.Rule{}
 		}
@@ -1333,7 +1397,7 @@ func (h *Handler) rdpCertificate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	h.stateResult(w, h.Connect.TrustRDPCertificate(r.Context(), req.OrgID, id, gw, req.Fingerprint))
+	h.stateResult(w, h.Connect.TrustRDPCertificate(r.Context(), req.OrgID, id, gw, req.Fingerprint, req.Chain))
 }
 
 // webCertificate takes the public key of a web interface's certificate
@@ -1383,7 +1447,7 @@ func (h *Handler) end(w http.ResponseWriter, r *http.Request) {
 // rotate made (ADR-0070).
 func (h *Handler) rotation(w http.ResponseWriter, r *http.Request) {
 	var req RotationRequest
-	gw, id, ok := h.connectionOf(w, r, &req, mtls.SSHGateway)
+	gw, id, ok := h.connectionOf(w, r, &req, mtls.SSHGateway, mtls.DBGateway)
 	if !ok {
 		return
 	}
@@ -1467,6 +1531,7 @@ func (h *Handler) commands(w http.ResponseWriter, r *http.Request) {
 			cs[len(cs)-1].Policy = &connect.PolicyRef{ID: p.ID, Name: p.Name, Version: p.Version, Action: p.Action}
 		}
 		cs[len(cs)-1].ReviewID = it.ReviewID
+		cs[len(cs)-1].Broadcast = it.Broadcast
 	}
 	// Recorded even when the gateway's request was cancelled.
 	err := h.Connect.AddCommands(context.WithoutCancel(r.Context()), req.OrgID, id, gw, cs)
@@ -1548,4 +1613,124 @@ func (h *Handler) recording(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.stateResult(w, err)
+}
+
+// SignInWaitRequest waits for the review that holds a sign-in (ADR-0137).
+type SignInWaitRequest struct {
+	Session     string `json:"session"`
+	WaitSeconds int    `json:"wait_seconds"`
+}
+
+// SignInWaitResponse is the state of a sign-in held for a review: status
+// pending, approved (mfa_state then complete), denied (with the
+// reviewer's comment) or expired.
+type SignInWaitResponse struct {
+	MFAState  string    `json:"mfa_state"`
+	Status    string    `json:"status"`
+	Reviewer  string    `json:"reviewer,omitempty"`
+	Comment   string    `json:"comment,omitempty"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// MaxSignInWait bounds one wait for a sign-in review, in seconds.
+const MaxSignInWait = 20
+
+// signInWait answers the state of the review that holds a session of the
+// gateway, waiting at most wait_seconds for it to be decided.
+func (h *Handler) signInWait(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.gateway(w, r); !ok {
+		return
+	}
+	var req SignInWaitRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.Session == "" || req.WaitSeconds < 0 || req.WaitSeconds > MaxSignInWait {
+		fail(w, http.StatusBadRequest, CodeBadRequest, "")
+		return
+	}
+	ctx := r.Context()
+	p, err := h.Auth.AuthenticateGateway(ctx, req.Session)
+	switch {
+	case errors.Is(err, auth.ErrUnauthenticated):
+		fail(w, http.StatusUnauthorized, CodeUnauthenticated, "")
+		return
+	case err != nil:
+		h.internal(w, err)
+		return
+	case p.Session.SignInReview == nil || h.SignIn == nil:
+		fail(w, http.StatusConflict, CodeState, "")
+		return
+	}
+	review, err := h.SignIn.Wait(ctx, *p.Session.SignInReview, time.Duration(req.WaitSeconds)*time.Second)
+	if err != nil {
+		h.internal(w, err)
+		return
+	}
+	state := auth.MFAApproval
+	if review.Status == signin.ReviewApproved {
+		if p, err = h.Auth.AuthenticateGateway(ctx, req.Session); err != nil {
+			fail(w, http.StatusUnauthorized, CodeUnauthenticated, "")
+			return
+		}
+		state = p.MFA
+	}
+	write(w, http.StatusOK, SignInWaitResponse{MFAState: state, Status: review.Status, Reviewer: review.DecidedName,
+		Comment: review.Comment, ExpiresAt: review.ExpiresAt})
+}
+
+// ConfirmationWaitRequest waits for the confirmation a connection of the
+// session asked for (ADR-0138).
+type ConfirmationWaitRequest struct {
+	Session     string    `json:"session"`
+	OrgID       uuid.UUID `json:"org_id"`
+	ReviewID    uuid.UUID `json:"review_id"`
+	WaitSeconds int       `json:"wait_seconds"`
+}
+
+// ConfirmationWaitResponse is the state of the confirmation: pending,
+// approved (ask for the connection again), denied or expired.
+type ConfirmationWaitResponse struct {
+	Status    string    `json:"status"`
+	Reviewer  string    `json:"reviewer,omitempty"`
+	Comment   string    `json:"comment,omitempty"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+func (h *Handler) confirmationWait(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.gateway(w, r); !ok {
+		return
+	}
+	var req ConfirmationWaitRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.Session == "" || req.OrgID == uuid.Nil || req.ReviewID == uuid.Nil || req.WaitSeconds < 0 || req.WaitSeconds > MaxSignInWait {
+		fail(w, http.StatusBadRequest, CodeBadRequest, "")
+		return
+	}
+	ctx := r.Context()
+	p, err := h.Auth.AuthenticateGateway(ctx, req.Session)
+	switch {
+	case errors.Is(err, auth.ErrUnauthenticated):
+		fail(w, http.StatusUnauthorized, CodeUnauthenticated, "")
+		return
+	case err != nil:
+		h.internal(w, err)
+		return
+	case p.MFA != auth.MFAComplete:
+		fail(w, http.StatusUnauthorized, CodeUnauthenticated, "")
+		return
+	}
+	review, err := h.Connect.WaitConnReview(ctx, req.OrgID, p.User.ID, p.Session.ID, req.ReviewID, time.Duration(req.WaitSeconds)*time.Second)
+	switch {
+	case errors.Is(err, connect.ErrNotFound):
+		fail(w, http.StatusNotFound, CodeTargetNotFound, "")
+		return
+	case err != nil:
+		h.internal(w, err)
+		return
+	}
+	write(w, http.StatusOK, ConfirmationWaitResponse{Status: review.Status, Reviewer: review.DecidedName, Comment: review.Comment,
+		ExpiresAt: review.ExpiresAt})
 }

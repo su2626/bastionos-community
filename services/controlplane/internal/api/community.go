@@ -46,6 +46,8 @@ func (s *Server) built(f license.Feature) bool {
 		return s.RADIUS != nil && s.RADIUS.Send != nil
 	case license.FeatureMultiOrg:
 		return s.Organizations != nil
+	case license.FeatureActivePassive, license.FeatureActiveActive:
+		return s.HA != nil
 	}
 	return true
 }

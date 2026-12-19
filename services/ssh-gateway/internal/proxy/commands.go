@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -68,6 +69,10 @@ type CommandItem struct {
 	// ReviewID is the review a review policy held the command for
 	// (ADR-0076).
 	ReviewID string `json:"review_id,omitempty"`
+	// Broadcast is the broadcast the web terminal was in when the line
+	// was reported (ADR-0148): what the user typed in one terminal was
+	// sent to others of the same group too, each under its own checks.
+	Broadcast string `json:"broadcast,omitempty"`
 }
 
 // PolicyRef names the command policy that decided a command.
@@ -171,6 +176,25 @@ type commandLog struct {
 
 	// typing serializes what the user and invitees with control type.
 	typing sync.Mutex
+
+	// broadcast is the broadcast group the web terminal is in (ADR-0148),
+	// nil when it is in none.
+	broadcast atomic.Pointer[uuid.UUID]
+}
+
+// Broadcast records the broadcast group the web terminal joined, or that
+// it left one ("" ). It reports whether group was understood.
+func (l *commandLog) Broadcast(group string) bool {
+	if group == "" {
+		l.broadcast.Store(nil)
+		return true
+	}
+	id, err := uuid.Parse(group)
+	if err != nil || id == uuid.Nil {
+		return false
+	}
+	l.broadcast.Store(&id)
+	return true
 }
 
 func newCommandLog(channel int, report func(CommandItem) error, policy *cmdpolicy.Set) *commandLog {
@@ -211,8 +235,12 @@ func (l *commandLog) Resize(cols uint32) {
 func (l *commandLog) item(source, command string, v *cmdpolicy.Verdict) CommandItem {
 	text, redacted := redactCommand(strings.ToValidUTF8(strings.ReplaceAll(command, "\x00", ""), "\uFFFD"))
 	text, truncated := truncateUTF8(text, maxCommandBytes)
-	return CommandItem{ID: uuid.Must(uuid.NewV7()).String(), Channel: l.channel, Source: source, Command: text,
+	it := CommandItem{ID: uuid.Must(uuid.NewV7()).String(), Channel: l.channel, Source: source, Command: text,
 		Redacted: redacted, Truncated: truncated, StartedAt: time.Now().UTC(), Policy: policyRef(v)}
+	if g := l.broadcast.Load(); g != nil {
+		it.Broadcast = g.String()
+	}
+	return it
 }
 
 // Exec checks the channel's command and reports it before it runs. A

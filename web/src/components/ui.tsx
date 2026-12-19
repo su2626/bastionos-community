@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Lefeuvre IT Systems
 
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { ApiError } from '../lib/http';
 import { useT } from '../lib/i18n';
@@ -130,6 +130,11 @@ export function ErrorLine({ error }: { error: unknown }) {
       NO_QUORUM: 'error.noQuorum',
       ALREADY_LINKED: 'error.alreadyLinked',
       TOO_MANY_LINKS: 'error.tooManyLinks',
+      LOCKOUT: 'error.lockout',
+      STALE: 'error.stale',
+      REVIEW_DECIDED: 'error.reviewDecided',
+      SIGN_IN_APPROVAL_REQUIRED: 'error.signInApproval',
+      CONFIRMATION_REQUIRED: 'error.confirmationRequired',
     };
     const key = known[error.code];
     text = key ? t(key) : `${error.message} (${error.code})`;
@@ -199,5 +204,45 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
     >
       {done ? t('db.copied') : t('db.copy')}
     </button>
+  );
+}
+
+/**
+ * A « more » button that opens a short list of secondary actions, so that a
+ * page head keeps one main button. It closes on a choice, Escape or a click
+ * elsewhere.
+ */
+export function MoreMenu({ items }: { items: { label: string; onClick: () => void; disabled?: boolean; pressed?: boolean }[] }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener('mousedown', away);
+    return () => { document.removeEventListener('mousedown', away); };
+  }, [open]);
+  return (
+    <span className="more" ref={ref} onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false); }}>
+      <button type="button" className="btn" aria-haspopup="menu" aria-expanded={open} onClick={() => { setOpen(!open); }}>
+        {t('common.more')} ▾
+      </button>
+      {open && (
+        <span className="more-list" role="menu">
+          {items.map((it) => (
+            <button
+              key={it.label}
+              type="button"
+              role="menuitem"
+              className={it.pressed ? 'on' : undefined}
+              disabled={it.disabled}
+              onClick={() => { setOpen(false); it.onClick(); }}
+            >
+              {it.label}
+            </button>
+          ))}
+        </span>
+      )}
+    </span>
   );
 }

@@ -169,7 +169,7 @@ Reference: [IAM-SSO-AD-SYNC](../features/IAM-SSO-AD-SYNC.md),
    with on each asset. Their password or key is written to OpenBao and can
    never be read back from the console. Rotate it by hand, or on a
    schedule with the premium Secrets Autopilot.
-3. **Zones**, **Site connectors** and **Access relays**: for assets in
+3. **Zones**, **Site gateways** and **External access portals**: for assets in
    another network, and for contractors who connect from outside
    ([DEPLOYMENT-AND-HA](../deployment/DEPLOYMENT-AND-HA.md)).
 

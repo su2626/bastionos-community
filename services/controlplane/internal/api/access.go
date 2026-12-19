@@ -64,6 +64,12 @@ func fromAPIPolicy(b apigen.AccessPolicyInput) (access.Input, bool) {
 	if b.Status != nil {
 		in.Status = string(*b.Status)
 	}
+	if c := b.Confirmation; c != nil {
+		in.ConfirmUsers, in.ConfirmGroups = ids(c.Users), ids(c.Groups)
+		if c.Minutes != nil {
+			in.ConfirmMinutes = *c.Minutes
+		}
+	}
 	for _, w := range deref(b.Schedule) {
 		start, ok1 := access.ParseMinute(w.Start)
 		end, ok2 := access.ParseMinute(w.End)
@@ -95,6 +101,10 @@ func toAPIPolicy(p access.Policy) apigen.AccessPolicy {
 	}
 	if p.ManagedBy != "" {
 		out.ManagedBy, out.Reference = &p.ManagedBy, &p.Reference
+	}
+	if p.ConfirmMinutes > 0 {
+		users, groups, minutes := p.ConfirmUsers, p.ConfirmGroups, p.ConfirmMinutes
+		out.Confirmation = &apigen.PolicyConfirmation{Users: &users, Groups: &groups, Minutes: &minutes}
 	}
 	for _, w := range p.Schedule {
 		days := make([]apigen.Weekday, 0, len(w.Days))
@@ -172,6 +182,11 @@ func (s *Server) CreateAccessPolicy(ctx context.Context, req apigen.CreateAccess
 	if !ok {
 		return apigen.CreateAccessPolicy400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse: badRequest(invalidPolicy)}, nil
 	}
+	if own, err := s.tokenOwnAccess(ctx, req.OrgId, in.Users, in.Groups); err != nil {
+		return nil, err
+	} else if own {
+		return apigen.CreateAccessPolicy403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: consoleOnly(ownAccessDetail)}, nil
+	}
 	resp, err := s.created(ctx, req.OrgId, c.user.ID, "createAccessPolicy", req.Params.IdempotencyKey, req.Body,
 		"POLICY_NAME_TAKEN", "Policy name already in use", invalidPolicy,
 		func(ctx context.Context, tx pgx.Tx) (any, string, error) {
@@ -222,6 +237,16 @@ func (s *Server) ReplaceAccessPolicy(ctx context.Context, req apigen.ReplaceAcce
 	if !ok {
 		return bad, nil
 	}
+	if own, err := s.tokenOwnAccess(ctx, req.OrgId, in.Users, in.Groups); err != nil {
+		return nil, err
+	} else if own {
+		return apigen.ReplaceAccessPolicy403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: consoleOnly(ownAccessDetail)}, nil
+	}
+	if own, err := s.tokenOwnPolicy(ctx, req.OrgId, req.PolicyId); err != nil {
+		return nil, err
+	} else if own {
+		return apigen.ReplaceAccessPolicy403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: consoleOnly(ownAccessDetail)}, nil
+	}
 	p, err := s.Access.Replace(ctx, req.OrgId, req.PolicyId, in)
 	switch {
 	case errors.Is(err, iam.ErrInvalid):
@@ -249,6 +274,11 @@ func (s *Server) DeleteAccessPolicy(ctx context.Context, req apigen.DeleteAccess
 		return nf, nil
 	case !allowed:
 		return apigen.DeleteAccessPolicy403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: forbidden()}, nil
+	}
+	if own, err := s.tokenOwnPolicy(ctx, req.OrgId, req.PolicyId); err != nil {
+		return nil, err
+	} else if own {
+		return apigen.DeleteAccessPolicy403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: consoleOnly(ownAccessDetail)}, nil
 	}
 	err = s.Access.Delete(ctx, req.OrgId, req.PolicyId)
 	if errors.Is(err, iam.ErrNotFound) {
@@ -292,6 +322,10 @@ func (s *Server) SimulateAccess(ctx context.Context, req apigen.SimulateAccessRe
 		Actions: policyActions(d.Actions), PolicyIds: d.Policies}
 	if d.Allowed {
 		out.Decision = apigen.AccessDecisionDecisionAllow
+	}
+	if c := d.Confirm; c != nil {
+		users, groups, minutes := c.Users, c.Groups, c.Minutes
+		out.Confirmation = &apigen.PolicyConfirmation{Users: &users, Groups: &groups, Minutes: &minutes}
 	}
 	return apigen.SimulateAccess200JSONResponse(out), nil
 }

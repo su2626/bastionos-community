@@ -263,3 +263,11 @@ policy, and the session goes on.
 
 Not yet: pinning of servers' certificates, or per-database authorities under a customer's own PKI.
 
+
+## Password rotation (ADR-0139)
+
+The gateway changes the passwords of PostgreSQL, MySQL, MariaDB and MongoDB accounts (SQL Server
+in the Enterprise build) that a Secrets Autopilot schedule rotates: `BASTION_DB_ROTATION_WORKERS`
+claimers (default 2, 0 turns rotation off) take them from the control plane, sign in as the
+account over the same link as a session, change its own password and sign in with the new one.
+See `docs/features/PASSWORD-ROTATION.md` §11.

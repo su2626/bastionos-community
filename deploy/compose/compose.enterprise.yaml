@@ -28,9 +28,14 @@ services:
       # published.
       BASTION_SSH_ENTRY_ADDR: ":8023"
       BASTION_SSH_CONNECTOR_ADDR: ":8022"
+      # The same links, passed on from 443 by the console's HTTPS front
+      # (compose.tls.yaml, ADR-0134) after the PROXY header. Not published:
+      # only the front may reach it.
+      BASTION_SSH_CONNECTOR_PROXIED_ADDR: ":8024"
       BASTION_SSH_CONNECTOR_TLS_CERT_FILE: /run/secrets/internal_tls_cert
       BASTION_SSH_CONNECTOR_TLS_KEY_FILE: /run/secrets/internal_tls_key
-    # Connector listener (ADR-0042): the one port the sites reach.
+    # Connector listener (ADR-0042): the port the sites reach when they do
+    # not come through 443.
     ports:
       - "${BASTION_BIND_ADDR:-127.0.0.1}:${BASTION_CONNECTOR_PORT:-8022}:8022"
   # The database gateway with SQL Server (ADR-0065) and Oracle thin

@@ -114,6 +114,13 @@ tree. RDP (Windows) and VNC sessions open in a tab of the terminal space,
 beside the shells and the workbenches. Copy and paste, and file transfers, depend on what the
 access rule allows.
 
+## 4 bis. Your own programs, in one click
+
+With the [BastionOS client](DESKTOP-CLIENT.md) installed, *My access*
+opens an account in PuTTY, your terminal, WinSCP, mstsc, DBeaver or psql,
+already connected through the bastion: no password to type, the same
+rules, audit and recording as in the browser.
+
 ## 5. Asking for access
 
 When your organization uses approvals (premium Access Workflow), open

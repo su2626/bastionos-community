@@ -48,6 +48,8 @@ type App struct {
 	background []func(ctx context.Context)
 	drains     []func(ctx context.Context)
 	failure    chan error
+	stepDown   chan error
+	resume     chan struct{}
 }
 
 // Handler is what the public listener serves: Mux, behind Wrap when set.
@@ -78,6 +80,50 @@ func (a *App) drain(base config.Base) {
 	time.Sleep(base.DrainDelay)
 	ctx, cancel := context.WithTimeout(context.Background(), base.ShutdownTimeout)
 	defer cancel()
+	a.runDrains(ctx)
+}
+
+// stepDownDrain drains for StepDown: no time limit, until ctx ends or
+// Resume. It reports whether Resume ended it: the instance serves on.
+func (a *App) stepDownDrain(ctx context.Context, base config.Base, err error) (resumed bool) {
+	a.Health.SetDraining()
+	a.Logger.Warn("stepping down: no new connection, the open ones go on until they end", "reason", err.Error())
+	if len(a.drains) == 0 {
+		return false
+	}
+	// A Resume sent before this step-down does not count.
+	select {
+	case <-a.resume:
+	default:
+	}
+	dctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case <-time.After(base.DrainDelay):
+		case <-dctx.Done():
+			return
+		}
+		a.runDrains(dctx)
+	}()
+	select {
+	case <-done:
+		return false
+	case <-a.resume:
+		cancel()
+		<-done
+		if ctx.Err() != nil {
+			return false
+		}
+		a.Health.ClearDraining()
+		a.Logger.Info("serving again: this instance is the active one again")
+		return true
+	}
+}
+
+func (a *App) runDrains(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, fn := range a.drains {
 		wg.Go(func() { fn(ctx) })
@@ -92,6 +138,33 @@ func (a *App) drain(base config.Base) {
 func (a *App) Fail(err error) {
 	select {
 	case a.failure <- err:
+	default:
+	}
+}
+
+// StepDown stops a serving instance that must no longer serve, without
+// cutting what it serves (ADR-0143): another instance took its lease.
+// Readiness reports "draining" at once, the drain functions run with no
+// time limit (open sessions go on until they end), then the process exits
+// with status 1 so that it is started again, on standby or to wait for
+// its turn, unless Resume ends the drain first. A signal meanwhile shuts it
+// down as usual. Only the first call counts (until Resume), and none after
+// Fail.
+func (a *App) StepDown(err error) {
+	select {
+	case a.stepDown <- err:
+	default:
+	}
+}
+
+// Resume ends the drain of a StepDown, before the instance exits: it
+// serves again, readiness included (ADR-0149). The drain functions' context
+// is cancelled; each must then leave the instance able to serve (a gate
+// that drained is resumed by its owner first). Nothing when the instance
+// is not stepping down, or after a signal.
+func (a *App) Resume() {
+	select {
+	case a.resume <- struct{}{}:
 	default:
 	}
 }
@@ -138,7 +211,7 @@ func Main(name string, setup Setup, cmds ...Command) int {
 func usage(name string, stderr io.Writer, cmds []Command) {
 	fmt.Fprintf(stderr, "usage: %s <command>\n\ncommands:\n", name)
 	fmt.Fprintln(stderr, "  serve         run the service (default)")
-	fmt.Fprintln(stderr, "  healthcheck   probe /readyz of the local instance")
+	fmt.Fprintln(stderr, "  healthcheck   probe /readyz of the local instance (--ready: a standby fails)")
 	fmt.Fprintln(stderr, "  version       print build information")
 	for _, c := range cmds {
 		fmt.Fprintf(stderr, "  %-13s %s\n", c.Name, c.Summary)
@@ -156,7 +229,10 @@ func run(name string, args []string, stdout, stderr io.Writer, setup Setup, cmds
 		return 0
 	case "healthcheck":
 		// Used by container HEALTHCHECK: distroless images have no curl.
-		return probe(config.LoadBase(config.New()).HTTPAddr, stderr)
+		// A standby is healthy; with --ready it is not, for keepalived
+		// and other checks that must find the serving instance (ADR-0143).
+		ready := len(args) > 1 && args[1] == "--ready"
+		return probe(config.LoadBase(config.New()).HTTPAddr, ready, stderr)
 	case "serve":
 	case "help", "-h", "--help":
 		usage(name, stdout, cmds)
@@ -191,14 +267,27 @@ func run(name string, args []string, stdout, stderr io.Writer, setup Setup, cmds
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
 	go func() {
-		select {
-		case err := <-a.failure:
-			cancel(fatal{err})
-		case <-sig.Done():
-			stop() // a second signal stops the service at once
-			a.drain(base)
-			cancel(nil)
-		case <-ctx.Done():
+		for {
+			select {
+			case err := <-a.failure:
+				cancel(fatal{err})
+			case err := <-a.stepDown:
+				// A signal ends the wait and shuts down as usual.
+				if a.stepDownDrain(sig, base, err) {
+					continue // serving again (Resume)
+				}
+				if sig.Err() != nil {
+					stop()
+					a.drain(base)
+				}
+				cancel(fatal{err})
+			case <-sig.Done():
+				stop() // a second signal stops the service at once
+				a.drain(base)
+				cancel(nil)
+			case <-ctx.Done():
+			}
+			return
 		}
 	}()
 	// With drain functions, the drain delay was spent before them.
@@ -272,14 +361,16 @@ func runCommand(name string, c Command, args []string, stdout, stderr io.Writer)
 // New builds an App with the standard operational routes registered.
 func New(name string, cfg *config.Loader, base config.Base, logger *slog.Logger) *App {
 	a := &App{
-		Name:    name,
-		Config:  cfg,
-		Base:    base,
-		Logger:  logger,
-		Health:  health.NewRegistry(2*time.Second, logger),
-		Mux:     http.NewServeMux(),
-		Metrics: telemetry.NewMetrics(name),
-		failure: make(chan error, 1),
+		Name:     name,
+		Config:   cfg,
+		Base:     base,
+		Logger:   logger,
+		Health:   health.NewRegistry(2*time.Second, logger),
+		Mux:      http.NewServeMux(),
+		Metrics:  telemetry.NewMetrics(name),
+		failure:  make(chan error, 1),
+		stepDown: make(chan error, 1),
+		resume:   make(chan struct{}, 1),
 	}
 	a.Metrics.ObserveHealth(a.Health)
 	a.Mux.Handle("GET /healthz", health.LivenessHandler())
@@ -310,7 +401,7 @@ func (a *App) RegisterTCPDependencies(key string) {
 	}
 }
 
-func probe(addr string, stderr io.Writer) int {
+func probe(addr string, ready bool, stderr io.Writer) int {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		fmt.Fprintln(stderr, "healthcheck: invalid BASTION_HTTP_ADDR")
@@ -331,8 +422,14 @@ func probe(addr string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "healthcheck: request failed")
 		return 1
 	}
+	var rep struct {
+		Status string `json:"status"`
+	}
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&rep)
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	// A standby is a healthy container that a load balancer leaves out
+	// (ADR-0143): /readyz answers 503 "standby".
+	if resp.StatusCode != http.StatusOK && (ready || rep.Status != StatusStandby) {
 		fmt.Fprintf(stderr, "healthcheck: status %d\n", resp.StatusCode)
 		return 1
 	}

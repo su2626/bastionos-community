@@ -91,6 +91,12 @@ describe('rotation schedules', () => {
     expect(within(form).getByRole('alert')).toHaveTextContent('Cochez au moins un type de compte.');
     await user.click(within(form).getByLabelText('comptes à mot de passe'));
     await user.click(within(form).getByLabelText(/comptes à clé SSH/));
+    // Every system by default; at least one.
+    for (const name of ['Linux / Unix', 'Windows', 'Bases de données']) await user.click(within(form).getByLabelText(name));
+    expect(create).toBeDisabled();
+    expect(within(form).getByRole('alert')).toHaveTextContent('Cochez au moins un système.');
+    await user.click(within(form).getByLabelText('Linux / Unix'));
+    await user.click(within(form).getByLabelText('Bases de données'));
     await user.click(create);
     await waitFor(() => { expect(posted(calls, `${base}/rotation-schedules`)).toHaveLength(1); });
     expect(posted(calls, `${base}/rotation-schedules`)[0]?.body).toEqual({
@@ -102,6 +108,7 @@ describe('rotation schedules', () => {
       window: { start_hour: 1, hours: 4 },
       password_length: 24,
       credential_types: ['password', 'ssh_key'],
+      systems: ['unix', 'database'],
     });
   });
 

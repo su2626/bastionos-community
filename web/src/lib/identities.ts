@@ -108,6 +108,12 @@ export function useGroupMember(org: string) {
   return useMutation({
     mutationFn: ({ group, user, on }: { group: string; user: string; on: boolean }) =>
       api<undefined>(on ? 'PUT' : 'DELETE', `/orgs/${org}/groups/${group}/members/${user}`),
-    onSettled: (_d, _e, v) => qc.invalidateQueries({ queryKey: ['groups', org, v.group, 'members'] }),
+    onSettled: async (_d, _e, v) => {
+      // A group may carry access rules: the member's effective access changes with it.
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['groups', org, v.group, 'members'] }),
+        qc.invalidateQueries({ queryKey: ['member-access', org, v.user] }),
+      ]);
+    },
   });
 }

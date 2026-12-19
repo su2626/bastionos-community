@@ -99,7 +99,10 @@ func (s *Server) CreateDatabaseToken(ctx context.Context, req apigen.CreateDatab
 	}
 	t, err := s.Connections.IssueDatabaseToken(ctx, p.User, p.Session.ID, req.OrgId, req.Body.Account, req.Body.Asset, service, ttl, client)
 	var denied *connect.DeniedError
+	var waiting *connect.ConfirmationError
 	switch {
+	case errors.As(err, &waiting):
+		return apigen.CreateDatabaseToken409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse: confirmationRequired(waiting)}, nil
 	case errors.Is(err, connect.ErrTargetNotFound):
 		return apigen.CreateDatabaseToken404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse: notFound()}, nil
 	case errors.Is(err, connect.ErrNotDatabase):

@@ -143,7 +143,10 @@ func (s *Server) relayRequest(w http.ResponseWriter, r *http.Request, operation 
 
 // relayOrgs keeps, of the organizations ids, the relay's when the request
 // came through one.
+//
+// An API token limited to one organization (ADR-0141) keeps that one too.
 func relayOrgs(ctx context.Context, ids []uuid.UUID) []uuid.UUID {
+	ids = tokenOrgs(ctx, ids)
 	rs, ok := relayFrom(ctx)
 	if !ok {
 		return ids

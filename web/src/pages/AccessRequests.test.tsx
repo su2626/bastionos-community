@@ -149,66 +149,83 @@ describe('access requests', () => {
 });
 
 describe('approval workflows', () => {
-  it('creates a two-stage workflow', async () => {
+  it('designs a workflow with a condition, then creates it', async () => {
     const calls = server(['access_requests:read', 'access_requests:configure', 'members:read', 'groups:read', 'assets:read'], true, [
       on('GET', new RegExp(`^${base}/approval-workflows`), () => ({ status: 200, body: { items: [] } })),
+      on('GET', new RegExp(`^${base}/access-notification-channels`), () => ({ status: 200, body: { items: [] } })),
       on('GET', new RegExp(`^${base}/members`), () => ({ status: 200, body: { items: [{ id: 'u-sec', username: 'secu', display_name: 'secu' }] } })),
       on('GET', new RegExp(`^${base}/groups`), () => ({ status: 200, body: { items: [{ id: 'g-1', name: 'dba' }] } })),
       on('GET', new RegExp(`^${base}/(nodes|assets)`), () => ({ status: 200, body: { items: [] } })),
-      on('POST', `${base}/approval-workflows`, (c) => ({ status: 201, body: { ...(c.body as object), id: 'w-1' } })),
+      on('POST', `${base}/approval-workflows`, (c) => ({ status: 201, body: { ...(c.body as object), id: 'w-1', version: 1, published_at: iso(0) } })),
     ]);
     const user = userEvent.setup();
     renderApp('/admin/approval-workflows');
     expect(await screen.findByText('Aucun circuit : aucun compte ne peut être demandé.')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '+ nouveau circuit' }));
-    const form = screen.getByRole('form', { name: 'nouveau circuit' });
-    await user.type(within(form).getByLabelText('nom'), 'Production');
-    await user.click(within(form).getByLabelText('tous les comptes de l’organisation'));
-    const create = within(form).getByRole('button', { name: 'créer ↵' });
-    // A stage without an approver is refused before sending.
+    const designer = screen.getByRole('region', { name: 'Concepteur de circuit' });
+    await user.type(within(designer).getByLabelText('nom'), 'Production');
+    await user.click(within(designer).getByLabelText('tous les comptes de l’organisation'));
+    const create = within(designer).getByRole('button', { name: 'créer et publier' });
+    // An approval without an approver is refused before sending.
     expect(create).toBeDisabled();
-    const first = within(form).getByRole('group', { name: 'Étape 1' });
-    await user.type(within(first).getByRole('combobox', { name: 'groupes approbateurs' }), 'db');
+    await user.click(within(designer).getByRole('button', { name: 'Approbation Validation 1 (incomplet)' }));
+    await user.type(within(designer).getByRole('combobox', { name: 'groupes approbateurs' }), 'db');
     await user.click(await screen.findByRole('option', { name: 'dba' }));
-    await user.click(within(form).getByRole('button', { name: '+ ajouter une étape' }));
-    const second = within(form).getByRole('group', { name: 'Étape 2' });
-    await user.type(within(second).getByRole('combobox', { name: 'approbateurs' }), 'se');
-    await user.click(await screen.findByRole('option', { name: 'secu' }));
+    expect(create).toBeEnabled();
+    // A condition before the approval: long requests go through it, the
+    // others are granted at once.
+    await user.click(within(designer).getByRole('button', { name: 'ajouter un nœud avant Validation 1, après Demande' }));
+    await user.click(within(designer).getByRole('menuitem', { name: /Condition/ }));
+    expect(create).toBeDisabled();
+    await user.click(within(designer).getByRole('button', { name: '+ ajouter une règle' }));
+    await user.selectOptions(within(designer).getByLabelText('sinon'), 'Accordé');
+    expect(create).toBeEnabled();
     await user.click(create);
     await waitFor(() => { expect(posted(calls, `${base}/approval-workflows`)).toHaveLength(1); });
     expect(posted(calls, `${base}/approval-workflows`)[0]?.body).toMatchObject({
       name: 'Production',
       status: 'active',
-      priority: 100,
-      actions: ['connect'],
       max_duration_minutes: 480,
-      pending_hours: 72,
       targets: { all: true },
       requesters: { all: true },
-      stages: [
-        { name: 'Validation 1', required: 1, approvers: { users: [], groups: ['g-1'] } },
-        { name: 'Validation 2', required: 1, approvers: { users: ['u-sec'], groups: [] } },
-      ],
+      flow: {
+        start: 'condition-1',
+        nodes: [
+          { id: 'approval-1', kind: 'approval', name: 'Validation 1', next: 'grant', approvers: { users: [], groups: ['g-1'] }, required: 1 },
+          { id: 'grant', kind: 'grant', name: 'Accordé' },
+          {
+            id: 'condition-1',
+            kind: 'condition',
+            otherwise: 'grant',
+            branches: [{ name: 'Branche 1', match: 'all', rules: [{ field: 'duration', op: 'gt', minutes: 240 }], next: 'approval-1' }],
+          },
+        ],
+      },
     });
   });
 
-  it('shows a reader who approves, without an editor', async () => {
+  it('shows a reader the flow, without changing it', async () => {
     const wf = {
       id: 'w-1', org_id: ORG.id, name: 'Production', description: '', status: 'active', priority: 100,
       targets: { all: true }, requesters: { all: true }, actions: ['connect'], max_duration_minutes: 480, pending_hours: 24,
-      stages: [{ name: 'Équipe', required: 1, approvers: { users: [], groups: ['g-1'] } }],
-      created_at: iso(0), updated_at: iso(0),
+      flow: { start: 'a', nodes: [{ id: 'a', kind: 'approval', name: 'Équipe', required: 1, approvers: { users: [], groups: ['g-1'] }, next: 'ok' }, { id: 'ok', kind: 'grant', name: 'Accordé' }] },
+      version: 2, published_at: iso(0), created_at: iso(0), updated_at: iso(0),
     };
     server(['access_requests:read', 'groups:read'], true, [
-      on('GET', new RegExp(`^${base}/approval-workflows`), () => ({ status: 200, body: { items: [wf] } })),
+      on('GET', new RegExp(`^${base}/approval-workflows$`), () => ({ status: 200, body: { items: [wf] } })),
+      on('GET', new RegExp(`^${base}/approval-workflows\\?`), () => ({ status: 200, body: { items: [wf] } })),
+      on('GET', new RegExp(`^${base}/access-notification-channels`), () => ({ status: 200, body: { items: [] } })),
       on('GET', new RegExp(`^${base}/groups`), () => ({ status: 200, body: { items: [{ id: 'g-1', name: 'dba' }] } })),
     ]);
     const user = userEvent.setup();
     renderApp('/admin/approval-workflows');
-    await user.click(await screen.findByRole('button', { name: 'Production' }));
-    const detail = screen.getByRole('region', { name: 'Production' });
-    expect(await within(detail).findByText('@dba')).toBeInTheDocument();
-    expect(within(detail).getByText('24')).toBeInTheDocument();
-    expect(screen.queryByRole('form')).not.toBeInTheDocument();
+    expect(await screen.findByText('Équipe (1)')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Production' }));
+    const designer = screen.getByRole('region', { name: 'Concepteur de circuit' });
+    expect(await within(designer).findByTitle('@dba · 1 requise(s)')).toBeInTheDocument();
+    expect(within(designer).queryByRole('button', { name: 'publier' })).toBeNull();
+    expect(within(designer).queryByRole('button', { name: /^ajouter un nœud/ })).toBeNull();
+    await user.click(within(designer).getByRole('button', { name: 'Approbation Équipe' }));
+    expect(within(designer).getByLabelText('nom')).toBeDisabled();
   });
 });

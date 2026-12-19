@@ -32,6 +32,10 @@ import (
 // RecordingReplayed is audited when someone replays a recording.
 const RecordingReplayed = "bastionos.audit.recording.replayed/v1"
 
+// RecordingExported is audited when a premium module reads a recording to
+// make a video of it for someone (ADR-0136).
+const RecordingExported = "bastionos.audit.recording.exported/v1"
+
 // Recording statuses.
 const (
 	RecordingStored = "stored" // the object is in the bucket
@@ -193,6 +197,21 @@ type Replayer struct {
 // returned, but the caller must not treat what came before an error as
 // the whole recording.
 func (s *Service) Replay(ctx context.Context, org, id uuid.UUID, channel int, viewer iam.User) (io.ReadCloser, Recording, error) {
+	return s.readRecording(ctx, org, id, channel, viewer, RecordingReplayed, nil)
+}
+
+// ExportRecording is Replay for a premium module that makes a video of
+// the recording for viewer (ADR-0136): audited as an export, naming the
+// module and its export.
+func (s *Service) ExportRecording(ctx context.Context, org, id uuid.UUID, channel int, viewer iam.User, module string,
+	export uuid.UUID) (io.ReadCloser, Recording, error) {
+	return s.readRecording(ctx, org, id, channel, viewer, RecordingExported, map[string]any{"module": module,
+		"recording_export_id": export.String()})
+}
+
+// readRecording audits event, then opens the recording of channel.
+func (s *Service) readRecording(ctx context.Context, org, id uuid.UUID, channel int, viewer iam.User, event string,
+	extra map[string]any) (io.ReadCloser, Recording, error) {
 	var rec Recording
 	if s.Replayer == nil || s.Replayer.Objects == nil || s.Replayer.Keys == nil {
 		return nil, rec, ErrRecordingUnavailable
@@ -219,8 +238,11 @@ func (s *Service) Replay(ctx context.Context, org, id uuid.UUID, channel int, vi
 		}
 		// Audited before anything is read: a replay that fails half-way
 		// is still a replay attempt.
-		ev := s.sessionEvent(ctx, tx, RecordingReplayed, org, id, c, audit.Success,
-			map[string]any{"channel": channel, "recording_id": rec.ID.String()})
+		data := map[string]any{"channel": channel, "recording_id": rec.ID.String()}
+		for k, v := range extra {
+			data[k] = v
+		}
+		ev := s.sessionEvent(ctx, tx, event, org, id, c, audit.Success, data)
 		ev.Data["user_id"] = c.user.String()
 		if ev.Actor.Display != "" {
 			ev.Data["username"] = ev.Actor.Display

@@ -333,6 +333,30 @@ describe('asset page', () => {
     expect(screen.getByText('pas encore vu : la première connexion le retiendra')).toBeInTheDocument();
   });
 
+  it('chooses how the RDP certificate is checked', async () => {
+    let current: Record<string, unknown> = { ...asset, platform: 'windows', protocols: [{ name: 'rdp', port: 3389 }] };
+    const calls = server([
+      on('GET', `${base}/assets/${asset.id}`, () => ({ status: 200, body: current })),
+      on('GET', `${base}/assets/${asset.id}/accounts?limit=500`, () => ({ status: 200, body: { items: [] } })),
+      on('PATCH', `${base}/assets/${asset.id}`, (c) => {
+        current = { ...current, ...(c.body as object) };
+        return { status: 200, body: current };
+      }),
+    ]);
+    const user = userEvent.setup();
+    renderApp(`/admin/assets/${asset.id}`);
+    expect(await screen.findByText('première connexion')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'modifier la vérification RDP' }));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'vérification RDP' }), 'authority');
+    await user.type(screen.getByLabelText('nom du certificat (vide : l’adresse)'), 'win-01.acme.test');
+    await user.click(screen.getByRole('button', { name: 'enregistrer' }));
+    await waitFor(() => {
+      expect(calls.filter((c) => c.method === 'PATCH').map((c) => c.body)).toEqual([
+        { rdp_certificate_check: 'authority', rdp_certificate_ca: '', rdp_certificate_name: 'win-01.acme.test' },
+      ]);
+    });
+  });
+
   it('edits and deletes accounts', async () => {
     const root = '0193a9b0-0000-7000-8000-00000000d001';
     const spare = '0193a9b0-0000-7000-8000-00000000d002';
@@ -631,7 +655,8 @@ describe('nodes', () => {
     ]);
     const user = userEvent.setup();
     renderApp('/admin/assets');
-    await user.click(await screen.findByRole('button', { name: 'gérer les nœuds' }));
+    await user.click(await screen.findByRole('button', { name: /^plus/ }));
+    await user.click(screen.getByRole('menuitem', { name: 'gérer les nœuds' }));
     const panel = screen.getByRole('region', { name: 'nœuds' });
     const create = within(panel).getByRole('form', { name: 'nouveau nœud' });
     await user.type(within(create).getByLabelText('nouveau nœud'), 'bases');

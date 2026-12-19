@@ -2,8 +2,11 @@
 // Copyright (c) 2026 Lefeuvre IT Systems
 
 import { useState } from 'react';
+import { useSearchParams } from 'react-router';
+import type { Key } from '../lib/messages';
 import { ErrorLine, Loading } from '../components/ui';
-import { checkpointKeysFile, describeEvent, useAuditIntegrity } from '../lib/audit';
+import { checkpointKeysFile, useAuditIntegrity } from '../lib/audit';
+import { useEventWords } from '../lib/auditText';
 import { dayStart } from '../lib/dates';
 import { useDateFormat, useT } from '../lib/i18n';
 import { AUDIT_CATEGORIES, type AuditCategory, type AuditFilter, useAuditEvents } from '../lib/inventory';
@@ -69,12 +72,35 @@ function Integrity({ orgId }: { orgId: string }) {
   );
 }
 
-export function AuditPage() {
+/** The journal by kind, in the audit space's menu: its title, and its kind fixed. */
+const KIND_TITLES: Partial<Record<AuditCategory, Key>> = {
+  auth: 'cls.auditLogins',
+  admin: 'cls.auditChanges',
+  access: 'cls.auditAccess',
+  transfer: 'cls.auditTransfers',
+};
+
+export function AuditPage({ kind }: { kind?: AuditCategory }) {
   const t = useT();
   const fmt = useDateFormat();
   const { org } = useSession();
   const orgId = org?.id ?? '';
-  const [filters, applyFilters] = useState<Filters>(noFilters);
+  const [params] = useSearchParams();
+  // The clean state of this page: its kind, nothing else.
+  const [base] = useState<Filters>(() => (kind ? { ...noFilters, category: kind } : noFilters));
+  // A link may carry an actor (?actor=…&who=…) and an outcome, from the audit dashboard.
+  const [filters, applyFilters] = useState<Filters>(() => {
+    const actor = params.get('actor');
+    const outcome = params.get('outcome');
+    const cat = params.get('category') as AuditCategory | null;
+    if (!actor && outcome !== 'success' && outcome !== 'failure' && !cat) return base;
+    return {
+      ...base,
+      ...(!kind && cat && AUDIT_CATEGORIES.includes(cat) ? { category: cat } : {}),
+      ...(actor ? { actor: { id: actor, label: params.get('who') ?? actor } } : {}),
+      ...(outcome === 'success' || outcome === 'failure' ? { outcome } : {}),
+    };
+  });
   const [pager, setPager] = useState<{ org: string; filters: Filters; cursors: string[] }>({ org: '', filters: noFilters, cursors: [] });
   // The pager restarts whenever the organization or a filter changes.
   const cursors = pager.org === orgId && pager.filters === filters ? pager.cursors : [];
@@ -86,7 +112,8 @@ export function AuditPage() {
     until: dayStart(filters.until, 1),
   };
   const events = useAuditEvents(orgId, 50, cursors.at(-1), true, filter);
-  const filtered = filters !== noFilters;
+  const words = useEventWords();
+  const filtered = filters !== base;
   const turn = (c: string[]) => { setPager({ org: orgId, filters, cursors: c }); };
   // A filter change always restarts from the first page, even back to a set
   // of filters whose pages were turned before.
@@ -101,12 +128,12 @@ export function AuditPage() {
   return (
     <>
       <div className="head">
-        <h1>{t('audit.title')}</h1>
-        <span className="d">{t('audit.subtitle')}</span>
+        <h1>{kind && KIND_TITLES[kind] ? t(KIND_TITLES[kind]) : t('audit.title')}</h1>
+        {!kind && <span className="d">{t('audit.subtitle')}</span>}
       </div>
-      <Integrity key={orgId} orgId={orgId} />
+      {!kind && <Integrity key={orgId} orgId={orgId} />}
       <div className="filter">
-        <span className="tabs" role="group" aria-label={t('audit.category')}>
+        {!kind && <span className="tabs" role="group" aria-label={t('audit.category')}>
           {[undefined, ...AUDIT_CATEGORIES].map((c) => (
             <button
               key={c ?? 'all'}
@@ -118,7 +145,7 @@ export function AuditPage() {
               {t(c ? `audit.cat.${c}` : 'audit.cat.all')}
             </button>
           ))}
-        </span>
+        </span>}
         <label>
           <span className="sr-only">{t('audit.outcome')}</span>
           <select
@@ -148,7 +175,7 @@ export function AuditPage() {
           </button>
         )}
         {filtered && (
-          <button type="button" className="btn" onClick={() => { setFilters(noFilters); }}>
+          <button type="button" className="btn" onClick={() => { setFilters(base); }}>
             {t('audit.reset')}
           </button>
         )}
@@ -174,15 +201,13 @@ export function AuditPage() {
             <tbody>
               {events.data?.items.map((ev) => {
                 const e = ev.envelope;
-                const d = describeEvent(ev);
-                const data = (e.data ?? {}) as Record<string, unknown>;
-                const fields = Array.isArray(data.fields) ? (data.fields as unknown[]).map(String).join(', ') : '';
+                const d = words(ev);
                 return (
                   <tr key={e.id}>
                     <td className="num d">{e.chain.seq}</td>
                     <td className="d">{fmt.dateTime(e.time)}</td>
                     <td>
-                      <span className={`st ${d.tone}`}>{d.tag}</span> <span className="d">{e.schema}</span>
+                      <span className={d.tone || undefined} title={d.schema}>{d.what}</span>
                     </td>
                     <td>
                       {e.actor.id ? (
@@ -198,9 +223,7 @@ export function AuditPage() {
                         (e.actor.display ?? e.actor.type)
                       )}
                     </td>
-                    <td>
-                      {typeof data.resource === 'string' ? <span className="tag">{data.resource}</span> : null} {fields}
-                    </td>
+                    <td className="audit-detail" title={d.detail}>{d.detail}</td>
                     <td className="f" title={ev.hash}>
                       {ev.hash.slice(7, 19)}
                     </td>

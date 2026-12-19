@@ -219,6 +219,17 @@ func (s *Server) SetAccountTemplateSecret(ctx context.Context, req apigen.SetAcc
 	case s.Vault == nil:
 		return apigen.SetAccountTemplateSecret503ApplicationProblemPlusJSONResponse{UnavailableApplicationProblemPlusJSONResponse: secretsUnavailable()}, nil
 	}
+	if _, token := tokenUser(ctx); token {
+		t, err := s.Inventory.GetTemplate(ctx, req.OrgId, req.TemplateId)
+		if errors.Is(err, iam.ErrNotFound) {
+			return nf, nil
+		} else if err != nil {
+			return nil, err
+		}
+		if tokenReplacesSecret(ctx, t.HasSecret) {
+			return apigen.SetAccountTemplateSecret403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: consoleOnly(replaceSecretDetail)}, nil
+		}
+	}
 	sec := inventory.Secret{Password: deref(req.Body.Password), PrivateKey: deref(req.Body.PrivateKey), Passphrase: deref(req.Body.Passphrase),
 		Token: deref(req.Body.Token), CACertificate: deref(req.Body.CaCertificate)}
 	_, err = s.Inventory.SetTemplateSecret(ctx, s.Vault, req.OrgId, req.TemplateId, sec)

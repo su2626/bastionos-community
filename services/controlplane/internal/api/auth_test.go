@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -298,6 +299,84 @@ func TestClientAddress(t *testing.T) {
 		}
 		if got := clientAddress(r, trusted); got != c.want {
 			t.Errorf("%s / %q: %s, want %s", c.remote, c.xff, got, c.want)
+		}
+	}
+}
+
+// A client of a private range, or behind Docker's NAT, is not a proxy:
+// only the named hops of the stack may extend X-Forwarded-For.
+func TestClientAddressProxyHosts(t *testing.T) {
+	lookups := 0
+	s := &Server{TrustedProxyHosts: &ProxyHosts{
+		Names: []string{"web", "tls", "absent"},
+		Lookup: func(_ context.Context, name string) ([]netip.Addr, error) {
+			lookups++
+			switch name {
+			case "web":
+				return []netip.Addr{netip.MustParseAddr("172.18.0.5")}, nil
+			case "tls":
+				return []netip.Addr{netip.MustParseAddr("::ffff:172.18.0.9")}, nil
+			}
+			return nil, &net.DNSError{Name: name, IsNotFound: true}
+		},
+	}}
+	for _, c := range []struct{ remote, xff, want string }{
+		{"172.18.0.5:1", "10.77.0.5, 192.168.1.20", "192.168.1.20"},         // forged by a client of a private range
+		{"172.18.0.5:1", "10.77.0.5, 172.18.0.1", "172.18.0.1"},             // forged behind Docker's NAT
+		{"172.18.0.5:1", "10.77.0.5, 172.18.0.9", "10.77.0.5"},              // through the HTTPS front, which writes the header
+		{"172.18.0.5:1", "6.6.6.6, 203.0.113.4, 172.18.0.9", "203.0.113.4"}, // behind the front, left entries ignored
+		{"172.18.0.1:1", "10.77.0.5", "172.18.0.1"},                         // the API port, reached directly
+		{"192.168.1.20:1", "10.77.0.5", "192.168.1.20"},                     // the same from a private range
+		{"172.18.0.6:1", "10.77.0.5", "172.18.0.6"},                         // another container of the network
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.RemoteAddr = c.remote
+		r.Header.Set("X-Forwarded-For", c.xff)
+		if got := s.clientAddress(r); got != c.want {
+			t.Errorf("%s / %q: %s, want %s", c.remote, c.xff, got, c.want)
+		}
+	}
+	if lookups != 3 {
+		t.Errorf("%d lookups, want one per name while the answers are fresh", lookups)
+	}
+	// Ranges and names add up: a declared reverse proxy is believed.
+	s.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("192.168.1.20/32")}
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.RemoteAddr = "172.18.0.5:1"
+	r.Header.Set("X-Forwarded-For", "6.6.6.6, 10.77.0.5, 192.168.1.20")
+	if got := s.clientAddress(r); got != "10.77.0.5" {
+		t.Errorf("declared proxy: %s", got)
+	}
+	if got := (&Server{}).clientAddress(r); got != "172.18.0.5" {
+		t.Errorf("no trusted proxy: %s", got)
+	}
+}
+
+// A name that no longer resolves is trusted no more; a resolver that
+// fails keeps the last addresses.
+func TestProxyHostsRefresh(t *testing.T) {
+	var err error
+	p := &ProxyHosts{Names: []string{"web"}, Lookup: func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("172.18.0.5")}, err
+	}}
+	web := netip.MustParseAddr("172.18.0.5")
+	if !p.Contains(web) {
+		t.Fatal("web is not trusted")
+	}
+	err, p.next = errors.New("resolver down"), time.Time{}
+	if !p.Contains(web) {
+		t.Error("a failing resolver dropped the last addresses")
+	}
+	err, p.next = &net.DNSError{IsNotFound: true}, time.Time{}
+	if p.Contains(web) {
+		t.Error("a name that is gone is still trusted")
+	}
+	for _, c := range []struct {
+		in   string
+		want bool
+	}{{"web", true}, {"relay-entry", true}, {"proxy.example.com", true}, {"", false}, {"10.0.0.0/33", false}, {"a b", false}, {"-x", false}, {"10.0.0.300", false}} {
+		if got := ValidProxyHost(c.in); got != c.want {
+			t.Errorf("ValidProxyHost(%q) = %v", c.in, got)
 		}
 	}
 }

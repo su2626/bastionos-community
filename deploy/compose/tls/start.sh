@@ -3,8 +3,11 @@
 # Copyright (c) 2026 Lefeuvre IT Systems
 # HTTPS front of the console (ADR-0096), run by the `tls` service of
 # compose.tls.yaml in the Traefik image. Traefik terminates TLS for the
-# console's public name and forwards to the web container; nothing else
-# goes through it (SSH and database gateways keep their own ports).
+# console's public name and forwards to the web container. The one other
+# thing that goes through it is the links of site connectors (ADR-0134):
+# a connection that asks for the protocol bastionos-connector/1 (ALPN) is
+# sent to the SSH gateway, after the PROXY header that names its address.
+# SSH and database clients keep their own ports.
 #
 #   BASTION_TLS_MODE   letsencrypt      ACME HTTP-01 (ports 80 and 443 reachable from the Internet)
 #                      letsencrypt-dns  ACME DNS-01 through the DNS provider's API (host not exposed)
@@ -15,6 +18,13 @@
 #   BASTION_TLS_ACME_EMAIL, BASTION_TLS_DNS_PROVIDER (a lego provider code:
 #   ovh, cloudflare, gandiv5, route53...; its credentials come from
 #   .secrets/tls/dns.env), BASTION_TLS_ACME_CA_SERVER (empty: Let's Encrypt).
+#   BASTION_TLS_CONNECTORS  host:port of the gateway's listener behind this
+#                      front (BASTION_SSH_CONNECTOR_PROXIED_ADDR), several
+#                      separated by commas for gateway replicas; empty: no
+#                      connector on 443. Needs the internal CA at
+#                      /run/secrets/internal_ca to check the gateway.
+#   BASTION_PROXY_PROTOCOL_FROM  addresses of the load balancers in front
+#                      of the hosts (ADR-0147), whose PROXY header is read.
 set -eu
 
 mode=${BASTION_TLS_MODE:?BASTION_TLS_MODE}
@@ -23,6 +33,18 @@ https_port=${BASTION_HTTPS_PORT:-443}
 dyn=/tmp/bastionos-tls.yaml
 
 case $host in *[!A-Za-z0-9.:-]*) echo "BASTION_TLS_HOST: unexpected characters in $host" >&2; exit 1 ;; esac
+connectors=${BASTION_TLS_CONNECTORS:-}
+case $connectors in *[!A-Za-z0-9.:,_-]*) echo "BASTION_TLS_CONNECTORS: unexpected characters in $connectors" >&2; exit 1 ;; esac
+internal_ca=/run/secrets/internal_ca
+if [ -n "$connectors" ] && [ ! -r "$internal_ca" ]; then
+  echo "BASTION_TLS_CONNECTORS: no readable internal CA at $internal_ca, site connectors are not taken on $https_port" >&2
+  connectors=
+fi
+# The console's rule as a regular expression of the name: Traefik then
+# lets a TCP router with a precise name (the connectors') take the
+# connections that ask for their protocol, and gives every other one to
+# the console. A rule Host() would take them all.
+host_re=$(printf '%s' "$host" | sed 's/[.]/\\./g')
 
 set -- traefik \
   --global.checkNewVersion=false --global.sendAnonymousUsage=false \
@@ -34,6 +56,16 @@ set -- traefik \
   --entryPoints.websecure.address=:8443 \
   --entryPoints.ping.address=:8082 --ping.entryPoint=ping \
   --providers.file.filename="$dyn" --providers.file.watch=false
+
+# The load balancer in front of the hosts (ADR-0147) names the client in a
+# PROXY header; Traefik reads it from these addresses only.
+proxy_from=$(printf '%s' "${BASTION_PROXY_PROTOCOL_FROM:-}" | tr ' ' ',')
+case $proxy_from in *[!0-9A-Fa-f.:/,]*) echo "BASTION_PROXY_PROTOCOL_FROM: unexpected characters in $proxy_from" >&2; exit 1 ;; esac
+if [ -n "$proxy_from" ]; then
+  set -- "$@" \
+    --entryPoints.web.proxyProtocol.trustedIPs="$proxy_from" \
+    --entryPoints.websecure.proxyProtocol.trustedIPs="$proxy_from"
+fi
 
 tls="tls: {}"
 case $mode in
@@ -49,7 +81,7 @@ case $mode in
     else
       set -- "$@" --certificatesResolvers.le.acme.dnsChallenge.provider="${BASTION_TLS_DNS_PROVIDER:?BASTION_TLS_DNS_PROVIDER}"
     fi
-    tls="tls: {certResolver: le}"
+    tls="tls: {certResolver: le, domains: [{main: \"$host\"}]}"
     ;;
   files|selfsigned)
     [ -r /certs/console.crt ] && [ -r /certs/console.key ] ||
@@ -67,7 +99,7 @@ hsts=
 http:
   routers:
     console:
-      rule: Host(\`$host\`)
+      rule: HostRegexp(\`^$host_re\$\`)
       entryPoints: [websecure]
       service: console
       $tls
@@ -86,6 +118,8 @@ tls:
   options:
     default:
       minVersion: VersionTLS12
+      # Traefik's protocols, and the site connectors' (ADR-0134).
+      alpnProtocols: [h2, http/1.1, acme-tls/1, bastionos-connector/1]
       # TLS 1.2 with forward secrecy and AEAD only (no CBC suite); the
       # suites of TLS 1.3 are all AEAD and are not listed here.
       cipherSuites:
@@ -103,6 +137,35 @@ YAML
       defaultCertificate:
         certFile: /certs/console.crt
         keyFile: /certs/console.key
+YAML
+  fi
+  if [ -n "$connectors" ]; then
+    cat <<YAML
+tcp:
+  routers:
+    connectors:
+      rule: HostSNI(\`$host\`) && ALPN(\`bastionos-connector/1\`)
+      entryPoints: [websecure]
+      service: connectors
+      $tls
+  services:
+    connectors:
+      loadBalancer:
+        serversTransport: gateway
+        servers:
+YAML
+    for upstream in $(printf '%s' "$connectors" | tr ',' ' '); do
+      printf '          - address: "%s"\n            tls: true\n' "$upstream"
+    done
+    cat <<YAML
+  serversTransports:
+    gateway:
+      # The address the link came from, for the gateway's limits and logs.
+      proxyProtocol:
+        version: 2
+      tls:
+        serverName: ssh-gateway
+        rootCAs: [$internal_ca]
 YAML
   fi
 } >"$dyn"

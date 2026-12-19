@@ -108,3 +108,76 @@ func TestListenerAddedWhileDrainingIsClosed(t *testing.T) {
 		t.Fatalf("Accept: %v", err)
 	}
 }
+
+// A gate that resumes takes connections again on the listener Serve opens
+// again, while what the drained listener took goes on (ADR-0149).
+func TestServeOpensAgainOnResume(t *testing.T) {
+	g := New()
+	raw, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := raw.Addr().String()
+	held := make(chan net.Conn, 4)
+	serve := func(ctx context.Context, ln net.Listener) error {
+		ln = g.Listener(ln)
+		stop := context.AfterFunc(ctx, func() { _ = ln.Close() })
+		defer stop()
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return err
+			}
+			held <- c
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	served := make(chan error, 1)
+	go func() {
+		served <- g.Serve(ctx, raw, func() (net.Listener, error) { return net.Listen("tcp", addr) }, serve)
+	}()
+	first, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = first.Close() }()
+	open := <-held
+	drained := make(chan int64, 1)
+	go func() { drained <- g.Drain(context.Background()) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		c, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
+		if err != nil {
+			break
+		}
+		_ = c.Close()
+		if time.Now().After(deadline) {
+			t.Fatal("still taking connections while draining")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	g.Resume()
+	if left := <-drained; left != 1 || g.Draining() {
+		t.Fatalf("drain ended with %d open, draining %v", left, g.Draining())
+	}
+	var again net.Conn
+	for again == nil {
+		if again, err = net.Dial("tcp", addr); err != nil {
+			if time.Now().After(deadline) {
+				t.Fatalf("not taking connections after Resume: %v", err)
+			}
+			again = nil
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	defer func() { _ = again.Close() }()
+	<-held
+	if g.Open() != 2 {
+		t.Fatalf("open %d, want 2 (the first one still counted)", g.Open())
+	}
+	_ = open.Close()
+	cancel()
+	if err := <-served; err != nil && !errors.Is(err, net.ErrClosed) {
+		t.Fatal(err)
+	}
+}

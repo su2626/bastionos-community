@@ -29,6 +29,8 @@ const OPERATION: Record<Transfer['operation'], Key> = {
   symlink: 'xfer.op.symlink',
   link: 'xfer.op.link',
   export: 'xfer.op.export',
+  paste: 'xfer.op.paste',
+  copy: 'xfer.op.copy',
 };
 
 const OUTCOME: Record<Transfer['outcome'], Key> = {

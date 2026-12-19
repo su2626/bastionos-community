@@ -91,6 +91,14 @@ func TestSessionEndToEnd(t *testing.T) {
 				if err := c.WriteBitmaps(img, []image.Rectangle{img.Bounds()}); err != nil {
 					return err
 				}
+				// A desktop without a pointer yet: hidden, never a panic.
+				var none *image.RGBA
+				if err := c.SetPointer(none, 0, 0); err != nil {
+					return err
+				}
+				if err := c.SetPointer(image.NewRGBA(image.Rect(0, 0, 8, 8)), 1, 1); err != nil {
+					return err
+				}
 			case rdpsrv.Key:
 				keys <- ev
 				if ev.Release {

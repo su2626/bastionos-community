@@ -61,16 +61,16 @@ describe('access relays', () => {
     const calls = server(['assets:read', 'organization:read', 'organization:update']);
     const u = userEvent.setup();
     renderApp('/admin/relays');
-    expect(await screen.findByRole('heading', { name: 'Relais d’accès' })).toBeInTheDocument();
-    expect(screen.getByText(/personne ne peut se connecter par un relais/)).toBeInTheDocument();
-    expect(await screen.findByText(/Aucun relais/)).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Portails des externes' })).toBeInTheDocument();
+    expect(screen.getByText(/personne ne peut se connecter par un portail des externes/)).toBeInTheDocument();
+    expect(await screen.findByText(/Aucun portail des externes/)).toBeInTheDocument();
 
-    await u.click(screen.getByRole('button', { name: '+ Nouveau relais' }));
-    const form = screen.getByRole('form', { name: 'Nouveau relais' });
+    await u.click(screen.getByRole('button', { name: '+ Nouveau portail des externes' }));
+    const form = screen.getByRole('form', { name: 'Nouveau portail des externes' });
     const create = within(form).getByRole('button', { name: /créer/ });
     await u.type(within(form).getByLabelText('nom'), 'paris');
     await u.type(within(form).getByLabelText('adresse de liaison'), 'relay.example.com');
-    await u.type(within(form).getByLabelText('empreinte de la clé du relais'), KEY);
+    await u.type(within(form).getByLabelText('empreinte de la clé du portail'), KEY);
     expect(create).toBeDisabled();
     await u.type(within(form).getByLabelText('adresse de liaison'), ':7443');
     expect(create).toBeEnabled();
@@ -101,7 +101,7 @@ describe('access relays', () => {
     const links = within(panel).getByRole('table', { name: 'liaisons' });
     expect(within(links).getByText('entry-0')).toBeInTheDocument();
     expect(within(panel).getByText(/● relié/)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '+ Nouveau relais' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '+ Nouveau portail des externes' })).not.toBeInTheDocument();
     expect(within(panel).queryByRole('button', { name: 'désactiver' })).not.toBeInTheDocument();
     expect(within(panel).getByText(KEY)).toBeInTheDocument();
   });
@@ -110,7 +110,7 @@ describe('access relays', () => {
     server(['assets:read'], 'classic');
     renderApp('/admin/relays');
     await waitFor(() => {
-      expect(screen.getByRole('navigation', { name: 'fil d’Ariane' })).toHaveTextContent('Console/Ressources/Relais d’accès');
+      expect(screen.getByRole('navigation', { name: 'fil d’Ariane' })).toHaveTextContent('Console/Ressources/Portails des externes');
     });
   });
 });

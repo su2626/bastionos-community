@@ -25,6 +25,8 @@ promise that every part of it is built.
 ## Feature specifications
 - [Database schema, migrations and tenant isolation](features/DATABASE-SCHEMA.md)
 - [Local authentication and browser sessions](features/LOCAL-AUTHENTICATION.md)
+- [API tokens](features/API-TOKENS.md)
+- [Sign-in rules](features/SIGN-IN-RULES.md)
 - [Second factor (TOTP)](features/MFA.md)
 - [Inventory: assets, nodes and accounts](features/INVENTORY.md)
 - [Account secrets in OpenBao (write-only)](features/ACCOUNT-SECRETS.md)

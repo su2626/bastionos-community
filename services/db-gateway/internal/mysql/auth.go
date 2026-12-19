@@ -74,22 +74,23 @@ func authData(plugin string, scramble []byte, password string, verified bool) ([
 
 // authenticate finishes signing in to the server after the handshake
 // response with plugin: it answers plugin switches and caching_sha2's
-// requests until the server's OK, which it returns.
-func authenticate(rw io.ReadWriter, plugin string, password string, verified bool) ([]byte, error) {
+// requests until the server's OK, which it returns with the plugin the
+// account signed in with.
+func authenticate(rw io.ReadWriter, plugin string, password string, verified bool) ([]byte, string, error) {
 	for {
 		p, err := readPacket(rw, 1<<16)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		seq := p.seq + 1
 		if len(p.payload) == 0 {
-			return nil, errProtocol
+			return nil, "", errProtocol
 		}
 		switch p.payload[0] {
 		case 0x00:
-			return p.payload, nil
+			return p.payload, plugin, nil
 		case 0xff:
-			return nil, fmt.Errorf("%w: %s", errServerAuth, errText(p.payload))
+			return nil, "", fmt.Errorf("%w: %s", errServerAuth, errText(p.payload))
 		case 0xfe: // AuthSwitchRequest
 			r := reader{b: p.payload[1:]}
 			plugin = r.cstring()
@@ -99,29 +100,29 @@ func authenticate(rw io.ReadWriter, plugin string, password string, verified boo
 			}
 			data, err := authData(plugin, scramble, password, verified)
 			if err != nil {
-				return nil, err
+				return nil, "", err
 			}
 			if err := writePacket(rw, seq, data); err != nil {
-				return nil, err
+				return nil, "", err
 			}
 		case 0x01: // AuthMoreData
 			if plugin != pluginCaching || len(p.payload) < 2 {
-				return nil, errProtocol
+				return nil, "", errProtocol
 			}
 			switch p.payload[1] {
 			case 3: // fast authentication succeeded; the OK follows
 			case 4: // perform full authentication: the password itself
 				if !verified {
-					return nil, errFullAuth
+					return nil, "", errFullAuth
 				}
 				if err := writePacket(rw, seq, append([]byte(password), 0)); err != nil {
-					return nil, err
+					return nil, "", err
 				}
 			default:
-				return nil, errProtocol
+				return nil, "", errProtocol
 			}
 		default:
-			return nil, errProtocol
+			return nil, "", errProtocol
 		}
 	}
 }

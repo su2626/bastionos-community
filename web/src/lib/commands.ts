@@ -33,6 +33,8 @@ export interface CommandHistoryFilter {
   account: string;
   protocol: string;
   decision: CommandDecision | '';
+  /** The commands of one broadcast of the web terminal (ADR-0148). */
+  broadcast?: string | undefined;
   /** RFC 3339 bounds of the start time. */
   from?: string | undefined;
   until?: string | undefined;
@@ -47,6 +49,7 @@ function historyQuery(f: CommandHistoryFilter, page: { cursor?: string | undefin
     account: f.account,
     protocol: f.protocol,
     decision: f.decision,
+    broadcast: f.broadcast,
     from: f.from,
     until: f.until,
     order: f.order === 'asc' ? 'asc' : undefined,

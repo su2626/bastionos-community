@@ -8,11 +8,18 @@ import { ApiError } from '../lib/http';
 import { useT } from '../lib/i18n';
 import { snapshot, themeVars, type Ghost, type ScreenRows } from '../lib/screen';
 import { history, lineAt, suggest, typedLine } from '../lib/suggest';
-import { createTicket, fit, keyBytes, parseControl, pasteBytes, terminalURL } from '../lib/terminal';
+import { createTicket, fit, keyBytes, parseControl, pasteBytes, terminalURL, type KeyPress } from '../lib/terminal';
 import type { TerminalThemeInfo } from '../lib/themes';
 
 /** How long suggestions wait, at most, for the screen to show a line edited. */
 const HOLD_MS = 1000;
+
+/**
+ * What was typed, for a broadcast (ADR-0148): the bytes for a terminal in
+ * the given modes, so that an arrow or a paste is encoded as each terminal
+ * that receives it expects.
+ */
+export type Typed = (appCursor: boolean, bracketedPaste: boolean) => string | null;
 
 /** What the terminal is doing, shown above it. */
 export type TermState =
@@ -39,6 +46,9 @@ export function WebTerminal({
   attempt,
   telnet = false,
   focusOnReady = true,
+  broadcast = '',
+  onTyped,
+  onFeed,
   onState,
 }: {
   org: string;
@@ -53,6 +63,12 @@ export function WebTerminal({
   attempt: number;
   /** Takes the keys once connected; false for a session in a pane or tab not in front. */
   focusOnReady?: boolean;
+  /** The broadcast the terminal is in (ADR-0148), '' for none: told to the gateway, which marks the lines. */
+  broadcast?: string;
+  /** Called with what the user typed here, for a broadcast from this terminal. */
+  onTyped?: ((typed: Typed) => void) | undefined;
+  /** Gives the function that types in this terminal what another one broadcast, null once it is gone. */
+  onFeed?: ((feed: ((typed: Typed) => void) | null) => void) | undefined;
   onState: (s: TermState) => void;
 }) {
   const t = useT();
@@ -66,10 +82,19 @@ export function WebTerminal({
   const enterRef = useRef<() => void>(() => undefined);
   const stateRef = useRef(onState);
   const focusRef = useRef(focusOnReady);
+  const typedRef = useRef(onTyped);
+  const castRef = useRef(broadcast);
+  // Sends a control message once the shell is open; a no-op before.
+  const controlRef = useRef<(m: object) => void>(() => undefined);
   useEffect(() => {
     stateRef.current = onState;
     focusRef.current = focusOnReady;
+    typedRef.current = onTyped;
   });
+  useEffect(() => {
+    castRef.current = broadcast;
+    controlRef.current({ type: 'broadcast', group: broadcast });
+  }, [broadcast]);
   const cursorShown = useRef(true);
   const frame = useRef(0);
   const drawRef = useRef<() => void>(() => undefined);
@@ -185,6 +210,9 @@ export function WebTerminal({
       if (opened && ws?.readyState === WebSocket.OPEN) ws.send(encoder.encode(data));
     };
     sendRef.current = send;
+    controlRef.current = (m: object) => {
+      if (opened && ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
+    };
     // Answers of the terminal to the programs' queries (cursor position…).
     const replies = term.onData(send);
     const resized = term.onResize(({ cols, rows }) => {
@@ -217,6 +245,8 @@ export function WebTerminal({
             if (term.cols !== sent.cols || term.rows !== sent.rows) {
               ws?.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
             }
+            // Joined a broadcast while the shell was opening.
+            if (castRef.current) ws?.send(JSON.stringify({ type: 'broadcast', group: castRef.current }));
             report({
               kind: 'open',
               target: `${m.account ?? ticket.account_username}@${m.asset ?? ticket.asset_name}`,
@@ -275,6 +305,7 @@ export function WebTerminal({
       if (frame.current) cancelAnimationFrame(frame.current);
       frame.current = 0;
       sendRef.current = () => undefined;
+      controlRef.current = () => undefined;
       if (ws) {
         ws.onclose = null;
         ws.onmessage = null;
@@ -320,6 +351,7 @@ export function WebTerminal({
       term.scrollToBottom();
       typedChars(rest);
       sendRef.current(rest);
+      typedRef.current?.(() => rest);
       drawRef.current();
       return;
     }
@@ -342,6 +374,10 @@ export function WebTerminal({
     if (['\r', '\x03', '\x04', '\x15'].includes(bytes)) newLine(bytes === '\r');
     else otherKey();
     sendRef.current(bytes);
+    if (typedRef.current) {
+      const k: KeyPress = { key: e.key, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, metaKey: e.metaKey };
+      typedRef.current((appCursor) => keyBytes(k, appCursor));
+    }
     drawRef.current();
   };
   const onInput = (e: SyntheticEvent<HTMLTextAreaElement, InputEvent>) => {
@@ -353,7 +389,9 @@ export function WebTerminal({
       termRef.current?.scrollToBottom();
       if (text.includes('\n')) newLine(true);
       else typedChars(text);
-      sendRef.current(text.replace(/\n/g, '\r'));
+      const out = text.replace(/\n/g, '\r');
+      sendRef.current(out);
+      typedRef.current?.(() => out);
       drawRef.current();
     }
   };
@@ -363,6 +401,7 @@ export function WebTerminal({
     if (text) {
       typedChars(text);
       sendRef.current(text);
+      typedRef.current?.(() => text);
       drawRef.current();
     }
   };
@@ -373,9 +412,32 @@ export function WebTerminal({
     if (term && text) {
       otherKey();
       sendRef.current(pasteBytes(text, term.modes.bracketedPasteMode));
+      typedRef.current?.((_, bracketed) => pasteBytes(text, bracketed));
       drawRef.current();
     }
   };
+  // What the source of a broadcast typed, typed here as if by hand: the
+  // gateway checks it on this connection like any other key.
+  const feedRef = useRef(onFeed);
+  useEffect(() => {
+    feedRef.current = onFeed;
+  });
+  useEffect(() => {
+    feedRef.current?.((typed) => {
+      const term = termRef.current;
+      if (!term) return;
+      const bytes = typed(term.modes.applicationCursorKeysMode, term.modes.bracketedPasteMode);
+      if (!bytes) return;
+      term.scrollToBottom();
+      if (['\r', '\x03', '\x04', '\x15'].includes(bytes)) newLine(bytes === '\r');
+      else otherKey();
+      sendRef.current(bytes);
+      drawRef.current();
+    });
+    return () => { feedRef.current?.(null); };
+    // Once: newLine and otherKey only read refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const onWheel = (e: WheelEvent<HTMLDivElement>) => {
     const term = termRef.current;
     if (!term || term.buffer.active.type === 'alternate') return;

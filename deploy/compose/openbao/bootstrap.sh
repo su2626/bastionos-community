@@ -18,6 +18,21 @@ out=/identities
 # (openbao.hcl), so the recovery key is not kept. The generated root token
 # is swapped for the stack's own (the secret file), then revoked, so that
 # no token is ever written anywhere else.
+#
+# A member of a cluster of hosts (ADR-0146) is never initialized here: it
+# joins the cluster the first host's OpenBao started, which takes a while.
+if [ "${BASTION_OPENBAO_JOIN_ONLY:-}" = yes ]; then
+  for _ in $(seq 120); do
+    bao status -format=json 2>/dev/null | grep -q '"initialized": *true' && break
+    sleep 5
+  done
+  bao status -format=json 2>/dev/null | grep -q '"initialized": *true' ||
+    { echo "openbao bootstrap: this OpenBao did not join the cluster in 10 minutes" >&2; exit 1; }
+  for _ in $(seq 60); do
+    bao status -format=json 2>/dev/null | grep -q '"sealed": *false' && break
+    sleep 2
+  done
+fi
 if bao status -format=json 2>/dev/null | grep -q '"initialized": *false'; then
   init="$(bao operator init -recovery-shares=1 -recovery-threshold=1 -format=json)"
   generated="$(printf '%s' "$init" | sed -n 's/.*"root_token": *"\([^"]*\)".*/\1/p')"

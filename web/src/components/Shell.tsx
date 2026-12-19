@@ -83,6 +83,11 @@ function RailLink({ item, collapsed }: { item: NavItem; collapsed: boolean }) {
     >
       <b>{item.code}</b>
       {!collapsed && <span className="lb">{label}</span>}
+      {item.count && (
+        <span className="nc num" aria-label={t('nav.waiting', { n: item.count })}>
+          {item.count}
+        </span>
+      )}
       {!collapsed && item.newTab && (
         <span className="nt" aria-hidden="true">
           ↗
@@ -99,7 +104,7 @@ function RailLink({ item, collapsed }: { item: NavItem; collapsed: boolean }) {
  */
 export function Rail() {
   const t = useT();
-  const { spaces, space, collapsed, toggle, open } = useNav();
+  const { spaces, space, collapsed, toggle, open, shut, fold } = useNav();
   return (
     <nav className={`rail${collapsed ? ' folded' : ''}`} aria-label={t('rail.label')}>
       {spaces.length > 1 && (
@@ -124,14 +129,24 @@ export function Rail() {
           <b>{t(space.title)}</b>
         </div>
       )}
-      {space.sections.map((sec, i) => (
-        <div key={sec.title ?? i} className="sect">
-          {sec.title && !collapsed ? <div className="st">{t(sec.title)}</div> : i > 0 && <div className="gap" />}
-          {sec.items.map((item) => (
-            <RailLink key={item.to} item={item} collapsed={collapsed} />
-          ))}
-        </div>
-      ))}
+      {space.sections.map((sec, i) => {
+        const hidden = !collapsed && shut(sec);
+        return (
+          <div key={sec.title ?? i} className={`sect${hidden ? ' shut' : ''}`}>
+            {sec.title && !collapsed ? (
+              <button type="button" className="st" aria-expanded={!hidden} onClick={() => { fold(sec); }}>
+                {t(sec.title)}
+                {hidden && <span className="n">{sec.items.length}</span>}
+              </button>
+            ) : (
+              i > 0 && <div className="gap" />
+            )}
+            {sec.items.map((item) => (
+              <RailLink key={item.to} item={item} collapsed={collapsed} />
+            ))}
+          </div>
+        );
+      })}
       <div className="foot">
         <RailLink item={SETTINGS} collapsed={collapsed} />
         <button
@@ -166,19 +181,28 @@ export function MFABanner() {
 }
 
 /** Layout of the signed-in screens: status bar, rail, page; or the classic layout. */
+/**
+ * The terminal space is a page of its own, opened in a tab of its own: the
+ * whole window for the terminals, without the menu nor the page title.
+ */
+function useFullPage(): boolean {
+  return useLocation().pathname === '/terminal';
+}
+
 export function ConsoleLayout() {
   useGoKeys();
   const { session } = useSession();
+  const full = useFullPage();
   if (skinOf(session.preferences.ui_theme) === 'classic') return <ClassicLayout />;
   return (
-    <div className="app">
+    <div className={`app${full ? ' app-full' : ''}`}>
       <BrandBanner />
       <StatusBar />
       <MFABanner />
       <PanicBanner />
       <LicenseBanner />
       <div className="body">
-        <Rail />
+        {!full && <Rail />}
         <main className="main">
           <Outlet />
         </main>

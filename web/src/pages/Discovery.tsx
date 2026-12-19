@@ -29,6 +29,7 @@ import { useDateFormat, useT } from '../lib/i18n';
 import { nodePaths, useNodes } from '../lib/inventory';
 import type { Key } from '../lib/messages';
 import { useSession } from '../lib/session';
+import { DiscoveryAccounts } from './DiscoveryAccounts';
 
 const clamp = (v: string, lo: number, hi: number, def: number) => {
   const n = Math.round(Number(v));
@@ -53,10 +54,13 @@ function SourceEditor({ org, source, onDone }: { org: string; source: DiscoveryS
   const [tags, setTags] = useState<string[]>(source?.tags ?? []);
   const [auto, setAuto] = useState(source?.auto_import ?? false);
   const [interval, setInterval] = useState(String(source?.interval_minutes ?? 0));
+  const [ranges, setRanges] = useState((source?.ranges ?? []).join('\n'));
+  const [ports, setPorts] = useState((source?.ports ?? []).join(', '));
+  const network = kind === 'network';
   // The stored credential goes only where it went: a new kind, URL or
   // user needs it again (the module refuses otherwise).
   const moved = source !== undefined && (kind !== source.kind || url.trim().replace(/\/+$/, '') !== source.url || username !== source.username);
-  const needCredential = source === undefined || moved;
+  const needCredential = !network && (source === undefined || moved);
 
   const submit = (e: SyntheticEvent) => {
     e.preventDefault();
@@ -64,10 +68,16 @@ function SourceEditor({ org, source, onDone }: { org: string; source: DiscoveryS
     const body: DiscoverySourceInput = {
       name: name.trim(),
       kind,
-      url: url.trim(),
-      ca_pem: ca,
+      url: network ? '' : url.trim(),
+      ca_pem: network ? '' : ca,
       username: KINDS_WITH_USER.includes(kind) ? username.trim() : '',
-      credential,
+      credential: network ? '' : credential,
+      ...(network
+        ? {
+            ranges: ranges.split(/[\s,;]+/).filter((x) => x !== ''),
+            ports: ports.split(/[\s,;]+/).filter((x) => x !== '').map(Number),
+          }
+        : {}),
       status: active ? 'active' : 'disabled',
       node_id: node || NO_ID,
       zone_id: zone || NO_ID,
@@ -81,12 +91,12 @@ function SourceEditor({ org, source, onDone }: { org: string; source: DiscoveryS
   const title = source ? t('disc.editTitle', { name: source.name }) : t('disc.new');
   const hint: Record<DiscoverySourceKind, Key> = {
     netbox: 'disc.hint.netbox', proxmox: 'disc.hint.proxmox', vcenter: 'disc.hint.vcenter',
-    aws: 'disc.hint.aws', azure: 'disc.hint.azure', gcp: 'disc.hint.gcp',
+    aws: 'disc.hint.aws', azure: 'disc.hint.azure', gcp: 'disc.hint.gcp', network: 'disc.hint.network',
   };
   const userLabel: Partial<Record<DiscoverySourceKind, Key>> = { vcenter: 'disc.username', aws: 'disc.accessKeyId', azure: 'disc.azureApp' };
   const secretLabel: Record<DiscoverySourceKind, Key> = {
     netbox: 'disc.token', proxmox: 'disc.token', vcenter: 'disc.password',
-    aws: 'disc.secretKey', azure: 'disc.clientSecret', gcp: 'disc.serviceKey',
+    aws: 'disc.secretKey', azure: 'disc.clientSecret', gcp: 'disc.serviceKey', network: 'disc.token',
   };
   const [keyFile, setKeyFile] = useState('');
   // Only the latest read counts: a file chosen before another one, or
@@ -132,10 +142,25 @@ function SourceEditor({ org, source, onDone }: { org: string; source: DiscoveryS
           </option>
         ))}
       </select>
-      <label htmlFor="ds-url" className="d">
-        {t('disc.url')}
-      </label>
-      <input id="ds-url" className="box" required type="url" maxLength={500} placeholder={URL_EXAMPLE[kind]} value={url} onChange={(e) => { setUrl(e.target.value); }} />
+      {network ? (
+        <>
+          <label htmlFor="ds-ranges" className="d">
+            {t('disc.ranges')}
+          </label>
+          <textarea id="ds-ranges" className="box" rows={3} required spellCheck={false} placeholder="10.0.0.0/24&#10;10.0.1.10-50" value={ranges} onChange={(e) => { setRanges(e.target.value); }} />
+          <label htmlFor="ds-ports" className="d">
+            {t('disc.ports')}
+          </label>
+          <input id="ds-ports" className="box" spellCheck={false} placeholder="22, 3389, 5432" value={ports} onChange={(e) => { setPorts(e.target.value); }} />
+        </>
+      ) : (
+        <>
+          <label htmlFor="ds-url" className="d">
+            {t('disc.url')}
+          </label>
+          <input id="ds-url" className="box" required type="url" maxLength={500} placeholder={URL_EXAMPLE[kind]} value={url} onChange={(e) => { setUrl(e.target.value); }} />
+        </>
+      )}
       {KINDS_WITH_USER.includes(kind) && (
         <>
           <label htmlFor="ds-user" className="d">
@@ -145,10 +170,12 @@ function SourceEditor({ org, source, onDone }: { org: string; source: DiscoveryS
             placeholder={kind === 'azure' ? 'contoso.onmicrosoft.com/00000000-…' : ''} onChange={(e) => { setUsername(e.target.value); }} />
         </>
       )}
+      {!network && (
       <label htmlFor="ds-cred" className="d">
         {t(secretLabel[kind])}
       </label>
-      {kind === 'gcp' ? (
+      )}
+      {network ? null : kind === 'gcp' ? (
         <span>
           <input id="ds-cred" type="file" accept="application/json,.json" onChange={(e) => { readKey(e.target.files?.[0]); }} />
           {keyFile !== '' && keyFile !== '!' && <span className="f"> {t('disc.keyLoaded', { account: keyFile })}</span>}
@@ -174,10 +201,14 @@ function SourceEditor({ org, source, onDone }: { org: string; source: DiscoveryS
           {t('disc.credentialAgain')}
         </p>
       )}
-      <label htmlFor="ds-ca" className="d">
-        {t('disc.ca')}
-      </label>
-      <textarea id="ds-ca" className="box" rows={3} maxLength={32768} spellCheck={false} placeholder="-----BEGIN CERTIFICATE-----" value={ca} onChange={(e) => { setCa(e.target.value); }} />
+      {!network && (
+        <>
+          <label htmlFor="ds-ca" className="d">
+            {t('disc.ca')}
+          </label>
+          <textarea id="ds-ca" className="box" rows={3} maxLength={32768} spellCheck={false} placeholder="-----BEGIN CERTIFICATE-----" value={ca} onChange={(e) => { setCa(e.target.value); }} />
+        </>
+      )}
       <span />
       <label className="check">
         <input type="checkbox" checked={active} onChange={(e) => { setActive(e.target.checked); }} />
@@ -348,8 +379,8 @@ function SourceDetail({ org, source: s, editable, deletable, onEdit, onClose }: 
       <div className="full sec">
         <b>{s.name}</b> <StatusLabel status={s.status} /> <span className="tag">{t(`disc.kind.${s.kind}` as Key)}</span>
       </div>
-      <span className="d">{t('disc.url')}</span>
-      <span className="d">{s.url}</span>
+      <span className="d">{s.kind === 'network' ? t('disc.ranges') : t('disc.url')}</span>
+      <span className="d">{s.kind === 'network' ? (s.ranges ?? []).join(', ') : s.url}</span>
       <span className="d">{t('disc.owner')}</span>
       <span>{s.owner.name}</span>
       <span className="d">{t('disc.lastSync')}</span>
@@ -547,7 +578,10 @@ function Items({ org, sources, editable }: { org: string; sources: readonly Disc
                   {i.description && <div className="f">{i.description}</div>}
                 </td>
                 <td className="d">{i.address || <span className="f">{t('disc.noAddress')}</span>}</td>
-                <td className="d">{i.platform}</td>
+                <td className="d">
+                  {i.platform}
+                  {i.ports && i.ports.length > 0 && <div className="f">{i.ports.join(', ')}</div>}
+                </td>
                 <td className="d">{i.source_name}</td>
                 <td className="d">
                   {i.asset ? (
@@ -593,6 +627,8 @@ export function DiscoveryPage() {
   const current = opened?.org === orgId ? opened : null;
   const open = (id: string, edit: boolean) => { setOpened({ org: orgId, id, edit }); };
   const selected = current && current.id !== 'new' ? items.find((s) => s.id === current.id) : undefined;
+  const accountsReader = permissions.has('accounts:read') || permissions.has('accounts:write');
+  const [tab, setTab] = useState<'machines' | 'accounts'>('machines');
 
   if (!module) {
     return (
@@ -611,7 +647,7 @@ export function DiscoveryPage() {
       <div className="head">
         <h1>{t('disc.title')}</h1>
         <span className="d">{t('disc.subtitle')}</span>
-        {editable && current === null && (
+        {editable && current === null && tab === 'machines' && (
           <span className="r">
             <button className="btn pri" type="button" onClick={() => { open('new', true); }}>
               + {t('disc.new')}
@@ -621,7 +657,21 @@ export function DiscoveryPage() {
       </div>
       <div className="pad">
         <p className="callout">{entitled ? t('disc.rule') : t('disc.readOnly')}</p>
+        {accountsReader && (
+          <div className="seg-tabs" role="tablist" aria-label={t('disc.title')}>
+            <button type="button" role="tab" className="seg" aria-selected={tab === 'machines'} onClick={() => { setTab('machines'); }}>
+              {t('disc.tab.machines')}
+            </button>
+            <button type="button" role="tab" className="seg" aria-selected={tab === 'accounts'} onClick={() => { setTab('accounts'); }}>
+              {t('disc.tab.accounts')}
+            </button>
+          </div>
+        )}
       </div>
+      {accountsReader && tab === 'accounts' ? (
+        <DiscoveryAccounts org={orgId} entitled={entitled} writer={permissions.has('accounts:write')} />
+      ) : (
+      <>
       {editable && current?.edit && (current.id === 'new' || selected) && (
         <div className="pn">
           <SourceEditor key={`${orgId}:${current.id}`} org={orgId} source={selected} onDone={() => { setOpened(null); }} />
@@ -673,7 +723,7 @@ export function DiscoveryPage() {
                     <button type="button" className="b link" onClick={(e) => { e.stopPropagation(); open(s.id, false); }}>
                       {s.name}
                     </button>
-                    <div className="f">{s.url}</div>
+                    <div className="f">{s.kind === 'network' ? (s.ranges ?? []).join(', ') : s.url}</div>
                   </td>
                   <td>{t(`disc.kind.${s.kind}` as Key)}</td>
                   <td className="d">
@@ -711,6 +761,8 @@ export function DiscoveryPage() {
         {syncs.isError && <ErrorLine error={syncs.error} />}
         <SyncsTable query={syncs} showSource />
       </div>
+      </>
+      )}
     </>
   );
 }

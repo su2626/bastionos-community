@@ -212,6 +212,20 @@ func TestModuleOperations(t *testing.T) {
 	}
 	fake.set(http.StatusCreated, "application/json", `{"id":"`+uuid.NewString()+`"}`)
 	expect(t, aliceC.do(http.MethodPost, base+"/approval-workflows", workflow), http.StatusCreated, "")
+	// The designer's operations (premium ADR-0012): drafts and publication
+	// need configure, a simulation reading.
+	wfPath := base + "/approval-workflows/" + uuid.NewString()
+	n = fake.calls()
+	expect(t, bobC.do(http.MethodPut, wfPath+"/draft", workflow), http.StatusForbidden, "FORBIDDEN")
+	expect(t, bobC.do(http.MethodPost, wfPath+"/publish", ""), http.StatusForbidden, "FORBIDDEN")
+	expect(t, bobC.do(http.MethodPost, wfPath+"/simulate", `{"requester_id":"`+uuid.NewString()+`","account_id":"`+uuid.NewString()+`"}`), http.StatusForbidden, "FORBIDDEN")
+	expect(t, aliceC.do(http.MethodPost, wfPath+"/simulate", `{"requester_id":"x"}`), http.StatusBadRequest, "VALIDATION_FAILED")
+	if fake.calls() != n {
+		t.Fatal("a refused operation reached the module")
+	}
+	fake.set(http.StatusOK, "application/json", `{"items":[]}`)
+	expect(t, aliceC.do(http.MethodGet, wfPath+"/versions", ""), http.StatusOK, "")
+	expect(t, aliceC.do(http.MethodPost, wfPath+"/publish", ""), http.StatusOK, "")
 
 	// A module answering outside its contract is unavailable.
 	for _, c := range []struct {

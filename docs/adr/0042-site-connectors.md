@@ -45,6 +45,11 @@ site that calls the central one, and for it to be safe.
     and the gateway is the client.
   - The gateway opens `direct-tcpip` channels. The connector accepts
     nothing else: no shell, no command, no forwarding back.
+  - The link can also come on 443 through the console's HTTPS front, and
+    through a site's HTTP proxy (amended 2026-12-16,
+    [ADR-0134](0134-site-connectors-on-443.md)), and through an external
+    access portal, so that the central BastionOS opens no port (amended
+    2026-12-17, [ADR-0142](0142-site-gateways-through-external-access-portals.md)).
   - The gateway sends a keepalive every 15 s. A connector that loses the
     link dials again, waiting 1 s to 30 s between attempts.
 - **Two proofs of identity.**

@@ -38,7 +38,7 @@ console ──WebSocket──▶ SSH gateway ──guacd (VNC)──▶ web-brow
                            ▲                                      │
                            └──── per-session CONNECT proxy ◀──────┘
                                    │ asset's origin only, address guard,
-                                   ▼ jump host or site connector
+                                   ▼ jump host or site gateway
                                  asset
 ```
 

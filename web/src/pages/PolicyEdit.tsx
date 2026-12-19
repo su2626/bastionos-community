@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Lefeuvre IT Systems
 
+import { Info } from '../components/Info';
 import { useMemo, useState, type ReactNode, type SyntheticEvent } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { AssetIcon } from '../components/AssetIcon';
@@ -73,7 +74,7 @@ function Step({ n, title, hint, children }: { n: number; title: string; hint?: s
       <header>
         <span className="pol-n">{n}</span>
         <h2>{title}</h2>
-        {hint && <p className="f">{hint}</p>}
+        {hint && <Info text={hint} />}
       </header>
       <div className="pol-body">{children}</div>
     </section>
@@ -186,6 +187,11 @@ function Editor({ org, policy, preset }: { org: string; policy: AccessPolicy | u
   const [schedule, setSchedule] = useState<ScheduleWindow[]>(policy?.schedule ?? []);
   const [tab, setTab] = useState<TargetTab>(policy?.targets.accounts?.length ? 'accounts' : policy?.targets.nodes?.length ? 'nodes' : 'assets');
   const [confirming, setConfirming] = useState(false);
+  // A reviewer confirms each connection of an allow (ADR-0138).
+  const [confirmOn, setConfirmOn] = useState(policy?.confirmation !== undefined);
+  const [confirmUsers, setConfirmUsers] = useState<string[]>(policy?.confirmation?.users ?? []);
+  const [confirmGroups, setConfirmGroups] = useState<string[]>(policy?.confirmation?.groups ?? []);
+  const [confirmMinutes, setConfirmMinutes] = useState(String(policy?.confirmation?.minutes ?? 5));
   // Names of what was picked here, for the chips and the summary.
   const [names, setNames] = useState<Map<string, string>>(new Map());
   const known = useMemo(() => [...(policy?.targets.accounts ?? [])], [policy]);
@@ -226,6 +232,9 @@ function Editor({ org, policy, preset }: { org: string; policy: AccessPolicy | u
       source_cidrs: splitList(cidrs),
       time_zone: zone.trim() || 'UTC',
       schedule,
+      ...(effect === 'allow' && confirmOn && confirmUsers.length + confirmGroups.length > 0
+        ? { confirmation: { users: confirmUsers, groups: confirmGroups, minutes: Number(confirmMinutes) } }
+        : {}),
       ...(validFrom ? { valid_from: validFrom } : {}),
       ...(validUntil ? { valid_until: validUntil } : {}),
     };
@@ -273,7 +282,15 @@ function Editor({ org, policy, preset }: { org: string; policy: AccessPolicy | u
   if (schedule.length) when.push(schedule.map((w) => `${dayRuns(w.days, (d) => dayName(d).slice(0, 3))} ${w.start}–${w.end}`).join(' ; ') + ` (${zone})`);
   if (from) when.push(t('pol.sumSince', { at: from.replace('T', ' ') }));
   if (until) when.push(t('pol.sumUntil', { at: until.replace('T', ' ') }));
-  const missing = who.length === 0 ? 'pol.needWho' : what.length === 0 ? 'pol.needWhat' : actions.length === 0 ? 'policies.noAction' : undefined;
+  const confirms = effect === 'allow' && confirmOn;
+  const reviewers = [...list(confirmUsers), ...list(confirmGroups, '@')];
+  const minutesOk = /^([1-9]|[12][0-9]|30)$/.test(confirmMinutes);
+  const missing =
+    who.length === 0 ? 'pol.needWho'
+    : what.length === 0 ? 'pol.needWhat'
+    : actions.length === 0 ? 'policies.noAction'
+    : confirms && (reviewers.length === 0 || !minutesOk) ? 'pol.needReviewer'
+    : undefined;
 
   return (
     <form onSubmit={submit} aria-label={title} className="pol-page">
@@ -402,6 +419,36 @@ function Editor({ org, policy, preset }: { org: string; policy: AccessPolicy | u
               );
             })}
           </div>
+          {effect === 'allow' && (
+            <div className="pol-confirm">
+              <label className="check">
+                <input type="checkbox" checked={confirmOn} onChange={(e) => { setConfirmOn(e.target.checked); }} />
+                {t('pol.confirm')}
+              </label>
+              {confirmOn && (
+                <div className="pol-two">
+                  <div>
+                    <label htmlFor="pol-reviewers" className="d">
+                      {t('pol.reviewers')}
+                    </label>
+                    <MemberCombo org={org} id="pol-reviewers" label={t('pol.reviewers')} placeholder={t('pol.findUser')} onPick={(id, n) => { named(id, n); setConfirmUsers((u) => (u.includes(id) ? u : [...u, id].slice(0, 50))); }} />
+                    <Chips ids={confirmUsers} label={label} onRemove={(id) => { setConfirmUsers((u) => u.filter((x) => x !== id)); }} />
+                  </div>
+                  <div>
+                    <label htmlFor="pol-reviewer-groups" className="d">
+                      {t('pol.reviewerGroups')}
+                    </label>
+                    <GroupCombo org={org} id="pol-reviewer-groups" label={t('pol.reviewerGroups')} placeholder={t('pol.findGroup')} onPick={(id, n) => { named(id, n); setConfirmGroups((g) => (g.includes(id) ? g : [...g, id].slice(0, 50))); }} />
+                    <Chips ids={confirmGroups} label={label} prefix="@" onRemove={(id) => { setConfirmGroups((g) => g.filter((x) => x !== id)); }} />
+                  </div>
+                  <label>
+                    <span className="d">{t('pol.confirmMinutes')}</span>
+                    <input className="box" type="number" min={1} max={30} value={confirmMinutes} onChange={(e) => { setConfirmMinutes(e.target.value); }} />
+                  </label>
+                </div>
+              )}
+            </div>
+          )}
         </Step>
 
         <Step n={4} title={t('pol.conditions')} hint={t('policies.conditionsNote')}>
@@ -490,13 +537,18 @@ function Editor({ org, policy, preset }: { org: string; policy: AccessPolicy | u
           <dd>{by.join(', ')}</dd>
           <dt>{t('pol.sumWhen')}</dt>
           <dd>{when.length ? when.join(' · ') : t('policies.always')}</dd>
+          {confirms && (
+            <>
+              <dt>{t('pol.sumConfirm')}</dt>
+              <dd>{reviewers.length ? reviewers.join(', ') : <span className="f">{t('pol.nobody')}</span>}</dd>
+            </>
+          )}
         </dl>
-        <p className="f">{t('policies.rule')}</p>
         {missing && <p className="callout">{t(missing)}</p>}
         {save.isError && <ErrorLine error={save.error} />}
         {del.isError && <ErrorLine error={del.error} />}
         <div className="actions">
-          <button className="btn pri" type="submit" disabled={busy || actions.length === 0}>
+          <button className="btn pri" type="submit" disabled={busy || actions.length === 0 || (confirms && (reviewers.length === 0 || !minutesOk))}>
             {policy ? t('policies.save') : t('common.create')} ↵
           </button>
           <Link className="btn" to="/admin/policies">

@@ -26,11 +26,15 @@ const (
 	DirectorySync       = "directory_sync"
 	LostConnections     = "lost_connections"
 	UnreportedRotations = "unreported_rotations"
+	AccountScans        = "account_scan_sweep"
 	CommandReviews      = "command_review_expiry"
+	SignInReviews       = "sign_in_review_expiry"
+	ConnectionReviews   = "connection_review_expiry"
 	RecordingText       = "recording_text_index"
 	ModuleGrants        = "module_grant_purge"
 	AccessEndNotice     = "access_end_notice"
 	UpdateCheck         = "update_check"
+	UsageReport         = "usage_report"
 	AuditRetention      = "audit_retention"
 	RecordingRetention  = "recording_retention"
 )
@@ -50,11 +54,15 @@ func Catalog() []Def {
 		{DirectorySync, time.Minute},
 		{LostConnections, time.Minute},
 		{UnreportedRotations, time.Minute},
+		{AccountScans, time.Minute},
 		{CommandReviews, time.Minute},
+		{SignInReviews, time.Minute},
+		{ConnectionReviews, time.Minute},
 		{RecordingText, 30 * time.Second},
 		{AccessEndNotice, time.Hour},
 		{ModuleGrants, time.Hour},
 		{UpdateCheck, 12 * time.Hour},
+		{UsageReport, 24 * time.Hour},
 		{AuditRetention, 24 * time.Hour},
 		{RecordingRetention, 24 * time.Hour},
 	}

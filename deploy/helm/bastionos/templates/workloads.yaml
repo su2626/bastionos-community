@@ -29,6 +29,9 @@ probe, security and drain conventions (docs/adr/0016-container-baseline.md).
 {{- /* An SSH gateway that keeps its recordings over the replacement of its
        pod runs as a StatefulSet: one volume per pod, found again by the pod
        of the same name (ADR-0053). */ -}}
+{{- /* Active/passive (ADR-0143) for the services that hold leases: one
+       replica Ready, the others on standby. */ -}}
+{{- $standby := and (gt (int $v.replicas) 1) (eq $.Values.highAvailability.mode "active-passive") (has $component (list "controlplane" "ssh-gateway" "db-gateway")) }}
 {{- $persistent := and (eq $component "ssh-gateway") (not (empty $v.hostKeySecret.name)) $v.recording.persistence.enabled }}
 ---
 apiVersion: apps/v1
@@ -47,6 +50,12 @@ spec:
   podManagementPolicy: Parallel
   updateStrategy:
     type: RollingUpdate
+    {{- if $standby }}
+    # Active/passive (ADR-0143): the standby replicas never become Ready
+    # while the active one holds the lease.
+    rollingUpdate:
+      maxUnavailable: 100%
+    {{- end }}
   # A volume left by a removed pod keeps what its gateway had not settled,
   # until a pod of that name settles it.
   persistentVolumeClaimRetentionPolicy:
@@ -75,6 +84,12 @@ spec:
     rollingUpdate:
       maxUnavailable: 1
       maxSurge: 0
+    {{- else if $standby }}
+    # Active/passive (ADR-0143): one replica is Ready, the others wait on
+    # standby, so new replicas only become Ready once the old ones are gone.
+    rollingUpdate:
+      maxUnavailable: 100%
+      maxSurge: 1
     {{- else }}
     rollingUpdate:
       maxUnavailable: 0
@@ -284,6 +299,16 @@ spec:
               value: {{ . | quote }}
             {{- end }}
             {{- end }}
+            {{- with $v.usageReport }}
+            {{- if kindIs "bool" .enabled }}
+            - name: BASTION_USAGE_REPORT
+              value: {{ .enabled | quote }}
+            {{- end }}
+            {{- with .controlCenter }}
+            - name: BASTION_CONTROL_CENTER_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
             {{- with $v.mfa }}
             - name: BASTION_MFA_REQUIRE_ADMINS
               value: {{ .requireAdmins | quote }}
@@ -406,6 +431,11 @@ spec:
             # Native RDP clients (ADR-0109).
             - name: BASTION_SSH_RDP_ADDR
               value: ":3389"
+            # Their exchange drive (ADR-0135), shared with guacd.
+            - name: BASTION_SSH_RDP_DRIVE_DIR
+              value: /var/lib/bastionos/drives
+            - name: BASTION_SSH_RDP_DRIVE_MAX_MB
+              value: {{ $v.desktops.drive.maxFileMB | default 256 | quote }}
             {{- end }}
             {{- end }}
             # Replicas (ADR-0038): each names itself and is reached by the
@@ -567,6 +597,10 @@ spec:
               readOnly: true
             - name: recordings
               mountPath: /var/lib/bastionos/recordings
+            {{- if $v.desktops.enabled }}
+            - name: drives
+              mountPath: /var/lib/bastionos/drives
+            {{- end }}
             {{- if $v.connectorTLSSecret }}
             - name: connector-tls
               mountPath: /etc/bastionos/connector-tls
@@ -648,6 +682,8 @@ spec:
               mountPath: /tmp
             - name: guacd-home
               mountPath: /home/guacd
+            - name: drives
+              mountPath: /var/lib/bastionos/drives
         {{- end }}
       volumes:
         - name: tmp
@@ -660,6 +696,11 @@ spec:
         - name: guacd-home
           emptyDir:
             sizeLimit: 16Mi
+        # Exchange drives of native RDP clients (ADR-0135), the gateway's
+        # and guacd's: the same user writes and removes their files.
+        - name: drives
+          emptyDir:
+            sizeLimit: {{ $v.desktops.drive.sizeLimit | default "2Gi" }}
         {{- end }}
         {{- if eq $c.kind "web" }}
         - name: nginx-conf
@@ -778,7 +819,10 @@ spec:
                   expirationSeconds: 600
         {{- end }}
         {{- end }}
-{{- if gt (int $v.replicas) 1 }}
+{{- /* Active/passive (ADR-0143): only the active replica is ever Ready, so
+       no budget could let it be evicted; a node drain moves it, and a
+       standby takes over. */ -}}
+{{- if and (gt (int $v.replicas) 1) (not $standby) }}
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget

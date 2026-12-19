@@ -27,10 +27,11 @@ export function defaultActions(effect: AccessPolicy['effect']): PolicyAction[] {
   return effect === 'deny' ? [...ACTIONS] : ['connect'];
 }
 
-export function usePolicies(org: string) {
+export function usePolicies(org: string, enabled = true) {
   return useQuery({
     queryKey: ['policies', org],
     queryFn: ({ signal }) => fetchAll<AccessPolicy>(`/orgs/${org}/access-policies?limit=500`, signal),
+    enabled,
   });
 }
 

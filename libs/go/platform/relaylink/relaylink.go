@@ -7,7 +7,7 @@
 // The entry dials the relay and the two speak SSH: the relay is the
 // server, with a host key the central BastionOS pins, and the entry is the
 // client, with a key the relay pins. The relay then opens one channel per
-// user connection, Web or SSH, whose extra data is an Origin. The entry
+// user connection, Web, SSH or Connector, whose extra data is an Origin. The entry
 // opens no channel, and sends no request besides KeepAlive.
 package relaylink
 
@@ -28,6 +28,15 @@ const (
 	// SSH is the channel of a user's SSH connection, which the central
 	// SSH gateway ends.
 	SSH = "ssh@bastion-os.com"
+	// Connector is the channel of a site gateway's link (ADR-0042) that
+	// reached the relay's HTTPS port asking for ConnectorALPN: TLS, which
+	// the entry ends before passing the link to the SSH gateway
+	// (ADR-0142).
+	Connector = "connector@bastion-os.com"
+	// ConnectorALPN is the application protocol a site gateway's link
+	// asks for in its TLS handshake (ADR-0134). The relay reads it in the
+	// ClientHello, which is sent in clear, and reads nothing else.
+	ConnectorALPN = "bastionos-connector/1"
 	// KeepAlive is the global request the entry sends on an idle link.
 	KeepAlive = "keepalive@bastion-os.com"
 )

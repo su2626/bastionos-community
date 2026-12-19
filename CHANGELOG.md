@@ -10,6 +10,228 @@ How to cut a version: [docs/deployment/RELEASING.md](docs/deployment/RELEASING.m
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-18
+
+High availability installed from the console, API tokens, sign-in rules,
+the BastionOS client, complete native RDP, broadcast input in the terminal,
+CSV and encrypted exports of the inventory, site gateways through the
+external access portals, and a lighter console with a readable audit.
+Migrations 0096 to 0102, applied at the upgrade.
+
+### Added
+- Broadcast input in the terminal space (ADR-0148, Community): from the
+  menu of a tab (right-click), what is typed in one SSH or Telnet terminal
+  also goes to up to three others, shown side by side. Each terminal keeps
+  its own checks (command policies, reviews, recording, audit); the
+  command history marks the lines typed in a broadcast and lists them
+  together. Migration 0102.
+- High availability as the editions say (ADR-0143): with several
+  instances of a service, Enterprise Ultimate serves with all of them
+  (active/active); Enterprise Standard keeps one active and the others on
+  standby, alive but not ready, which take over when it stops
+  (active/passive); Enterprise Basic and a lapsed license serve with one,
+  as Community. An instance that must stop serving lets its open sessions
+  end first. `BASTION_NODE` keeps the services of one machine active or on
+  standby together, and a guide sets up two hosts behind a virtual IP with
+  keepalived and HAProxy (docs/deployment/HA-TWO-HOSTS.md).
+- Adding a host from the console (ADR-0144, Enterprise Standard): the page
+  Installation > High availability lists the hosts and makes a command to
+  paste on the new one; both show the same six-digit code, an
+  administrator accepts, and the new host receives the installation's
+  shared files and starts on standby, without copying `.secrets` by hand.
+- The virtual IP from the console (ADR-0145, Enterprise Standard): on the
+  high-availability page, set the address the hosts share; a keepalived
+  container on each host holds it where the control plane is active, with
+  no configuration file written by hand. The page checks that the
+  installation can fail over, and "Test the failover" hands the active
+  role to the other host, open sessions ending normally.
+- High availability with everything included (ADR-0146, Enterprise
+  Standard): `bastionos ha init` on the first host, then a second host and
+  a witness joined from the console, and PostgreSQL (Patroni), OpenBao and
+  the recordings' storage are replicated across them. Losing any one
+  machine keeps the installation serving; a machine that comes back
+  rejoins on standby by itself.
+- Active/active across two hosts (ADR-0147, Enterprise Ultimate): with
+  everything included, HAProxy on the virtual IP spreads users over both
+  hosts, keeps the client's address for the access rules and the audit
+  (PROXY protocol), and live views reach a session held by the other host.
+  With Standard it sends everything to the active host.
+- Site gateways through the external access portals (ADR-0142,
+  Enterprise Basic): a site gateway can link to a portal's public name on
+  443 instead of the central BastionOS, and the central relay entry passes
+  the link on over the connection it already holds to the portal
+  (`BASTION_ENTRY_CONNECTOR_GATEWAY`). With portals for external users and
+  site gateways, the central BastionOS needs no inbound port. The portal
+  reads nothing of the link; the token and host key are checked centrally
+  as before. A site gateway may list several addresses
+  (`BASTION_CONNECTOR_GATEWAY`), and moves to the next when one is down.
+  Direct links on 443 and 8022 keep working.
+- API tokens (ADR-0141, every edition): Settings > API tokens makes tokens
+  (`Authorization: Bearer bos_…`) for scripts and tools, with all of the
+  user's rights, ready-made rights for a precise task (read only, read or
+  manage the inventory, read the audit, manage users and groups, manage
+  access rules, monitoring) or rights ticked one by one, for all of the
+  user's organizations or one, for 7 to 365 days. A token never goes
+  beyond its user's rights, is shown once, is audited, and ends when
+  revoked, when its user is disabled or when their password is set
+  again. User administrators see and revoke every token. Migration 0101.
+- Approval workflows drawn as a flow (Access Workflow, Enterprise
+  Standard; premium ADR-0012): a visual designer with approval, condition,
+  copy, grant and refusal nodes. Conditions read the requested duration,
+  actions, account protocol, requester groups, target and time window;
+  approvals can escalate after a delay; edits are saved as drafts and
+  published as numbered versions; a dry run shows the path a made-up
+  request would follow. Existing workflows become version 1, unchanged.
+- Help texts of the approval pages moved behind a small « i ».
+- BastionOS client (ADR-0130, Community): an application for Windows,
+  macOS and Linux that shows the console in its own window and opens
+  accounts in the user's own programs (PuTTY, OpenSSH, WinSCP, FileZilla,
+  mstsc, FreeRDP, Remmina, DBeaver, psql, mysql, sqlcmd, redis-cli or any
+  other), through the bastion, without a password to type. *My access*
+  offers *My terminal*, *My file client*, *My RDP client* and *My
+  database client*. Launch codes (single use, 60 seconds, migration 0096)
+  carried by `bastionos://` links; the client accepts only the bastions
+  of its settings and asks before a link that came from a browser.
+  Installers built and published with each release, Windows installers
+  signed through SignPath once it is set up.
+- The SSH gateway accepts a native ticket of the console as the login
+  name (modes ssh and sftp): no password nor second factor asked, decided
+  for the console session that asked for it.
+- Usage report (ADR-0133, Enterprise): once a day the control plane sends
+  the Control Center its license and three counts (privileged users,
+  assets, organizations), nothing else; background task *Usage report*.
+  Community sends nothing. Off with `BASTION_USAGE_REPORT=false`, and by
+  default without Internet access, where `bastionos usage export` writes
+  the report for an upload in the customer portal.
+- Site connectors on port 443 and through a site's proxy (ADR-0134,
+  Enterprise Basic): the console's HTTPS front passes the links that ask
+  for `bastionos-connector/1` to the gateway (`BASTION_TLS_CONNECTORS`,
+  gateway listener `BASTION_SSH_CONNECTOR_PROXIED_ADDR` behind a PROXY
+  header), so a site dials the console's name on 443 and checks its
+  public certificate; the connector goes through an HTTP proxy with
+  CONNECT (`BASTION_CONNECTOR_PROXY`, or `HTTPS_PROXY`/`NO_PROXY`, Basic
+  authentication). Port 8022 keeps working.
+- Native RDP clients (ADR-0135, Community): text clipboard and a
+  `BastionOS` exchange drive between the user's computer and the desktop,
+  each allowed by the access's upload and download rights and audited as a
+  transfer (size and SHA-256). New `.rdp` files ask for both.
+- RDP certificate check per asset: trusted on first use (as before), a
+  fingerprint given beforehand, or a certificate authority (the asset's or
+  the system's), renewals then accepted and audited. Migration 0097.
+- Sign-in rules (ADR-0137, Community): from which networks, at which
+  hours and with which client (console, SSH) users may sign in to
+  BastionOS; each rule allows, denies, or holds the sign-in until a
+  reviewer confirms it (*Sign-ins to confirm*, waiting page, the SSH
+  client waits too). A change that would lock out its author is refused;
+  `BASTION_SIGN_IN_RULES=off` ignores the rules as a last resort.
+  Migration 0098.
+- Rotation of Windows and database passwords (ADR-0139): Windows accounts
+  by a PowerShell script over OpenSSH for Windows (manual, scheduled and
+  push of local accounts); PostgreSQL, MySQL, MariaDB and MongoDB accounts,
+  and SQL Server in the Enterprise build, by the database gateway on a
+  Secrets Autopilot schedule (`BASTION_DB_ROTATION_WORKERS`, 2 by
+  default). Schedules choose their systems: Linux/Unix, Windows,
+  databases; existing schedules keep Linux/Unix only.
+- Confirmation at each connection to an asset (ADR-0138, Community): an
+  allow access policy may ask one of its reviewers to confirm each
+  connection; the console follows the wait, the SSH gateway holds the
+  client, *Connections to confirm* lists assets and sign-ins. Migration
+  0099.
+
+- Assets as CSV (every edition): Console > Assets exports the assets of
+  the organization and imports a file of up to 2,000 lines, with a dry
+  run that says what each line would do; existing assets are changed only
+  when asked. Imports and exports are audited.
+- Encrypted export of the accounts with their secrets (ADR-0132, every
+  edition): a CSV encrypted with a passphrase (OpenPGP, AES-256), opened
+  with `gpg -d` or Kleopatra, for whoever holds `secrets:export`. Each
+  export asks again for the second factor and only a session of the
+  console exports, never an API token. The export and the accounts it
+  holds are audited; the passphrase is never kept.
+- Recorded sessions as MP4 video (ADR-0136, Compliance Center,
+  Enterprise Ultimate): a recording is rendered to an H.264 file with its
+  fingerprint, for an auditor without access to BastionOS.
+- Network scan and discovery of local accounts (ADR-0140,
+  Infrastructure Discovery, Enterprise Standard): a scan of an address
+  range proposes the machines found as assets, and a scan over SSH lists
+  the local accounts of an asset, flags the privileged ones and
+  recognises those already managed.
+
+### Changed
+- The terminal space is a page of its own: without the menu on the left
+  nor the page title, the terminals take the whole window; the session
+  panel on the right opens on demand.
+- Renamed in the console and the documentation: the site connector is now the
+  **Site gateway** (*Passerelle de site*) and the access relay the **External
+  access portal** (*Portail des externes*). API paths, programs, images and
+  `BASTION_CONNECTOR_*` / `BASTION_RELAY_*` variables do not change.
+
+### Security
+- A client in a private address range (internal network, VPN, Docker's
+  NAT) could choose the address BastionOS saw it with, by sending its own
+  `X-Forwarded-For`: sign-in rules by network were bypassed, the sign-in
+  limit per address was avoided and the audit recorded the forged address.
+  The control plane trusted every private range by default. It now trusts
+  only the stack's own services, by name (the console, the HTTPS front,
+  the relay entry), and `BASTION_TRUSTED_PROXIES` accepts host names and
+  single addresses besides CIDRs. **Behind your own reverse proxy**
+  (`BASTION_TLS_MODE=proxy`), add its address to `.env`, for example
+  `BASTION_TRUSTED_PROXIES=192.0.2.10`: until then every user is seen with
+  the proxy's address (audit, sign-in rules, the shared sign-in limit).
+  The value now adds to the stack's services instead of replacing them;
+  remove the private ranges from it if you had copied the old default.
+- API tokens (ADR-0141) no longer lead to an account that holds more than
+  the token. Setting a member's password is closed to tokens, and a token
+  gives a role (binding, member of a group that holds roles, permissions of
+  a custom role) only when it holds every permission of that role: never
+  `org_admin`, never the export of secrets. Before, a `full` token could
+  make an administrator and set their password, and the
+  `identities_manage` token of an installation administrator could reset
+  the password of any organization's administrator. These calls now answer
+  `403 BROWSER_SESSION_REQUIRED`; the console is unchanged.
+- API tokens (ADR-0141): a token no longer writes an access policy that
+  applies to its own user, named directly or through one of their groups
+  (create, replace, delete), and no longer replaces or removes the secret
+  of an account or of a reusable account; it still stores the first
+  secret. Both answer `403 BROWSER_SESSION_REQUIRED` and stay open to a
+  session of the console.
+- Enterprise, Access Workflow: a path without an approval no longer grants
+  the access to a requester who may configure approval workflows or who
+  published the version applied; the request is refused
+  (`NOT_REQUESTABLE`) and the dry run shows it refused. Other requesters
+  keep the automatic grant.
+- Enterprise, Infrastructure Discovery: a network scan no longer reaches
+  BastionOS itself. The addresses of the database, the control plane, the
+  module's own networks and the stack's services are refused when the
+  source is saved (a range made only of them) and skipped at scan time
+  (`BASTION_TARGET_DENY`, `BASTION_TARGET_DENY_HOST` as for the gateways).
+  The customer's private networks stay scannable.
+
+### Fixed
+- High availability, active/passive (ADR-0149): "Test the failover" no
+  longer cuts the sessions open on the machine that gives up its role.
+  Its control plane serves the gateways of that machine until their
+  sessions end, then goes on standby. Behind HAProxy the virtual IP no
+  longer moves with the active role: it stays on a host whose HAProxy
+  answers, which sends new connections to the host that serves.
+- High availability: a gateway that stepped down opens its ports again
+  when its machine becomes the active one again before its sessions
+  ended. It drained until then with its ports closed, so that the next
+  failure left no host to go to.
+- High availability, active/active (ADR-0149, Enterprise): a site gateway
+  linked through the virtual IP spreads its links over both hosts. Its
+  links all reached the same host, and sessions that went through the
+  other one found no link to the site.
+- Native RDP (ADR-0135): the SSH gateway no longer stops when a desktop
+  has no pointer image yet. A session opened with a native client could
+  stop the gateway right after the desktop appeared, which cut every
+  session it carried.
+- Compose: PostgreSQL is reported healthy only once it accepts TCP
+  connections (`pg_isready -h 127.0.0.1`). On a first start the image
+  runs a temporary server on the local socket only, so the database could
+  be called healthy before port 5432 opened and `migrate` failed with
+  "connection refused".
+
 ## [1.5.10] - 2026-12-14
 
 Three additions. Migrations 0094 and 0095, applied at the upgrade.

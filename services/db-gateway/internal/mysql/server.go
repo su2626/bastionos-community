@@ -364,20 +364,38 @@ func (s *Server) open(ctx context.Context, g dbcore.Grant, resp response) (net.C
 	if err != nil {
 		return nil, nil, 0, err
 	}
+	in, err := s.openWith(ctx, g, resp, creds)
+	return in.conn, in.ok, in.thread, err
+}
+
+// signedIn is a connection signed in to a server: its OK packet, thread
+// ID and version, and how the account signed in (ADR-0139).
+type signedIn struct {
+	conn     net.Conn
+	ok       []byte
+	thread   uint32
+	version  string
+	plugin   string // the authentication plugin the account signed in with
+	verified bool   // TLS whose certificate was verified
+}
+
+// openWith is open with creds, also giving the server's version: a
+// rotation signs in with the password it is given (ADR-0139).
+func (s *Server) openWith(ctx context.Context, g dbcore.Grant, resp response, creds dbcore.Credentials) (signedIn, error) {
 	addr := net.JoinHostPort(g.Address, strconv.Itoa(g.Port))
 	dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	c, err := s.dial(dctx, "tcp", addr)
 	if err != nil {
-		return nil, nil, 0, err
+		return signedIn{}, err
 	}
-	conn, ok, thread, err := s.signIn(dctx, c, g, resp, creds)
+	in, err := s.signIn(dctx, c, g, resp, creds)
 	if err != nil {
 		_ = c.Close()
-		return nil, nil, 0, err
+		return signedIn{}, err
 	}
-	_ = conn.SetDeadline(time.Time{})
-	return conn, ok, thread, nil
+	_ = in.conn.SetDeadline(time.Time{})
+	return in, nil
 }
 
 // signIn reads the server's greeting, protects the link as Upstream says
@@ -385,19 +403,19 @@ func (s *Server) open(ctx context.Context, g dbcore.Grant, resp response) (net.C
 // and connection attributes. A certificate account presents its client
 // certificate, and signs in with no password unless it has one
 // (ADR-0090): the server's user then REQUIRE SUBJECT.
-func (s *Server) signIn(ctx context.Context, c net.Conn, g dbcore.Grant, resp response, creds dbcore.Credentials) (net.Conn, []byte, uint32, error) {
+func (s *Server) signIn(ctx context.Context, c net.Conn, g dbcore.Grant, resp response, creds dbcore.Credentials) (signedIn, error) {
 	password := creds.Password
 	_ = c.SetDeadline(time.Now().Add(30 * time.Second))
 	p, err := readPacket(c, handshakeLimit)
 	if err != nil {
-		return nil, nil, 0, err
+		return signedIn{}, err
 	}
 	if len(p.payload) > 0 && p.payload[0] == 0xff {
-		return nil, nil, 0, errors.New("the database server refused the connection: " + errText(p.payload))
+		return signedIn{}, errors.New("the database server refused the connection: " + errText(p.payload))
 	}
 	hello, err := parseGreeting(p.payload)
 	if err != nil {
-		return nil, nil, 0, err
+		return signedIn{}, err
 	}
 	given := resp.caps & gatewayCaps &^ capSSL
 	need := given & wireCaps
@@ -405,7 +423,7 @@ func (s *Server) signIn(ctx context.Context, c net.Conn, g dbcore.Grant, resp re
 		need &^= clickHouseOptional
 	}
 	if hello.caps&need != need {
-		return nil, nil, 0, errServerCaps
+		return signedIn{}, errServerCaps
 	}
 	handshake := capProtocol41 | capSecureConnection | capPluginAuth | capPluginAuthLenenc
 	caps := (given | handshake) & hello.caps &^ (capSSL | capConnectWithDB)
@@ -424,31 +442,31 @@ func (s *Server) signIn(ctx context.Context, c net.Conn, g dbcore.Grant, resp re
 	case hello.caps&capSSL != 0:
 		req := response{caps: caps | capSSL, maxPacket: out.maxPacket, charset: out.charset, sslRequest: true}
 		if err := writePacket(c, seq, req.encode()); err != nil {
-			return nil, nil, 0, err
+			return signedIn{}, err
 		}
 		seq++
 		cfg, link := s.Upstream.TLSConfigWith(g.Address, creds)
 		tc := tls.Client(c, cfg)
 		if err := tc.HandshakeContext(ctx); err != nil {
-			return nil, nil, 0, err
+			return signedIn{}, err
 		}
 		conn, lk = tc, link
 		out.caps |= capSSL
 	case s.Upstream.RequiresTLS():
-		return nil, nil, 0, dbcore.ErrUpstreamTLS
+		return signedIn{}, dbcore.ErrUpstreamTLS
 	}
 	verified := lk == dbcore.LinkVerified
 	if out.auth, err = authData(hello.plugin, hello.scramble, password, verified); err != nil {
-		return nil, nil, 0, err
+		return signedIn{}, err
 	}
 	if err := writePacket(conn, seq, out.encode()); err != nil {
-		return nil, nil, 0, err
+		return signedIn{}, err
 	}
-	ok, err := authenticate(conn, hello.plugin, password, verified)
+	ok, plugin, err := authenticate(conn, hello.plugin, password, verified)
 	if err != nil {
-		return nil, nil, 0, err
+		return signedIn{}, err
 	}
-	return conn, ok, hello.connID, nil
+	return signedIn{conn: conn, ok: ok, thread: hello.connID, version: hello.version, plugin: plugin, verified: verified}, nil
 }
 
 // killStatement is a KILL of a connection or of its query.

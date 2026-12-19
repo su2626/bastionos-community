@@ -45,6 +45,8 @@ flowchart LR
   SC -- TB6 --> T
   U -- TB1: Internet --> AR[Access relay]
   ENT[Relay entry] -- TB11: SSH, dials out --> AR
+  SC -- TB10: TLS through a portal, ADR-0142 --> AR
+  ENT -- TB2: TLS + PROXY --> GW
   ENT -- TB2 --> EDGE
   CP -- TB7 --> IDP[IdP / LDAP / AD]
   CP -- TB8 --> SINK[SIEM sinks]
@@ -134,6 +136,8 @@ loopback and dials no target.
 | T62 | TB11 access relay | S/E | A compromised relay claims a user's address to satisfy a rule limited to source addresses | The reported address is recorded, never matched: through a relay, an allow limited to source addresses does not hold and a deny limited to them does ([ADR-0043](../adr/0043-access-relay.md), [PT-01](PENTEST-2026-11.md)) | P5 |
 | T65 | Hypervisor import | S/I | The control plane turned against internal hosts (SSRF) by a hypervisor URL, the credential sent elsewhere, or a spoofed hypervisor injecting assets | https only, `/` or `/sdk` path; every connection through the target guard (loopback, link-local, multicast, the stack's services, `BASTION_TARGET_DENY` refused on the address dialled); no redirect, no proxy; answers bounded, failures as codes, never echoed; TLS verified or pinned to a certificate the administrator compared; credential never stored or logged; `assets:write` only, audited; imported items are names, addresses (guarded) and descriptions (ADR-0121) | 1.5.9 |
 | T66 | TB6 web sessions | I/E/S | The isolated browser of a web session (ADR-0125) used to reach another machine, the stack's services or the Internet; the stored password read by the user; a spoofed interface collecting it | Browser on its own network (Compose `browser`, Helm NetworkPolicy) with the SSH gateway as its only way out; per-session CONNECT proxy opening the asset's origin only, from the browser's address only, dialed through the address guard; every name resolved to nothing but the proxy; password from OpenBao to the browser service over mTLS, typed through the debugging pipe, never sent to the user, filled only on the asset's origin; certificate public key pinned on first use, no click past an error; managed policies (no developer tools, downloads, file dialogs, password manager); fresh profile in a tmpfs per session; recorded like a desktop | 1.5.9 |
+| T67 | TB10/TB11 site gateway through a portal | I/S | A compromised external access portal reads a site gateway's token or sessions, poses as one, or sends a link elsewhere | The portal reads only the ClientHello (sent in clear) to choose the channel; TLS ends on the central relay entry with the public name's key, which the portal does not hold; the token and the pinned host key are checked by the central gateway as for a direct link; the entry maps the connector channel to the gateway's listener behind the front only ([ADR-0142](../adr/0142-site-gateways-through-external-access-portals.md)) | 1.6.0 |
+| T68 | TB10/TB11 site gateway through a portal | R/D | A compromised portal lies about a site gateway's address, or cuts the links | Reported addresses are recorded as such and only feed the gateway's limits per address; a site gateway lists several portals, or a portal and the console's own name, and its links move to the next address on failure; disabling a portal or the targeted freeze cuts the site gateways that link through it alone | 1.6.0 |
 
 ## 5. Residual risks accepted (to be confirmed by the product owner)
 
@@ -143,7 +147,8 @@ loopback and dials no target.
   dynamic/short-lived credentials where targets support them.
 - Active sessions are lost when their gateway fails.
 - A compromised access relay sees who connects, from where and how
-  much, and can cut or refuse connections (T35).
+  much, and can cut or refuse connections (T35), site gateways' links
+  included when they come through it (T68).
 - The first connector to present a new token sets the trusted host key
   (trust on first use, T31); the token travels from the console to the
   site by the administrator's own means.
@@ -176,3 +181,4 @@ loopback and dials no target.
 |---|---|---|
 | 2026-11-17 | P0 | Initial model (T1 to T30). |
 | 2026-11-21 | P4 | Site connectors and access relays (T31 to T40, from P2) kept; P3 protocols (T41 to T45) and P4 modules, sources and Control Center (T46 to T57) added with TB12 to TB15. Open: RDP certificate verification (T41), recording of Kubernetes exec streams (T44). An external penetration test is planned for P5. |
+| 2026-12-17 | 1.6.0 | Site gateways through the external access portals (ADR-0142): T67, T68; the central BastionOS can run without an inbound port. |

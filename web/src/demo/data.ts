@@ -300,36 +300,38 @@ export function castLines(c: (typeof connections)[number]): { at: number; text: 
 
 export const policyDenyRebootId = id('00001111');
 
-export const commands = connections.flatMap((c) =>
-  (c._script ?? []).map((cmd, i) => {
-    const u = users.find((x) => x.id === c.user_id)!;
-    const a = assetByName(c.asset_name);
-    const at = new Date(c.started_at ?? c.authorized_at).getTime() + (i + 1) * 9000;
-    const denied = cmd === 'sudo reboot';
-    return {
-      id: id('00002222'),
-      connection_id: c.id,
-      channel: 1,
-      source: 'terminal',
-      command: cmd,
-      redacted: false,
-      truncated: false,
-      ...(denied ? {} : { exit_status: 0 }),
-      started_at: iso(at),
-      ended_at: iso(at + 400),
-      ...(denied ? { policy: { id: policyDenyRebootId, name: 'production-no-reboot', version: 2, action: 'deny' } } : {}),
-      user_id: u.id,
-      username: u.username,
-      user_display_name: u.display_name,
-      asset_id: a.id,
-      asset_name: a.name,
-      asset_address: a.address,
-      account_id: c.account_id,
-      account_username: c.account_username,
-      protocol: c.protocol,
-    };
-  }),
+export const commands: (ReturnType<typeof commandOf> & { broadcast?: string })[] = connections.flatMap((c) =>
+  (c._script ?? []).map((cmd, i) => commandOf(c, cmd, i)),
 );
+
+function commandOf(c: (typeof connections)[number], cmd: string, i: number) {
+  const u = users.find((x) => x.id === c.user_id)!;
+  const a = assetByName(c.asset_name);
+  const at = new Date(c.started_at ?? c.authorized_at).getTime() + (i + 1) * 9000;
+  const denied = cmd === 'sudo reboot';
+  return {
+    id: id('00002222'),
+    connection_id: c.id,
+    channel: 1,
+    source: 'terminal',
+    command: cmd,
+    redacted: false,
+    truncated: false,
+    ...(denied ? {} : { exit_status: 0 }),
+    started_at: iso(at),
+    ended_at: iso(at + 400),
+    ...(denied ? { policy: { id: policyDenyRebootId, name: 'production-no-reboot', version: 2, action: 'deny' } } : {}),
+    user_id: u.id,
+    username: u.username,
+    user_display_name: u.display_name,
+    asset_id: a.id,
+    asset_name: a.name,
+    asset_address: a.address,
+    account_id: c.account_id,
+    account_username: c.account_username,
+    protocol: c.protocol,
+  };
+}
 
 // --- Audit -----------------------------------------------------------------
 
@@ -470,14 +472,51 @@ export const license = {
 
 export const PERMISSIONS = [
   'organization:read', 'organization:update', 'members:read', 'members:write', 'groups:read', 'groups:write', 'roles:read', 'roles:write', 'audit:read',
-  'assets:read', 'assets:write', 'accounts:read', 'accounts:write', 'secrets:write', 'policies:read', 'policies:write', 'sessions:read', 'sessions:terminate',
+  'assets:read', 'assets:write', 'accounts:read', 'accounts:write', 'secrets:write', 'secrets:export', 'policies:read', 'policies:write', 'sessions:read', 'sessions:terminate',
   'sessions:monitor', 'recordings:read', 'directories:read', 'directories:write', 'identity_providers:read', 'identity_providers:write', 'panic:freeze', 'panic:lift',
   'access_requests:read', 'access_requests:configure', 'compliance:read', 'compliance:manage', 'security:read', 'security:manage',
   'installation:organizations:read', 'installation:organizations:write', 'installation:users:read', 'installation:users:write', 'installation:audit:read',
   'installation:license:read', 'installation:license:write', 'installation:branding:write', 'installation:panic:freeze', 'installation:panic:read',
-  'installation:panic:configure', 'installation:audit-export:read', 'installation:audit-export:write', 'installation:alerts:read', 'installation:alerts:write',
+  'installation:panic:configure', 'installation:audit-export:read', 'installation:audit-export:write', 'installation:alerts:read', 'installation:alerts:write', 'installation:ha:manage',
   'installation:operations:read', 'installation:operations:manage',
 ];
+
+/** The ready-made scopes of API tokens, as the control plane lists them (ADR-0141). */
+export const API_TOKEN_PRESETS = {
+  presets: [
+    { name: 'read_only', permissions: PERMISSIONS.filter((p) => p.endsWith(':read')) },
+    { name: 'inventory_read', permissions: ['organization:read', 'assets:read', 'accounts:read'] },
+    { name: 'inventory_manage', permissions: ['organization:read', 'assets:read', 'assets:write', 'accounts:read', 'accounts:write', 'secrets:write'] },
+    { name: 'audit_read', permissions: ['organization:read', 'audit:read', 'sessions:read', 'recordings:read', 'installation:audit:read', 'installation:audit-export:read'] },
+    { name: 'identities_manage', permissions: ['organization:read', 'members:read', 'members:write', 'groups:read', 'groups:write', 'installation:organizations:read', 'installation:users:read', 'installation:users:write'] },
+    { name: 'access_manage', permissions: ['organization:read', 'members:read', 'groups:read', 'assets:read', 'accounts:read', 'policies:read', 'policies:write', 'access_requests:read'] },
+    { name: 'monitoring', permissions: ['organization:read', 'sessions:read', 'installation:operations:read', 'installation:alerts:read'] },
+  ],
+  permissions: PERMISSIONS.filter((p) => p !== 'secrets:export'),
+};
+
+export interface DemoApiToken {
+  id: string; user_id: string; username: string; name: string; prefix: string; preset: string; permissions: string[];
+  org_id?: string; created_at: string; expires_at: string; last_used_at?: string; last_used_address?: string;
+  revoked_at?: string; status: string;
+}
+
+/** API tokens of the demo's users: a CMDB import, a weekly report, a SIEM. */
+export function apiTokens(): DemoApiToken[] {
+  const tok = (u: (typeof users)[number], name: string, prefix: string, preset: string, created: number, days: number, used?: number, address?: string) => ({
+    id: `7a1e0c00-0000-4000-8000-${prefix.toLowerCase().padEnd(12, '0').slice(0, 12)}`,
+    user_id: u.id, username: u.username, name, prefix, preset,
+    permissions: API_TOKEN_PRESETS.presets.find((p) => p.name === preset)?.permissions ?? [],
+    created_at: iso(now - created * DAY), expires_at: iso(now + days * DAY),
+    ...(used !== undefined ? { last_used_at: iso(now - used * 60_000), last_used_address: address ?? '10.20.0.14' } : {}),
+    status: 'active',
+  });
+  return [
+    tok(me, 'import-cmdb', 'Q3fk9TzA', 'inventory_manage', 12, 78, 42, '10.20.0.31'),
+    tok(me, 'rapport-hebdo', 'm2PxL0aB', 'read_only', 40, 325, 60 * 24 * 3),
+    tok(users[2]!, 'siem-wazuh', 'Hc81vWq4', 'audit_read', 20, 70, 3, '10.20.0.40'),
+  ];
+}
 
 export function activity() {
   const days = [];

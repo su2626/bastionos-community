@@ -198,6 +198,44 @@ func TestCommands(t *testing.T) {
 		t.Fatalf("audited: %v", seen)
 	}
 
+	// A line entered while the web terminal was in a broadcast names it
+	// (ADR-0148): listed with the commands, findable in the history and
+	// audited; only a terminal line can name one.
+	group := uuid.Must(uuid.NewV7())
+	cast := gatewayapi.CommandItem{ID: uuid.Must(uuid.NewV7()), Channel: 2, Source: "terminal", Command: "systemctl restart nginx",
+		StartedAt: started.Add(3 * time.Second), Broadcast: &group}
+	badCast := run
+	badCast.ID, badCast.Broadcast = uuid.Must(uuid.NewV7()), &group
+	expect(t, report(badCast), http.StatusBadRequest, "")
+	nilCast := cast
+	nilCast.ID, nilCast.Broadcast = uuid.Must(uuid.NewV7()), &uuid.Nil
+	expect(t, report(nilCast), http.StatusBadRequest, "")
+	expect(t, report(cast), http.StatusNoContent, "")
+	rec = eve.do(http.MethodGet, list+"?limit=500", "")
+	expect(t, rec, http.StatusOK, "")
+	if !strings.Contains(rec.Body.String(), `"broadcast":"`+group.String()+`"`) || strings.Count(rec.Body.String(), `"broadcast"`) != 1 {
+		t.Fatalf("broadcast in the list: %s", rec.Body)
+	}
+	rec = eve.do(http.MethodGet, base+"/commands?broadcast="+group.String(), "")
+	expect(t, rec, http.StatusOK, "")
+	if !strings.Contains(rec.Body.String(), "systemctl restart nginx") || strings.Contains(rec.Body.String(), "uptime") {
+		t.Fatalf("history of the broadcast: %s", rec.Body)
+	}
+	expect(t, eve.do(http.MethodGet, base+"/commands?broadcast=nope", ""), http.StatusBadRequest, "")
+	recs, _, err = audit.List(ctx, a.db, acme.ID, 0, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, r := range recs {
+		if strings.Contains(string(r.Envelope), `"broadcast":"`+group.String()+`"`) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("the broadcast is not audited")
+	}
+
 	// Many sessions report at once: their reports share transactions,
 	// each is still recorded or refused on its own, and the chain holds.
 	ids := []uuid.UUID{id}

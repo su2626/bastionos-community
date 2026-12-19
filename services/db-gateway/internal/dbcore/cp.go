@@ -66,6 +66,10 @@ type Grant struct {
 	// (ADR-0108): the workbench masks its results with them. A database
 	// client's connection never has any; one that does is refused.
 	MaskingPolicies []datamask.Rule `json:"masking_policies,omitempty"`
+	// Mode is "rotate" for a rotation a module asked for (ADR-0139), with
+	// Rotation; "" for a session.
+	Mode     string         `json:"mode,omitempty"`
+	Rotation *RotationGrant `json:"rotation,omitempty"`
 }
 
 // CommandItem is one statement of a connection.
@@ -176,6 +180,9 @@ func (c *HTTPControlPlane) call(ctx context.Context, path string, in, out any) e
 	}
 	if out == nil {
 		return nil
+	}
+	if resp.StatusCode == http.StatusNoContent {
+		return errNoContent
 	}
 	return json.Unmarshal(body, out)
 }
@@ -349,8 +356,13 @@ func Unmasked(workbench bool, g Grant) bool { return !workbench && len(g.Masking
 func (c *HTTPControlPlane) Lease(ctx context.Context, holder string, release bool) error {
 	err := c.call(ctx, "/lease", map[string]any{"holder": holder, "release": release}, nil)
 	var e *APIError
-	if errors.As(err, &e) && e.Code == "SINGLE_INSTANCE" {
-		return lease.ErrHeld
+	if errors.As(err, &e) {
+		switch e.Code {
+		case "SINGLE_INSTANCE":
+			return lease.ErrHeld
+		case "STANDBY":
+			return lease.ErrStandby
+		}
 	}
 	return err
 }

@@ -34,6 +34,7 @@ import (
 	"github.com/su2626/bastionos/libs/go/platform/openbao"
 	"github.com/su2626/bastionos/services/controlplane/internal/access"
 	"github.com/su2626/bastionos/services/controlplane/internal/api/apigen"
+	"github.com/su2626/bastionos/services/controlplane/internal/apitoken"
 	"github.com/su2626/bastionos/services/controlplane/internal/audit"
 	"github.com/su2626/bastionos/services/controlplane/internal/auditexport"
 	"github.com/su2626/bastionos/services/controlplane/internal/auth"
@@ -42,6 +43,7 @@ import (
 	"github.com/su2626/bastionos/services/controlplane/internal/commandpolicy"
 	"github.com/su2626/bastionos/services/controlplane/internal/connect"
 	"github.com/su2626/bastionos/services/controlplane/internal/directory"
+	"github.com/su2626/bastionos/services/controlplane/internal/ha"
 	"github.com/su2626/bastionos/services/controlplane/internal/hypervisor"
 	"github.com/su2626/bastionos/services/controlplane/internal/iam"
 	"github.com/su2626/bastionos/services/controlplane/internal/idempotency"
@@ -52,6 +54,7 @@ import (
 	"github.com/su2626/bastionos/services/controlplane/internal/panicmode"
 	"github.com/su2626/bastionos/services/controlplane/internal/radius"
 	"github.com/su2626/bastionos/services/controlplane/internal/scim"
+	"github.com/su2626/bastionos/services/controlplane/internal/signin"
 	"github.com/su2626/bastionos/services/controlplane/internal/smsalert"
 	"github.com/su2626/bastionos/services/controlplane/internal/sso"
 	"github.com/su2626/bastionos/services/controlplane/internal/tasks"
@@ -79,7 +82,10 @@ type Server struct {
 	// Auth, Directory, IAM, Authz and Idempotency are nil when no
 	// database is configured: every operation that needs a session then
 	// answers UNAUTHENTICATED.
-	Auth        Authenticator
+	Auth Authenticator
+	// APITokens are the users' API tokens (EP-IAM-07, ADR-0141); nil
+	// without a database: a bearer token is then refused.
+	APITokens   *apitoken.Service
 	Directory   Directory
 	IAM         *iam.Store
 	Authz       *authz.Service
@@ -126,8 +132,21 @@ type Server struct {
 	// Enterprise build; nil in Community: the operations answer
 	// EDITION_REQUIRED.
 	SMSAlerts smsalert.Service
+	// HA joins hosts to the installation (ADR-0144), set by the Enterprise
+	// build; nil in Community.
+	HA ha.Service
+	// HABundled: the installation runs its own replicated PostgreSQL,
+	// OpenBao and object storage (BASTION_HA_BUNDLED=yes, ADR-0146), so a
+	// witness host can join.
+	HABundled bool
+	// Handover makes this control plane give its lease up and step down
+	// (ADR-0144, "test the failover"); nil without a database.
+	Handover func()
 	// RADIUS is the RADIUS second factor (ADR-0102).
 	RADIUS *radius.Store
+	// SignIn holds the sign-in rules and their reviews (ADR-0137); nil
+	// without a database.
+	SignIn *signin.Store
 	// Panic is panic mode (ADR-0027, ADR-0046): while the installation is
 	// frozen, every change answers 423 FROZEN.
 	Panic *panicmode.Store
@@ -186,6 +205,10 @@ type Server struct {
 	Modules ModuleForwarder
 	// TrustedProxies may set X-Forwarded-For (BASTION_TRUSTED_PROXIES).
 	TrustedProxies []netip.Prefix
+	// TrustedProxyHosts are proxies trusted by name, whatever private
+	// range their clients come from: the stack's own hops (the console's
+	// nginx, the HTTPS front). Nil: none.
+	TrustedProxyHosts *ProxyHosts
 	// SSHPublicHost and SSHPublicPort are where native SSH clients reach
 	// the SSH gateway (BASTION_SSH_PUBLIC_HOST, BASTION_SSH_PUBLIC_PORT);
 	// an empty host is the console's own. A zero port is 22.
@@ -339,7 +362,8 @@ func (s *Server) validator() (func(http.Handler) http.Handler, error) {
 			if r, ok = s.relayRequest(w, r, route.Operation.OperationID, params); !ok {
 				return
 			}
-			if r, ok = s.authenticate(w, r, requiresSession(route.Operation, spec), mfaStep(route.Operation), keyStep(route.Operation)); !ok {
+			if r, ok = s.authenticate(w, r, route.Operation, requiresSession(route.Operation, spec), mfaStep(route.Operation), keyStep(route.Operation),
+				approvalStep(route.Operation)); !ok {
 				return
 			}
 			if blocked, err := s.frozenWrite(r, route.Operation, spec); err != nil {

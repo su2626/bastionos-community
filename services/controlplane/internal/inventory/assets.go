@@ -40,6 +40,13 @@ type Asset struct {
 	RDPCertificate string
 	// SQLServerCertificate is that of the SQL Server (ADR-0105).
 	SQLServerCertificate string
+	// RDPCertificateCheck is how the RDP certificate is checked
+	// (ADR-0135): first_use, pinned or authority; RDPCertificateCA the
+	// authorities (PEM) and RDPCertificateName the name checked with
+	// authority, "" for the system's and the address's host.
+	RDPCertificateCheck string
+	RDPCertificateCA    string
+	RDPCertificateName  string
 	// Web is how the asset's web interface is opened (ADR-0125), nil
 	// when it does not offer the web protocol; WebCertificate is the
 	// public key of its certificate trusted on first use.
@@ -72,7 +79,8 @@ const assetColumns = `a.id, a.org_id, a.name, a.address, a.platform,
 	(SELECT count(*) FROM accounts c WHERE c.org_id = a.org_id AND c.asset_id = a.id AND c.status = 'active'),
 	a.tags, coalesce(a.zone_id, '00000000-0000-0000-0000-000000000000'),
 	coalesce(a.ssh_host_key, ''), coalesce(a.rdp_certificate, ''), coalesce(a.sqlserver_certificate, ''),
-	a.web_settings, coalesce(a.web_certificate, '')`
+	a.web_settings, coalesce(a.web_certificate, ''),
+	a.rdp_certificate_check, coalesce(a.rdp_certificate_ca, ''), coalesce(a.rdp_certificate_name, '')`
 
 func scanAsset(row pgx.CollectableRow) (Asset, error) {
 	var a Asset
@@ -81,7 +89,8 @@ func scanAsset(row pgx.CollectableRow) (Asset, error) {
 	var web []byte
 	err := row.Scan(&a.ID, &a.OrgID, &a.Name, &a.Address, &a.Platform, &a.NodeID, &a.Description, &a.Status,
 		&a.CreatedAt, &a.UpdatedAt, &names, &ports, &a.ActiveAccounts, &a.Tags, &a.ZoneID,
-		&a.SSHHostKey, &a.RDPCertificate, &a.SQLServerCertificate, &web, &a.WebCertificate)
+		&a.SSHHostKey, &a.RDPCertificate, &a.SQLServerCertificate, &web, &a.WebCertificate,
+		&a.RDPCertificateCheck, &a.RDPCertificateCA, &a.RDPCertificateName)
 	a.Web = scanWeb(web)
 	for i := range names {
 		a.Protocols = append(a.Protocols, Protocol{Name: names[i], Port: int(ports[i])})
@@ -266,12 +275,30 @@ type AssetUpdate struct {
 	// ForgetWebCertificate clears its pinned certificate.
 	Web                  *WebSettings
 	ForgetWebCertificate bool
+	// RDPCertificateCheck sets how the RDP certificate is checked
+	// (ADR-0135); RDPCertificatePin sets the trusted fingerprint (any
+	// form of hex pairs, SHA256: optional); RDPCertificateCA (PEM) and
+	// RDPCertificateName set what authority checks, "" clearing them.
+	RDPCertificateCheck *string
+	RDPCertificatePin   *string
+	RDPCertificateCA    *string
+	RDPCertificateName  *string
 }
 
 // UpdateAsset changes an asset. Changing the platform keeps the protocols
 // only if the new platform accepts all of them; otherwise the request must
 // set protocols too.
 func (s *Store) UpdateAsset(ctx context.Context, org, id uuid.UUID, up AssetUpdate) (Asset, error) {
+	var a Asset
+	err := s.inOrg(ctx, org, func(tx pgx.Tx) (err error) {
+		a, err = UpdateAssetTx(ctx, tx, org, id, up)
+		return err
+	})
+	return a, err
+}
+
+// UpdateAssetTx is UpdateAsset in tx, a transaction scoped to org.
+func UpdateAssetTx(ctx context.Context, tx pgx.Tx, org, id uuid.UUID, up AssetUpdate) (Asset, error) {
 	if up == (AssetUpdate{}) {
 		return Asset{}, iam.ErrInvalid
 	}
@@ -306,8 +333,11 @@ func (s *Store) UpdateAsset(ctx context.Context, org, id uuid.UUID, up AssetUpda
 		}
 		up.Tags = &v
 	}
+	if !normalizeRDPCheck(&up) {
+		return Asset{}, iam.ErrInvalid
+	}
 	var a Asset
-	err := s.inOrg(ctx, org, func(tx pgx.Tx) error {
+	err := func() error {
 		// Lock the asset first: the checks below read its platform and
 		// protocols, and a concurrent update must not slip in between.
 		var locked bool
@@ -361,7 +391,10 @@ func (s *Store) UpdateAsset(ctx context.Context, org, id uuid.UUID, up AssetUpda
 				tags = COALESCE($11::text[], tags),
 				zone_id = CASE WHEN $12 THEN $13 ELSE zone_id END,
 				ssh_host_key = CASE WHEN $14 THEN NULL ELSE ssh_host_key END,
-				rdp_certificate = CASE WHEN $15 THEN NULL ELSE rdp_certificate END,
+				rdp_certificate = CASE WHEN $15 THEN NULL WHEN $20::text IS NOT NULL THEN $20 ELSE rdp_certificate END,
+				rdp_certificate_check = COALESCE($19, rdp_certificate_check),
+				rdp_certificate_ca = CASE WHEN $21::text IS NULL THEN rdp_certificate_ca ELSE NULLIF($21, '') END,
+				rdp_certificate_name = CASE WHEN $22::text IS NULL THEN rdp_certificate_name ELSE NULLIF($22, '') END,
 				sqlserver_certificate = CASE WHEN $16 THEN NULL ELSE sqlserver_certificate END,
 				web_settings = $17,
 				web_certificate = CASE WHEN $18 OR $17::jsonb IS NULL THEN NULL ELSE web_certificate END,
@@ -369,7 +402,8 @@ func (s *Store) UpdateAsset(ctx context.Context, org, id uuid.UUID, up AssetUpda
 			WHERE org_id = $1 AND id = $2`,
 			org, id, up.Name, up.Address, platform.ID, up.Node != nil, node, up.Description, up.Status, now(), up.Tags,
 			up.Zone != nil, zone, up.ForgetSSHHostKey, up.ForgetRDPCertificate, up.ForgetSQLServerCertificate,
-			web, up.ForgetWebCertificate); err != nil {
+			web, up.ForgetWebCertificate, up.RDPCertificateCheck, up.RDPCertificatePin, up.RDPCertificateCA,
+			up.RDPCertificateName); err != nil {
 			return err
 		}
 		if up.Protocols != nil {
@@ -388,7 +422,11 @@ func (s *Store) UpdateAsset(ctx context.Context, org, id uuid.UUID, up AssetUpda
 			"rdp_certificate":       up.ForgetRDPCertificate && cur.RDPCertificate != "",
 			"sqlserver_certificate": up.ForgetSQLServerCertificate && cur.SQLServerCertificate != "",
 			"web_settings":          up.Web != nil,
-			"web_certificate":       up.ForgetWebCertificate && cur.WebCertificate != ""})})
-	})
-	return a, err
+			"web_certificate":       up.ForgetWebCertificate && cur.WebCertificate != "",
+			"rdp_certificate_pin":   up.RDPCertificatePin != nil,
+			"rdp_certificate_check": up.RDPCertificateCheck != nil,
+			"rdp_certificate_ca":    up.RDPCertificateCA != nil,
+			"rdp_certificate_name":  up.RDPCertificateName != nil})})
+	}()
+	return a, mapError(err)
 }

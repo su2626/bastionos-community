@@ -87,6 +87,7 @@ make BastionOS a derivative work; legal confirmation still required.
 | `github.com/golang-sql/civil`, `github.com/golang-sql/sqlexp`, `github.com/shopspring/decimal` | Apache-2.0, BSD-3-Clause, MIT | go-mssqldb dependencies (tests only) | tests |
 | `github.com/aws/aws-sdk-go-v2` | Apache-2.0 | S3 | P1 |
 | `github.com/go-ldap/ldap/v3` | MIT | LDAP/AD | P1 |
+| `github.com/ProtonMail/go-crypto`, `github.com/cloudflare/circl` | BSD-3-Clause | OpenPGP encryption of the accounts export with a passphrase (ADR-0132) | **in use** (control plane) |
 | `github.com/coreos/go-oidc/v3` | Apache-2.0 | OIDC ID token verification and discovery (ADR-0031) | **in use** (control plane) |
 | `golang.org/x/oauth2` | BSD-3-Clause | OIDC authorization code exchange with PKCE (ADR-0031) | **in use** (control plane) |
 | `github.com/crewjam/saml` | BSD-2-Clause | SAML (to compare with alternatives) | P2 |

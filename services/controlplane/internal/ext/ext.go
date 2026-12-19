@@ -12,11 +12,13 @@
 package ext
 
 import (
+	"context"
 	"io/fs"
 	"net/http"
 
 	"github.com/su2626/bastionos/libs/go/platform/app"
 	"github.com/su2626/bastionos/services/controlplane/internal/api"
+	"github.com/su2626/bastionos/services/controlplane/internal/leases"
 	"github.com/su2626/bastionos/services/controlplane/internal/store"
 	"github.com/su2626/bastionos/services/controlplane/internal/vault"
 )
@@ -38,12 +40,22 @@ type Extensions struct {
 	// never changed by them. Nil: none.
 	Migrations fs.FS
 	// Replicas is true for a build that runs several instances of the
-	// control plane and of the gateways (ADR-0114). False: one instance
-	// of each serves, the one holding its kind's lease.
+	// control plane and of the gateways (ADR-0114), as LeaseMode says.
+	// False: one instance of each serves, the one holding its kind's
+	// lease.
 	Replicas bool
+	// LeaseMode, with Replicas, says from the license gate how many
+	// instances of each service serve now (ADR-0143): every one, one
+	// active and the others on standby, or one. Nil: one.
+	LeaseMode func(features api.FeatureGate) func(ctx context.Context) (leases.Mode, error)
 	// Setup runs once the core's server is built, before it serves. It
 	// registers what the build adds. Nil: nothing.
 	Setup func(Host) error
+	// OnStandby runs while this control plane waits on standby for its
+	// lease (ADR-0143), until ctx ends at take-over or shutdown: the
+	// Enterprise build keeps the machine seen, so that the console lists
+	// it on standby (ADR-0146). Nil: nothing.
+	OnStandby func(ctx context.Context, a *app.App, db *store.DB)
 }
 
 // Host is what Setup reaches of the core.

@@ -145,6 +145,18 @@ recordingRetention:
 
 logLevel: info
 
+# How the license serves several replicas (ADR-0143): active-active
+# (Ultimate) or active-passive (Standard). With active-passive one replica
+# of each service is Ready and the others wait unready, so an update cannot
+# wait for new replicas to become Ready while the old one holds the lease:
+# it replaces them all at once and a new one takes over (open SSH sessions
+# drain first). A StatefulSet (sshGateway.recording.persistence) then needs
+# the cluster's maxUnavailable for StatefulSets (MaxUnavailableStatefulSet);
+# without it, delete its pods to update them. No PodDisruptionBudget is
+# made: none could let the only Ready replica be evicted.
+highAvailability:
+  mode: active-active
+
 # Internal mTLS between gateways and the control plane (EP-PLAT-04).
 # Each Go component needs a kubernetes.io/tls Secret with tls.crt, tls.key
 # and ca.crt (the cert-manager format), whose certificate carries the SPIFFE
@@ -229,7 +241,10 @@ ingress:
 
 controlplane:
   # One in Community (ADR-0114): a second instance waits, then fails.
-  # Several replicas are the Enterprise images'.
+  # Several replicas are the Enterprise images' (ADR-0143): all serve with
+  # Ultimate (active/active); with Standard (active/passive) one serves and
+  # the others are Running but not Ready (standby); with Basic or a lapsed
+  # license one serves and the others fail, as in Community.
   replicas: 1
   image:
     repository: bastionos-controlplane
@@ -249,8 +264,10 @@ controlplane:
     # successful ones are not counted (ADR-0019).
     loginAttemptsPerMinute: 20
   # CIDRs of the reverse proxies (ingress controller pods) allowed to set
-  # X-Forwarded-For. The client address feeds login rate limiting and logs;
-  # leave empty only if clients reach the control plane directly.
+  # X-Forwarded-For. The client address feeds login rate limiting, sign-in
+  # rules and logs; leave empty only if clients reach the control plane
+  # directly. Keep it to the proxies' own ranges: any client inside a
+  # trusted range can choose the address it is seen with.
   trustedProxies: []
   # Address users reach the console at, e.g. https://bastion.example.com:
   # the redirect URI of single sign-on is <publicURL>/api/v1/auth/sso/callback
@@ -270,6 +287,13 @@ controlplane:
     # Another copy of the installer (its BASTION_LATEST line), such as a
     # mirror; "" is the public one.
     url: ""
+  # The usage report of an Enterprise installation (ADR-0133): once a day,
+  # the license and three counts to the Control Center; nothing without a
+  # license. enabled null follows updateCheck.enabled.
+  usageReport:
+    enabled: null
+    # "" is the vendor's Control Center (https://control.bastion-os.com).
+    controlCenter: ""
   # Second factors (ADR-0022).
   mfa:
     # Holders of an administrative role must enrol an authenticator app.
@@ -299,7 +323,10 @@ controlplane:
 
 sshGateway:
   # One in Community (ADR-0114): a second instance waits, then fails.
-  # Several replicas are the Enterprise images'.
+  # Several replicas are the Enterprise images' (ADR-0143): all serve with
+  # Ultimate (active/active); with Standard (active/passive) one serves and
+  # the others are Running but not Ready (standby); with Basic or a lapsed
+  # license one serves and the others fail, as in Community.
   replicas: 1
   image:
     repository: bastionos-ssh-gateway
@@ -345,6 +372,14 @@ sshGateway:
       resources:
         requests: {cpu: 100m, memory: 128Mi}
         limits: {memory: 1Gi}
+    # Exchange drive of native RDP clients (ADR-0135): a drive named
+    # BastionOS on the desktop, kept in step with a drive the client
+    # redirects, as the access rule's upload and download allow.
+    drive:
+      # The largest file copied.
+      maxFileMB: 256
+      # The emptyDir of the sessions' files.
+      sizeLimit: 2Gi
   # Session recordings (EP-SSH-04): with externalServices.s3.bucket set,
   # every session channel is recorded and a channel whose recording cannot
   # start is refused.
@@ -453,7 +488,10 @@ webBrowser:
   tolerations: []
 dbGateway:
   # One in Community (ADR-0114): a second instance waits, then fails.
-  # Several replicas are the Enterprise images'.
+  # Several replicas are the Enterprise images' (ADR-0143): all serve with
+  # Ultimate (active/active); with Standard (active/passive) one serves and
+  # the others are Running but not Ready (standby); with Basic or a lapsed
+  # license one serves and the others fail, as in Community.
   replicas: 1
   image:
     repository: bastionos-db-gateway

@@ -29,11 +29,13 @@ const record = (command: string, username: string, extra: Record<string, unknown
   protocol: 'ssh',
   ...extra,
 });
+const CAST = '0193a9b0-0000-7000-8000-0000000ca570';
 const policy = { id: '0193a9b0-0000-7000-8000-0000000f0001', name: 'pas de reboot', version: 2, action: 'deny' };
 const ALL = [
   record('docker compose up -d', 'bob'),
   record('reboot', 'bob', { policy }),
   record('vi .env', 'carol', { typed_by: [{ id: '0193a9b0-0000-7000-8000-000000000103', username: 'dave' }] }),
+  record('systemctl restart nginx', 'bob', { broadcast: CAST }),
 ];
 
 function server(permissions = ['assets:read', 'sessions:read']) {
@@ -48,7 +50,8 @@ function server(permissions = ['assets:read', 'sessions:read']) {
         (r) =>
           r.command.includes(q.get('q') ?? '') &&
           r.username.includes(q.get('user') ?? '') &&
-          (q.get('decision') !== 'denied' || 'policy' in r),
+          (q.get('decision') !== 'denied' || 'policy' in r) &&
+          (!q.get('broadcast') || ('broadcast' in r && r.broadcast === q.get('broadcast'))),
       );
       if (q.get('cursor') === 'page2') return { status: 200, body: { items: [record('ls -la /etc', 'bob')], total: 4, total_exact: true } };
       const more = [...q.keys()].every((k) => k === 'limit') ? { next_cursor: 'page2', total: 4 } : { total: items.length };
@@ -145,6 +148,18 @@ describe('command history', () => {
     await waitFor(() => { expect(createObjectURL).toHaveBeenCalled(); });
     const e = lastQuery(calls, '/commands/export');
     expect([e.get('user'), e.get('decision'), e.get('limit')]).toEqual(['bob', 'denied', null]);
+  });
+
+  it('shows the commands of a broadcast together (ADR-0148)', async () => {
+    const calls = server();
+    const user = userEvent.setup();
+    renderApp('/admin/commands');
+    await screen.findByText('reboot');
+    await user.click(screen.getByRole('button', { name: 'diffusée' }));
+    await waitFor(() => { expect(screen.queryByText('reboot')).not.toBeInTheDocument(); });
+    expect(lastQuery(calls).get('broadcast')).toBe(CAST);
+    expect(screen.getByText('systemctl restart nginx')).toBeInTheDocument();
+    expect(screen.getByText(/diffusée 000ca570/)).toBeInTheDocument();
   });
 
   it('is offered to those who read the connection history only', async () => {

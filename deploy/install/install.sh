@@ -8,6 +8,9 @@
 #   curl -fsSL https://raw.githubusercontent.com/su2626/bastionos-install/main/install.sh | sudo bash -s 1.0.0
 #
 #   bash install.sh [VERSION (default: the latest version, BASTION_LATEST)] [--dir /var/dck/bastionos (asked if not given)] [--yes] [--no-backup]
+#   bash install.sh join https://bastion.example.com bosj_... [--dir DIR]
+#                   (a new host of a highly available installation, ADR-0144:
+#                    the command and its token come from the console)
 #                   [--registry ghcr.io/su2626/bastionos]
 #                   [--bundle bastionos-airgap-1.4.0-linux-amd64.tar
 #                    (--pubkey release.pub | --unsigned)]
@@ -32,10 +35,16 @@ set -euo pipefail
 # The latest version: installed when none is named. Moved at each release
 # (docs/deployment/RELEASING.md). "main" installs the latest build of the
 # main branch, for tests only.
-BASTION_LATEST=1.5.10
+BASTION_LATEST=1.6.0
 
 main() {
   local version= dir=${BASTION_INSTALL_DIR:-} registry=ghcr.io/su2626/bastionos bundle= pubkey= unsigned= yes= nobackup=
+  local join_url= join_token=
+  if [ "${1:-}" = join ]; then
+    [ $# -ge 3 ] || die "join https://<console-address> bosj_..."
+    join_url=${2%/} join_token=$3
+    shift 3
+  fi
   while [ $# -gt 0 ]; do
     case $1 in
       --dir) dir=$2; shift 2 ;;
@@ -70,6 +79,20 @@ main() {
   fi
   case $dir in /*) ;; *) die "$(t "the installation directory must be an absolute path: $dir" "le dossier d'installation doit être un chemin absolu : $dir")" ;; esac
   dir=${dir%/}
+
+  # A new host of a highly available installation (ADR-0144): paired with
+  # the console first, it then installs the version the installation runs,
+  # with its shared files.
+  if [ -n "$join_url" ]; then
+    [ -z "$bundle" ] && [ -z "$version" ] || die "$(t "join takes no version and no --bundle" "join ne prend ni version ni --bundle")"
+    [ ! -s "$dir/deploy/compose/.env" ] || die "$(t "BastionOS is already installed in $dir: a joining host starts empty" "BastionOS est déjà installé dans $dir : une machine qui rejoint part de zéro")"
+    umask 077
+    mkdir -p "$dir"
+    JOIN_DIR=$(mktemp -d "$dir/.join.XXXXXX")
+    ha_join "$join_url" "$join_token" "$JOIN_DIR"
+    version=$JOIN_VERSION
+    yes=1
+  fi
 
   if [ -n "$bundle" ]; then
     offline "$bundle"
@@ -135,11 +158,119 @@ main() {
   printf '%s\n' "$version" >"$dir/VERSION"
   link_command "$dir"
 
+  if [ -n "$join_url" ]; then
+    # The shared files of the installation, this host's name, then the
+    # bundle's command finishes (Enterprise archive, start on standby).
+    mkdir -p "$dir/deploy/compose"
+    tar -C "$dir/deploy/compose" --no-same-owner -xf "$JOIN_DIR/shared.tar"
+    rm -rf "$JOIN_DIR"
+    chmod 600 "$dir/deploy/compose/.env"
+    sed -i '/^BASTION_NODE=/d' "$dir/deploy/compose/.env"
+    printf 'BASTION_NODE=%s\n' "$JOIN_NODE" >>"$dir/deploy/compose/.env"
+    exec "$dir/bastionos" join-finish
+  fi
+
   local args=(install --version "$version" --registry "$registry")
   [ -z "$bundle" ] || args+=(--premium-registry bastionos)
   [ -z "$yes" ] || args+=(--yes)
   exec "$dir/bastionos" "${args[@]}"
 }
+
+# ha_join URL TOKEN DIR: pairs this host with the console (ADR-0144) and
+# leaves the installation's shared files in DIR/shared.tar; sets
+# JOIN_NODE and JOIN_VERSION. Only openssl and curl: an X25519 key made
+# here, the token spent with it, the six-digit code shown on both sides,
+# then, once an administrator accepted, the files encrypted to that key
+# (X25519, HKDF-SHA256, AES-256-CBC then HMAC-SHA256).
+JOIN_NODE= JOIN_VERSION= JOIN_DIR=
+ha_join() {
+  local url=$1 token=$2 work=$3 pub code status out i
+  printf '%s\n' "$url" | grep -Eq '^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$' ||
+    die "$(t "join: the console address is https://name[:port]: $url" "join : l'adresse de la console est https://nom[:port] : $url")"
+  printf '%s\n' "$token" | grep -Eq '^bosj_[A-Za-z0-9_-]{43}$' ||
+    die "$(t "join: this is not a join token (bosj_...): make one in the console" "join : ce n'est pas un jeton d'appairage (bosj_...) : créez-en un dans la console")"
+  command -v curl >/dev/null || die "$(t "curl is required" "curl est nécessaire")"
+  openssl genpkey -algorithm X25519 -out "$work/host.pem" 2>/dev/null ||
+    die "$(t "openssl 3 is required (X25519)" "openssl 3 est nécessaire (X25519)")"
+  openssl pkey -in "$work/host.pem" -pubout -outform DER | tail -c 32 >"$work/host.pub"
+  pub=$(b64url <"$work/host.pub")
+  code=$(pairing_code "$token" "$pub")
+  status=$(curl -sS --proto =https -o "$work/join.json" -w '%{http_code}' -H 'Content-Type: application/json' \
+    --data-binary "{\"token\":\"$token\",\"public_key\":\"$pub\"}" "$url/api/v1/ha/join") ||
+    die "$(t "join: cannot reach $url" "join : impossible de joindre $url")"
+  case $status in
+    202) ;;
+    401) die "$(t "join: the token is unknown, used or expired: make a new one in the console" "join : jeton inconnu, déjà utilisé ou expiré : créez-en un nouveau dans la console")" ;;
+    *) die "$(t "join: $url answered $status" "join : $url a répondu $status")" ;;
+  esac
+  local id node version server_code
+  id=$(json_field id <"$work/join.json")
+  node=$(json_field node <"$work/join.json")
+  version=$(json_field version <"$work/join.json")
+  server_code=$(json_field pairing_code <"$work/join.json")
+  printf '%s\n' "$id" | grep -Eq '^[0-9a-f-]{36}$' && printf '%s\n' "$node" | grep -Eq '^[a-z0-9][a-z0-9.-]{0,62}$' &&
+    printf '%s\n' "$version" | grep -Eq '^[0-9A-Za-z.+-]{1,64}$' || die "$(t "join: unexpected answer from $url" "join : réponse inattendue de $url")"
+  [ "$server_code" = "$code" ] || die "$(t "join: the console computed another pairing code: stop, someone may be in between" "join : la console a calculé un autre code d'appairage : arrêtez, quelqu'un est peut-être entre les deux")"
+  say ""
+  say "  $(t "Host" "Machine") $node — $(t "pairing code" "code d'appairage") : $code"
+  say "  $(t "In the console (Installation > High availability), check that the same code shows, then Accept." "Dans la console (Installation > Haute disponibilité), vérifiez que le même code s'affiche, puis Acceptez.")"
+  say ""
+  # 15 minutes for the acceptance, a poll every 5 seconds.
+  for i in $(seq 180); do
+    status=$(curl -sS --proto =https -o "$work/bundle.json" -w '%{http_code}' -H 'Content-Type: application/json' \
+      --data-binary "{\"token\":\"$token\"}" "$url/api/v1/ha/join/$id/bundle") || status=000
+    case $status in
+      200) break ;;
+      202|000|429|5*) sleep 5 ;;
+      403) die "$(t "join: an administrator refused this host" "join : un administrateur a refusé cette machine")" ;;
+      *) die "$(t "join: the join ended ($status): make a new token in the console" "join : l'appairage a pris fin ($status) : créez un nouveau jeton dans la console")" ;;
+    esac
+  done
+  [ "$status" = 200 ] || die "$(t "join: not accepted within 15 minutes" "join : pas accepté en 15 minutes")"
+  open_sealed "$work" "$work/bundle.json" >"$work/shared.tar" ||
+    die "$(t "join: the shared files do not open with this host's key" "join : les fichiers partagés ne s'ouvrent pas avec la clé de cette machine")"
+  rm -f "$work/host.pem" "$work/bundle.json"
+  say "$(t "accepted: installing BastionOS $version as host $node" "acceptée : installation de BastionOS $version comme machine $node")"
+  JOIN_NODE=$node JOIN_VERSION=$version
+}
+
+# open_sealed WORK FILE: the plaintext of the sealed bundle in FILE, for the
+# key WORK/host.pem.
+open_sealed() {
+  local w=$1 f=$2 shared k mac
+  json_field ephemeral_key <"$f" | b64url_decode >"$w/eph.raw"
+  json_field iv <"$f" | b64url_decode >"$w/iv.raw"
+  json_field ciphertext <"$f" | b64url_decode >"$w/ct.raw"
+  json_field mac <"$f" | b64url_decode >"$w/mac.raw"
+  [ "$(wc -c <"$w/eph.raw")" -eq 32 ] && [ "$(wc -c <"$w/iv.raw")" -eq 16 ] || return 1
+  { printf '\060\052\060\005\006\003\053\145\156\003\041\000'; cat "$w/eph.raw"; } |
+    openssl pkey -pubin -inform DER -out "$w/eph.pem" 2>/dev/null || return 1
+  shared=$(openssl pkeyutl -derive -inkey "$w/host.pem" -peerkey "$w/eph.pem" | hex) || return 1
+  k=$(openssl kdf -keylen 64 -kdfopt digest:SHA256 -kdfopt "hexkey:$shared" \
+    -kdfopt "hexsalt:$(hex <"$w/eph.raw")$(hex <"$w/host.pub")" -kdfopt info:bastionos-ha-bundle/v1 HKDF | tr -d ':\n' | tr 'A-F' 'a-f') || return 1
+  [ ${#k} -eq 128 ] || return 1
+  mac=$(cat "$w/iv.raw" "$w/ct.raw" | openssl dgst -sha256 -mac HMAC -macopt "hexkey:${k:64:64}" -binary | hex)
+  [ "$mac" = "$(hex <"$w/mac.raw")" ] || return 1
+  openssl enc -d -aes-256-cbc -K "${k:0:64}" -iv "$(hex <"$w/iv.raw")" -in "$w/ct.raw"
+}
+
+# pairing_code TOKEN PUBKEY: the six digits the console shows too.
+pairing_code() {
+  local h
+  h=$(printf 'bastionos-ha-pairing/v1\n%s\n%s' "$1" "$2" | openssl dgst -sha256 -binary | od -An -tx1 -N4 | tr -d ' \n')
+  printf '%06d' $((16#$h % 1000000))
+}
+
+hex() { od -An -v -tx1 | tr -d ' \n'; }
+b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+b64url_decode() {
+  local s
+  s=$(tr -d '\n' | tr -- '-_' '+/')
+  case $(( ${#s} % 4 )) in 2) s="$s==" ;; 3) s="$s=" ;; esac
+  printf '%s' "$s" | openssl base64 -d -A
+}
+# json_field NAME: a string field of the API's one-line JSON on stdin.
+json_field() { sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p" | head -1; }
 
 # newer A B: A is a later version than B (1.10.0 > 1.9.2, 1.1.0 > 1.1.0-rc.1).
 newer() {

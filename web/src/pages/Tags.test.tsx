@@ -96,6 +96,11 @@ describe('asset tree and tags', () => {
     // The active tag is a chip that removes the filter.
     await u.click(screen.getByRole('button', { name: 'retirer le tag linux' }));
     expect(await screen.findByText('web-01')).toBeInTheDocument();
+
+    // « tag:… » in the search field is a tag filter, never a name search.
+    await u.type(screen.getByPlaceholderText('nom, adresse ou tag:clé=valeur'), 'tag:Linux{Enter}');
+    expect(await screen.findByRole('button', { name: 'retirer le tag linux' })).toBeInTheDocument();
+    expect(calls.some((c) => c.path.includes('q=tag'))).toBe(false);
   });
 
   it('adds and removes the tags of an asset', async () => {

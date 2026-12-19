@@ -2,12 +2,13 @@
 // Copyright (c) 2026 Lefeuvre IT Systems
 
 import { useMemo, useState, type SyntheticEvent } from 'react';
-import { Link, useNavigate, useParams } from 'react-router';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { GroupCombo } from '../components/GroupCombo';
 import { MemberCombo } from '../components/MemberCombo';
 import { CopyButton, DeleteButton, ErrorLine, Gauge, Loading } from '../components/ui';
 import {
   CAMPAIGN_STATUSES,
+  exportContentURL,
   ITEM_FILTERS,
   KINDS,
   lastMonth,
@@ -21,8 +22,10 @@ import {
   useCampaigns,
   useCompliance,
   useComplianceActions,
+  useExportActions,
   useMyReviews,
   usePacks,
+  useRecordingExports,
   useReports,
   useReportSettings,
   useSchedule,
@@ -35,8 +38,10 @@ import {
   type ItemFilter,
   type RecertificationItem,
   type RecertificationKind,
+  type RecordingExport,
   type ReportSettingsInput,
 } from '../lib/compliance';
+import { duration, size } from '../lib/connections';
 import { useDebounced } from '../lib/debounce';
 import { useDateFormat, useT } from '../lib/i18n';
 import type { Key } from '../lib/messages';
@@ -767,6 +772,119 @@ function Reports({ org, manages, stops }: { org: string; manages: boolean; stops
   );
 }
 
+function ExportState({ x }: { x: RecordingExport }) {
+  const t = useT();
+  const tone = x.status === 'ready' ? 'go' : x.status === 'failed' ? 'red' : x.status === 'expired' ? 'off' : 'amb';
+  return <span className={`st st-${tone}`}>{t(`cc.vid.${x.status}` as Key)}</span>;
+}
+
+/** Why an export failed, in words when the page knows the code. */
+const EXPORT_CODES = new Set(['TOO_LONG', 'TOO_LARGE', 'RECORDING_NOT_FOUND', 'RECORDING_FORMAT', 'RECORDING_CORRUPT', 'RENDER_FAILED', 'INTERRUPTED', 'MODULE_NOT_ENTITLED']);
+
+/** The video exports of recorded sessions (premium ADR-0014): made from the recordings page. */
+function Videos({ org, deletes }: { org: string; deletes: boolean }) {
+  const t = useT();
+  const fmt = useDateFormat();
+  const code = (c: string) => (EXPORT_CODES.has(c) ? `${t(`cc.vid.err.${c}` as Key)} (${c})` : c);
+  const exports = useRecordingExports(org);
+  const { remove } = useExportActions(org);
+  const list = exports.data?.pages.flatMap((p) => p.items) ?? [];
+  return (
+    <>
+      <div className="head">
+        <h2>{t('cc.videos')}</h2>
+      </div>
+      {exports.isError && <ErrorLine error={exports.error} />}
+      {remove.isError && <ErrorLine error={remove.error} />}
+      <div className="wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>{t('cc.vid.session')}</th>
+              <th>{t('cc.statusLabel')}</th>
+              <th>{t('cc.packMade')}</th>
+              <th className="num">{t('cc.vid.length')}</th>
+              <th>SHA-256</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {list.length === 0 && (
+              <tr>
+                <td colSpan={6} className="empty">
+                  {exports.isPending ? t('common.loading') : t('cc.vid.none')}
+                </td>
+              </tr>
+            )}
+            {list.map((x) => (
+              <tr key={x.id}>
+                <td>
+                  <Link to={`/admin/sessions/${x.connection_id}/recordings`}>
+                    {x.session.username ?? '?'} → {x.session.account ?? '?'}@{x.session.asset ?? '?'}
+                  </Link>
+                  <div className="f">
+                    #{x.channel}
+                    {x.session.started_at ? ` · ${fmt.dateTime(x.session.started_at)}` : ''}
+                    {x.idle_limit_seconds > 0 ? ` · ${t('cc.vid.short')}` : ''}
+                  </div>
+                </td>
+                <td>
+                  <ExportState x={x} />
+                  {x.error && <div className="f bad">{code(x.error)}</div>}
+                </td>
+                <td className="d">
+                  {fmt.stamp(x.ready_at ?? x.created_at)}
+                  <div className="f">
+                    {x.requested_by.name}
+                    {x.expires_at && x.status === 'ready' ? ` · ${t('cc.vid.until', { at: fmt.stamp(x.expires_at) })}` : ''}
+                  </div>
+                </td>
+                <td className="d num">
+                  {x.status === 'ready' && (
+                    <>
+                      {duration(new Date(0).toISOString(), new Date(x.duration_ms))}
+                      <div className="f">{size(x.size_bytes)}</div>
+                    </>
+                  )}
+                </td>
+                <td className="d mono">
+                  {x.sha256 && (
+                    <>
+                      <span title={x.sha256}>{x.sha256.slice(0, 16)}…</span> <CopyButton text={x.sha256} label={t('cc.copyDigest')} />
+                    </>
+                  )}
+                </td>
+                <td className="num">
+                  {x.status === 'ready' && (
+                    <a className="btn" href={exportContentURL(org, x.id)} download={`recording-export-${x.id.slice(0, 8)}.mp4`}>
+                      {t('cc.download')}
+                    </a>
+                  )}{' '}
+                  {deletes && x.status !== 'running' && x.status !== 'expired' && (
+                    <DeleteButton
+                      label={t('common.delete')}
+                      confirm={t('cc.vid.deleteConfirm')}
+                      busy={remove.isPending}
+                      onDelete={() => { remove.mutate(x.id); }}
+                    />
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {exports.hasNextPage && (
+          <p className="pad">
+            <button type="button" className="btn" disabled={exports.isFetchingNextPage} onClick={() => void exports.fetchNextPage()}>
+              {t('areq.more')}
+            </button>
+          </p>
+        )}
+      </div>
+    </>
+  );
+}
+
 /** Compliance (premium): the recertification campaigns and the evidence packs. */
 export function CompliancePage() {
   const t = useT();
@@ -776,7 +894,12 @@ export function CompliancePage() {
   const module = useCompliance();
   const entitled = module?.entitled ?? false;
   const manages = permissions.has('compliance:manage') && entitled;
-  const [tab, setTab] = useState<'campaigns' | 'evidence' | 'reports'>('campaigns');
+  // Whoever exports recordings sees the videos, even without reading compliance.
+  const reads = permissions.has('compliance:read') || permissions.has('compliance:manage');
+  const exporter = permissions.has('recordings:export');
+  const [params] = useSearchParams();
+  const [picked, setTab] = useState<'campaigns' | 'evidence' | 'reports' | 'videos'>(params.get('tab') === 'videos' ? 'videos' : 'campaigns');
+  const tab = reads ? picked : 'videos';
   const [creating, setCreating] = useState<string | null>(null);
   if (!module) return <Unavailable title="cc.title" />;
   const open = (c: Campaign) => { void navigate(`/admin/compliance/campaigns/${c.id}`); };
@@ -795,17 +918,24 @@ export function CompliancePage() {
       </div>
       <div className="pad">
         <p className="callout">{entitled ? t('cc.rule') : t('cc.readOnly')}</p>
-        <div className="seg-tabs" role="tablist" aria-label={t('cc.title')}>
-          <button type="button" role="tab" className="seg" aria-selected={tab === 'campaigns'} onClick={() => { setTab('campaigns'); }}>
-            {t('cc.campaigns')}
-          </button>
-          <button type="button" role="tab" className="seg" aria-selected={tab === 'evidence'} onClick={() => { setTab('evidence'); }}>
-            {t('cc.packs')}
-          </button>
-          <button type="button" role="tab" className="seg" aria-selected={tab === 'reports'} onClick={() => { setTab('reports'); }}>
-            {t('cc.reports')}
-          </button>
-        </div>
+        {reads && (
+          <div className="seg-tabs" role="tablist" aria-label={t('cc.title')}>
+            <button type="button" role="tab" className="seg" aria-selected={tab === 'campaigns'} onClick={() => { setTab('campaigns'); }}>
+              {t('cc.campaigns')}
+            </button>
+            <button type="button" role="tab" className="seg" aria-selected={tab === 'evidence'} onClick={() => { setTab('evidence'); }}>
+              {t('cc.packs')}
+            </button>
+            <button type="button" role="tab" className="seg" aria-selected={tab === 'reports'} onClick={() => { setTab('reports'); }}>
+              {t('cc.reports')}
+            </button>
+            {exporter && (
+              <button type="button" role="tab" className="seg" aria-selected={tab === 'videos'} onClick={() => { setTab('videos'); }}>
+                {t('cc.videos')}
+              </button>
+            )}
+          </div>
+        )}
       </div>
       {tab === 'campaigns' ? (
         <>
@@ -823,8 +953,10 @@ export function CompliancePage() {
         </>
       ) : tab === 'evidence' ? (
         <Evidence org={orgId} manages={manages} stops={permissions.has('compliance:manage')} />
-      ) : (
+      ) : tab === 'reports' ? (
         <Reports org={orgId} manages={manages} stops={permissions.has('compliance:manage')} />
+      ) : (
+        <Videos org={orgId} deletes={exporter} />
       )}
     </>
   );

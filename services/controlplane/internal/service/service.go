@@ -35,6 +35,7 @@ import (
 	"github.com/su2626/bastionos/libs/go/platform/version"
 	"github.com/su2626/bastionos/services/controlplane/internal/access"
 	"github.com/su2626/bastionos/services/controlplane/internal/api"
+	"github.com/su2626/bastionos/services/controlplane/internal/apitoken"
 	"github.com/su2626/bastionos/services/controlplane/internal/audit"
 	"github.com/su2626/bastionos/services/controlplane/internal/auth"
 	"github.com/su2626/bastionos/services/controlplane/internal/authz"
@@ -55,10 +56,12 @@ import (
 	"github.com/su2626/bastionos/services/controlplane/internal/modules"
 	"github.com/su2626/bastionos/services/controlplane/internal/panicmode"
 	"github.com/su2626/bastionos/services/controlplane/internal/radius"
+	"github.com/su2626/bastionos/services/controlplane/internal/signin"
 	"github.com/su2626/bastionos/services/controlplane/internal/sso"
 	"github.com/su2626/bastionos/services/controlplane/internal/store"
 	"github.com/su2626/bastionos/services/controlplane/internal/tasks"
 	"github.com/su2626/bastionos/services/controlplane/internal/updates"
+	"github.com/su2626/bastionos/services/controlplane/internal/usagereport"
 	"github.com/su2626/bastionos/services/controlplane/internal/vault"
 )
 
@@ -193,9 +196,12 @@ const Name = "controlplane"
 //   - BASTION_S3_*: object storage of session recordings (package
 //     objectstore, ADR-0010, ADR-0023); with OpenBao, recordings can be
 //     replayed. An "s3" readiness check follows the bucket.
-//   - BASTION_TRUSTED_PROXIES: comma-separated CIDRs of reverse proxies
-//     allowed to set X-Forwarded-For (client address for rate limiting and
-//     logs). Empty: the connection's peer address is used.
+//   - BASTION_TRUSTED_PROXIES: comma-separated CIDRs, addresses or host
+//     names of reverse proxies allowed to set X-Forwarded-For (client
+//     address for rate limiting, sign-in rules and logs). A name stands
+//     for the addresses it resolves to, looked up again every 10 seconds
+//     (the console's container in Compose). Empty: the connection's peer
+//     address is used.
 //   - BASTION_SSH_PUBLIC_HOST and BASTION_SSH_PUBLIC_PORT (default 22):
 //     where native SSH clients reach the SSH gateway, shown in the console's
 //     command; an empty host is the console's own host name.
@@ -224,6 +230,10 @@ const Name = "controlplane"
 //     reads BASTION_LATEST of the public installer (BASTION_LATEST_URL,
 //     https://, default updates.DefaultURL) to tell administrators a newer
 //     one is out (ADR-0107). false: no outbound call at all.
+//   - BASTION_USAGE_REPORT (default: BASTION_UPDATE_CHECK): with an
+//     Enterprise license, the license and three counts sent once a day to
+//     BASTION_CONTROL_CENTER_URL (https://, default
+//     usagereport.DefaultControlCenter) (ADR-0133).
 //   - BASTION_CONNECTION_LOST_AFTER (default 16m, 0 turns it off): an open
 //     connection no gateway has reported for that long is ended as
 //     gateway_lost (ADR-0039). Keep it above the gateways' control-plane
@@ -253,13 +263,20 @@ func setup(a *app.App, x ext.Extensions) error {
 	// BASTION_TARGET_DENY.
 	guard := targetguard.Setup(a.Config, a.Logger)
 	srv.Hypervisors = &hypervisor.Reader{Dial: guard.DialContext}
+	var proxyHosts []string
 	for _, c := range a.Config.List("TRUSTED_PROXIES") {
-		p, err := netip.ParsePrefix(c)
-		if err != nil {
-			a.Config.Fail("BASTION_TRUSTED_PROXIES: %q is not a CIDR", c)
-			continue
+		if p, err := netip.ParsePrefix(c); err == nil {
+			srv.TrustedProxies = append(srv.TrustedProxies, p.Masked())
+		} else if ip, err := netip.ParseAddr(c); err == nil {
+			srv.TrustedProxies = append(srv.TrustedProxies, netip.PrefixFrom(ip.Unmap(), ip.Unmap().BitLen()))
+		} else if api.ValidProxyHost(c) {
+			proxyHosts = append(proxyHosts, c)
+		} else {
+			a.Config.Fail("BASTION_TRUSTED_PROXIES: %q is not a CIDR, an address or a host name", c)
 		}
-		srv.TrustedProxies = append(srv.TrustedProxies, p.Masked())
+	}
+	if len(proxyHosts) > 0 {
+		srv.TrustedProxyHosts = &api.ProxyHosts{Names: proxyHosts}
 	}
 	srv.SSHPublicHost = a.Config.String("SSH_PUBLIC_HOST", "")
 	if srv.SSHPublicPort = a.Config.Int("SSH_PUBLIC_PORT", 22); srv.SSHPublicPort < 1 || srv.SSHPublicPort > 65535 {
@@ -317,6 +334,21 @@ func setup(a *app.App, x ext.Extensions) error {
 	srv.Updates = updates.New(srv.Version, updateURL, a.Config.Bool("UPDATE_CHECK", true))
 	srv.Updates.Log = a.Logger
 	a.Go(srv.Updates.Run)
+	// The usage report of an Enterprise installation (ADR-0133): once a
+	// day to the Control Center; off with the update check when the
+	// installation has no Internet access, unless set on its own.
+	controlCenter := a.Config.String("CONTROL_CENTER_URL", usagereport.DefaultControlCenter)
+	if err := usagereport.CheckURL(controlCenter); err != nil {
+		a.Config.Fail("BASTION_CONTROL_CENTER_URL: %s", err.Error())
+	}
+	usageEnabled := a.Config.Bool("USAGE_REPORT", a.Config.Bool("UPDATE_CHECK", true))
+	usage := usagereport.New(controlCenter, usageEnabled, func(ctx context.Context) (*usagereport.Report, error) {
+		if srv.License == nil {
+			return nil, nil
+		}
+		return srv.License.UsageReport(ctx, srv.Version)
+	})
+	usage.Log = a.Logger
 	authCfg := auth.LoadConfig(a.Config)
 	var db *store.DB
 	var svc *auth.Service
@@ -331,6 +363,7 @@ func setup(a *app.App, x ext.Extensions) error {
 		}
 		dir := iam.New(db)
 		srv.Auth, srv.Directory, srv.IAM = svc, dir, dir
+		srv.APITokens = apitoken.New(db)
 		az = authz.New(db)
 		srv.Authz, srv.Idempotency, srv.Audit = az, idempotency.New(db), audit.NewStore(db)
 		srv.Inventory = inventory.New(db)
@@ -342,12 +375,29 @@ func setup(a *app.App, x ext.Extensions) error {
 		recorder := tasks.New(db, a.Logger)
 		srv.Tasks = recorder
 		srv.Updates.Tasks = recorder
+		usage.Tasks = recorder
+		a.Go(usage.Run)
 		srv.Access = access.New(db)
 		srv.Access.Tasks = recorder
 		// Access policies that end within a week are announced once
 		// (ADR-0127).
 		policies := srv.Access
 		a.Go(func(ctx context.Context) { policies.AnnounceEndingEvery(ctx, a.Logger.WarnContext) })
+		// Sign-in rules (ADR-0137); BASTION_SIGN_IN_RULES=off ignores them,
+		// should they lock everyone out.
+		srv.SignIn = signin.New(db)
+		srv.SignIn.Tasks = recorder
+		switch a.Config.String("SIGN_IN_RULES", "on") {
+		case "on":
+		case "off":
+			srv.SignIn.Off = true
+			a.Logger.Warn("sign-in rules are ignored (BASTION_SIGN_IN_RULES=off): every sign-in is allowed")
+		default:
+			a.Config.Fail("BASTION_SIGN_IN_RULES: on or off")
+		}
+		svc.Rules = srv.SignIn
+		signIn := srv.SignIn
+		a.Go(func(ctx context.Context) { signIn.ExpireDueEvery(ctx, a.Logger.WarnContext) })
 		srv.CommandPolicies = commandpolicy.New(db)
 		srv.MaskingPolicies = maskpolicy.New(db)
 		a.Health.Register("database", func(ctx context.Context) error {
@@ -360,11 +410,30 @@ func setup(a *app.App, x ext.Extensions) error {
 			return db.RequireExtensionCurrent(ctx, x.Migrations)
 		})
 	}
-	var instances *leases.Store
-	if db != nil && !x.Replicas {
-		// One control plane serves in Community (ADR-0114).
-		instances = leases.New(db)
-		if err := keepLease(a, instances); err != nil {
+	var instances *leases.Policy
+	// The gateways' calls, which a control plane stepping down serves on
+	// for (ADR-0149).
+	calls := &gatewayCalls{}
+	if db != nil {
+		// One control plane serves in Community; in Enterprise, the
+		// license says how many (ADR-0114, ADR-0143).
+		instances = &leases.Policy{Store: leases.New(db), Mode: leaseMode(x, srv.Features)}
+		// "Test the failover" (ADR-0145): this instance gives its lease up
+		// and steps down; a standby takes over. Each request is read once:
+		// an instance that serves again (ADR-0149) does not hand over again.
+		handover := make(chan struct{}, 1)
+		srv.Handover = func() {
+			select {
+			case handover <- struct{}{}:
+			default:
+			}
+		}
+		srv.HABundled = a.Config.String("HA_BUNDLED", "") == "yes"
+		var onStandby func(context.Context)
+		if x.OnStandby != nil {
+			onStandby = func(ctx context.Context) { x.OnStandby(ctx, a, db) }
+		}
+		if err := keepLease(a, instances, handover, onStandby, calls); err != nil {
 			return err
 		}
 	}
@@ -471,6 +540,7 @@ func setup(a *app.App, x ext.Extensions) error {
 		a.Go(func(ctx context.Context) { conns.SweepLostEvery(ctx, lostAfter, a.Logger.WarnContext) })
 		// Command reviews nobody decided (ADR-0076).
 		a.Go(func(ctx context.Context) { conns.ExpireReviewsEvery(ctx, a.Logger.WarnContext) })
+		a.Go(func(ctx context.Context) { conns.ExpireConnReviewsEvery(ctx, a.Logger.WarnContext) })
 		// Session recordings (EP-SSH-04, ADR-0023): replay needs the bucket
 		// and OpenBao.
 		objects, err := objectstore.Setup(a)
@@ -522,16 +592,18 @@ func setup(a *app.App, x ext.Extensions) error {
 		if db != nil {
 			// Gateways authenticate users and get connections here (EP-SSH-01).
 			(&gatewayapi.Handler{Auth: svc, MFA: srv.MFA, Connect: srv.Connections, Authz: srv.Authz, Connectors: srv.Inventory,
-				Relays: srv.Inventory, LossLimit: srv.Panic.GatewayLossLimit, Leases: gatewayLeases(instances), Log: a.Logger}).Register(internal)
+				Relays: srv.Inventory, LossLimit: srv.Panic.GatewayLossLimit, Leases: gatewayLeases(instances), Log: a.Logger,
+				SignIn: srv.SignIn}).Register(internal)
 			// Premium modules grant access and read what their rules name
 			// here (ADR-0075).
 			(&moduleapi.Handler{DB: db, Access: srv.Access, License: entitlements{srv.License}, Log: a.Logger,
-				Rotations: srv.Connections, Authz: srv.Authz, Inventory: srv.Inventory, Panic: srv.Panic, Roles: srv.Authz,
+				Rotations: srv.Connections, Scans: srv.Connections, Authz: srv.Authz, Inventory: srv.Inventory, Panic: srv.Panic, Roles: srv.Authz,
 				Version: srv.Version, Health: func(ctx context.Context) (string, map[string]string, bool) { return srv.Health(ctx) },
-				LicenseState: licenseSummary(srv.License), Secrets: moduleSecrets(kv), PublicURL: publicURL}).Register(internal)
+				LicenseState: licenseSummary(srv.License), Secrets: moduleSecrets(kv), PublicURL: publicURL,
+				Recordings: srv.Connections, Scopes: srv.Authz}).Register(internal)
 		}
 		addr := a.Config.String("INTERNAL_ADDR", ":8443")
-		if err := mtls.ServeInternal(a, src, addr, internal, mtls.SSHGateway, mtls.DBGateway, mtls.Entry, mtls.Module); err != nil {
+		if err := mtls.ServeInternal(a, src, addr, calls.wrap(internal), mtls.SSHGateway, mtls.DBGateway, mtls.Entry, mtls.Module); err != nil {
 			return err
 		}
 	}
@@ -561,22 +633,112 @@ func setup(a *app.App, x ext.Extensions) error {
 }
 
 // keepLease takes the control plane's instance lease and keeps it while
-// it serves (ADR-0114): a second control plane waits for the first one's
-// to expire, then fails.
-func keepLease(a *app.App, s *leases.Store) error {
-	holder := instanceName()
-	k := lease.Keeper{Log: a.Logger,
-		Take:    func(ctx context.Context) error { return s.Take(ctx, leases.KindControlPlane, holder) },
-		Release: func(ctx context.Context) error { return s.Release(ctx, leases.KindControlPlane, holder) }}
+// it serves (ADR-0114, ADR-0143): a second control plane waits for the
+// first one's to expire, then fails, or waits on standby; one that loses
+// its lease steps down.
+//
+// A control plane that steps down on a named machine (BASTION_NODE) serves
+// on while the gateways of its machine still call it, for the sessions
+// they hold until these end, and serves again as the active one if its
+// lease comes back meanwhile (ADR-0149).
+func keepLease(a *app.App, p *leases.Policy, handover <-chan struct{}, onStandby func(context.Context), calls *gatewayCalls) error {
+	holder, err := holderName(a)
+	if err != nil {
+		return err
+	}
+	node := lease.NodeOf(holder)
+	standby := a.ServeStandby
+	if onStandby != nil {
+		// The build's work while standing by, stopped at take-over.
+		standby = func() func() {
+			stop := a.ServeStandby()
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() { defer close(done); onStandby(ctx) }()
+			return func() { cancel(); <-done; stop() }
+		}
+	}
+	k := lease.Keeper{Log: a.Logger, Standby: standby, Handover: handover,
+		Take:    func(ctx context.Context) error { return p.Take(ctx, leases.KindControlPlane, holder) },
+		Release: func(ctx context.Context) error { return p.Release(ctx, leases.KindControlPlane, holder) }}
 	if err := k.Acquire(context.Background()); err != nil {
 		return err
 	}
-	a.Go(func(ctx context.Context) {
-		if err := k.Run(ctx); err != nil {
-			a.Fail(err)
+	if node == "" {
+		a.Go(func(ctx context.Context) {
+			if err := k.Run(ctx); err != nil {
+				a.StepDown(err)
+			}
+		})
+		return nil
+	}
+	var stepping atomic.Bool
+	a.OnDrain(func(ctx context.Context) {
+		if !stepping.Load() {
+			return // a shutdown: the gateways stop with the machine
 		}
+		a.Logger.Info("serving the gateways of this machine until their sessions end")
+		t := time.NewTicker(5 * time.Second)
+		defer t.Stop()
+		for !calls.quiet(gatewayQuiet) {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+		}
+		a.Logger.Info("the gateways of this machine hold no session any more")
+	})
+	a.Go(func(ctx context.Context) {
+		// The instance that took over holds the lease within its TTL.
+		k.Keep(ctx, lease.TTL, func(err error) { stepping.Store(true); a.StepDown(err) },
+			func() { stepping.Store(false); a.Resume() })
 	})
 	return nil
+}
+
+// gatewayQuiet is how long the gateways of a machine have not called its
+// control plane, but for their leases, once they hold no session: they
+// report each open connection every few seconds, and their site links
+// every 30 s.
+const gatewayQuiet = 45 * time.Second
+
+// gatewayCalls is when a gateway last called the internal API, but for
+// its lease (ADR-0149).
+type gatewayCalls struct{ last atomic.Int64 }
+
+func (g *gatewayCalls) wrap(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, gatewayapi.Prefix+"/") && r.URL.Path != gatewayapi.LeasePath {
+			g.last.Store(time.Now().UnixNano())
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+// quiet reports whether no gateway called for d.
+func (g *gatewayCalls) quiet(d time.Duration) bool {
+	return time.Since(time.Unix(0, g.last.Load())) >= d
+}
+
+// leaseMode is how many instances of each service serve (ADR-0143): one
+// in the Community build; in the Enterprise build, as its LeaseMode reads
+// the license.
+func leaseMode(x ext.Extensions, features api.FeatureGate) func(ctx context.Context) (leases.Mode, error) {
+	if !x.Replicas || x.LeaseMode == nil || features == nil {
+		return nil
+	}
+	return x.LeaseMode(features)
+}
+
+// holderName names this process as a lease holder: BASTION_NODE, the
+// machine it runs on, when set (ADR-0143), then instanceName.
+func holderName(a *app.App) (string, error) {
+	node := a.Config.String("NODE", "")
+	if node != "" && !lease.ValidNode(node) {
+		return "", errors.New("BASTION_NODE: 1 to 63 lowercase letters, digits, '-' and '.'")
+	}
+	return lease.Holder(node, instanceName()), nil
 }
 
 // instanceName names this process among the instances of its service:
@@ -588,12 +750,13 @@ func instanceName() string {
 	return host + "/" + hex.EncodeToString(b[:])
 }
 
-// gatewayLeases is nil, every gateway instance served, when s is.
-func gatewayLeases(s *leases.Store) gatewayapi.Leases {
-	if s == nil {
+// gatewayLeases is nil, every gateway instance served, when p is: no
+// database.
+func gatewayLeases(p *leases.Policy) gatewayapi.Leases {
+	if p == nil {
 		return nil
 	}
-	return s
+	return p
 }
 
 // publicHost reports whether h is empty or a DNS name or IP address the

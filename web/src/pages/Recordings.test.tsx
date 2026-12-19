@@ -122,6 +122,36 @@ describe('recordings', () => {
     expect(screen.queryByRole('link', { name: /enregistrements/ })).not.toBeInTheDocument();
   });
 
+  it('asks a video of a stored channel, for exporters with Compliance Center', async () => {
+    const calls = server([...auditor, 'recordings:export'], [
+      on('GET', `${base}/modules`, () => ({ status: 200, body: { items: [{ id: 'compliance-center', entitled: true, configured: true }] } })),
+      on('GET', `${base}/connections/${connId}/recordings`, () => ({ status: 200, body: { items: [rec(1, 'stored'), rec(2, 'failed')] } })),
+      on('POST', `${base}/recording-exports`, () => ({ status: 202, body: { id: '0193a9b0-0000-7000-8000-0000000f0001', status: 'queued' } })),
+    ]);
+    const user = userEvent.setup();
+    renderApp(`/admin/sessions/${connId}/recordings`);
+    const failed = (await screen.findByText('#2')).closest('tr') as HTMLElement;
+    expect(within(failed).queryByRole('button')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('checkbox', { name: /raccourcir les pauses/ }));
+    await user.click(await screen.findByRole('button', { name: 'exporter le canal 1 en vidéo' }));
+    expect(await screen.findByRole('button', { name: 'exporter le canal 1 en vidéo' })).toHaveTextContent('vidéo demandée');
+    const post = calls.find((c) => c.method === 'POST' && c.path.endsWith('/recording-exports'));
+    expect(post?.body).toMatchObject({ connection_id: connId, channel: 1, idle_limit_seconds: 3 });
+    expect(screen.getByRole('link', { name: 'voir les vidéos' })).toHaveAttribute('href', '/admin/compliance?tab=videos');
+    // Nothing is replayed to make it: the module reads the recording, audited.
+    expect(calls.some((c) => c.path.endsWith('/recordings/1'))).toBe(false);
+  });
+
+  it('offers no video without the permission', async () => {
+    server(auditor, [
+      on('GET', `${base}/modules`, () => ({ status: 200, body: { items: [{ id: 'compliance-center', entitled: true, configured: true }] } })),
+      on('GET', `${base}/connections/${connId}/recordings`, () => ({ status: 200, body: { items: [rec(1, 'stored')] } })),
+    ]);
+    renderApp(`/admin/sessions/${connId}/recordings`);
+    await screen.findByRole('button', { name: 'rejouer le canal 1' });
+    expect(screen.queryByRole('button', { name: /en vidéo/ })).not.toBeInTheDocument();
+  });
+
   it('replays a channel only when asked', async () => {
     const calls = server(auditor, [
       on('GET', `${base}/connections/${connId}/recordings`, () => ({ status: 200, body: { items: [rec(1, 'stored'), rec(2, 'failed'), rec(4, 'purged')] } })),

@@ -35,5 +35,11 @@ export default defineConfig(({ mode }) => ({
     globals: true,
     setupFiles: ['./src/test-setup.ts'],
     restoreMocks: true,
+    // The interface tests type whole forms with user-event, which is slow on
+    // the CI runners when several jobs share the machine: 5 s was too short
+    // there. In CI, a longer limit and fewer workers; locally, the defaults.
+    ...(process.env.CI
+      ? { testTimeout: 30_000, hookTimeout: 30_000, maxWorkers: 2 }
+      : {}),
   },
 }));

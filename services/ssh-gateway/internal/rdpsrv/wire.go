@@ -7,11 +7,12 @@
 // capability exchange and finalization, then fast-path bitmap and pointer
 // updates out and keyboard and mouse input in ([MS-RDPBCGR]).
 //
-// It draws nothing itself and opens no channel: what the screen shows is
-// given to it as an image, and what the user types is returned as events.
-// Static virtual channels the client asks for are joined, and whatever the
-// client sends on them is dropped: the server never starts the channels'
-// protocols, so no drive, printer, audio or clipboard is redirected.
+// It draws nothing itself: what the screen shows is given to it as an
+// image, and what the user types is returned as events. Static virtual
+// channels the client asks for are joined; their messages are returned
+// whole as Channel events and sent with SendChannel. The caller speaks the
+// channels' protocols it allows (clipboard, drives: ADR-0135); on the
+// others nothing is ever sent, so nothing is redirected.
 package rdpsrv
 
 import (

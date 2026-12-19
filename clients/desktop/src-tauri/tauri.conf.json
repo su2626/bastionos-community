@@ -1,0 +1,46 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "BastionOS",
+  "mainBinaryName": "bastionos-client",
+  "version": "0.1.0",
+  "identifier": "com.bastion-os.client",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost",
+      "freezePrototype": true
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "msi", "dmg", "app", "deb", "rpm", "appimage"],
+    "publisher": "Lefeuvre IT Systems",
+    "copyright": "Copyright (c) 2026 Lefeuvre IT Systems",
+    "category": "Utility",
+    "shortDescription": "BastionOS client",
+    "longDescription": "The BastionOS console in a window of its own, and the user's own programs (PuTTY, mstsc, WinSCP, DBeaver...) opened through the bastion.",
+    "homepage": "https://bastion-os.com",
+    "license": "AGPL-3.0-only",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "macOS": {
+      "signingIdentity": "-",
+      "minimumSystemVersion": "11.0"
+    },
+    "windows": {
+      "nsis": { "installMode": "currentUser", "languages": ["English", "French", "German", "Italian", "Spanish", "Portuguese"] },
+      "wix": { "language": ["en-US", "fr-FR", "de-DE", "it-IT", "es-ES", "pt-PT"] }
+    },
+    "linux": {
+      "deb": { "depends": [] }
+    }
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": { "schemes": ["bastionos"] }
+    }
+  }
+}

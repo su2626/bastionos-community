@@ -40,7 +40,7 @@ describe('console rail', () => {
     renderApp('/');
     await screen.findByRole('heading', { name: 'Mes accès' });
     expect(within(nav()).queryByRole('group', { name: 'espaces' })).not.toBeInTheDocument();
-    expect(codes()).toEqual(['ACC', 'TRM', 'BDD', 'ADH', 'PRT', 'VAL', 'PAR']);
+    expect(codes()).toEqual(['ACC', 'TRM', 'BDD', 'ADH', 'PRT', 'APP', 'VAL', 'COX', 'PAR']);
     expect(within(nav()).getByRole('link', { name: /terminal/ })).toHaveAttribute('target', '_blank');
   });
 
@@ -85,9 +85,9 @@ describe('console rail', () => {
 
     await user.click(within(nav()).getByRole('button', { name: 'AUD' }));
     await waitFor(() => {
-      expect(codes()).toEqual(['SES', 'CDE', 'JRN', 'PAR']);
+      expect(codes()).toEqual(['TDB', 'SES', 'CDE', 'TRF', 'LOG', 'CHG', 'ACS', 'JRN', 'PAR']);
     });
-    expect(within(nav()).getByRole('link', { name: /direct/ })).toHaveClass('active');
+    expect(within(nav()).getByRole('link', { name: /tableau/ })).toHaveClass('active');
 
     // The settings belong to every space: the last one opened stays.
     await user.click(within(nav()).getByRole('link', { name: /réglages/ }));
@@ -140,7 +140,7 @@ describe('classic menu', () => {
     expect(within(list).getAllByRole('button').map((b) => b.querySelector('b')?.textContent)).toEqual(['Espace de travail', 'Console', 'Audit']);
     await user.click(within(list).getByRole('button', { name: /Audit/ }));
     await waitFor(() => {
-      expect(within(nav()).getAllByRole('link').map((a) => a.textContent)).toEqual(['Sessions', 'Commandes', 'Journal d’audit', 'Paramètres']);
+      expect(within(nav()).getAllByRole('link').map((a) => a.textContent)).toEqual(['Tableau de bord d’audit', 'Sessions', 'Commandes', 'Transferts de fichiers', 'Connexions à BastionOS', 'Changements d’admin', 'Accès et demandes', 'Journal d’audit', 'Paramètres']);
     });
     expect(screen.queryByRole('list', { name: 'espaces' })).not.toBeInTheDocument();
 

@@ -48,6 +48,8 @@ const state = {
   accounts: [...D.accounts],
   connections: [...D.connections],
   terminated: new Set<string>(),
+  apiTokens: D.apiTokens(),
+  reviews: demoReviews(),
 };
 
 function page<T>(items: T[], r: Req, match?: (x: T, q: string) => boolean) {
@@ -79,6 +81,41 @@ const banner =
     ? 'Démonstration : données fictives, tout se passe dans votre navigateur. Aucune connexion n’est réelle.'
     : 'Demo: fictitious data, everything runs in your browser. No connection is real.';
 
+/** Who holds which role in the demo organization (one user or one group each). */
+const BINDINGS: { role: string; user_id?: string; group_id?: string }[] = [
+  { role: 'org_admin', user_id: D.me.id },
+  { role: 'org_operator', group_id: D.groups[0]!.id },
+  { role: 'org_auditor', user_id: D.users[6]!.id },
+  { role: 'org_supervisor', user_id: D.users[2]!.id },
+];
+
+/** The permissions a custom role may hold, in the control plane's order (authz/custom.go). */
+const ASSIGNABLE = [
+  'organization:update', 'members:read', 'members:write', 'groups:read', 'groups:write', 'roles:read',
+  'assets:read', 'assets:write', 'accounts:read', 'accounts:write', 'secrets:write', 'secrets:export',
+  'policies:read', 'policies:write', 'sessions:read', 'sessions:terminate', 'sessions:monitor', 'recordings:read', 'recordings:export',
+  'audit:read', 'directories:read', 'identity_providers:read', 'panic:freeze', 'panic:lift',
+  'access_requests:read', 'access_requests:configure', 'compliance:read', 'compliance:manage', 'security:read', 'security:manage',
+];
+
+/** What each built-in role grants in an organization (authz/authz.go). */
+const BUILT_IN: Record<string, string[]> = {
+  org_admin: ['organization:read', ...ASSIGNABLE, 'roles:write', 'directories:write', 'identity_providers:write'],
+  org_auditor: ['organization:read', 'members:read', 'groups:read', 'roles:read', 'audit:read', 'assets:read', 'accounts:read', 'policies:read', 'sessions:read', 'recordings:read', 'directories:read', 'identity_providers:read', 'access_requests:read', 'compliance:read', 'security:read'],
+  org_operator: ['organization:read', 'assets:read', 'assets:write', 'accounts:read', 'accounts:write', 'secrets:write'],
+  org_access_manager: ['organization:read', 'members:read', 'groups:read', 'groups:write', 'assets:read', 'accounts:read', 'policies:read', 'policies:write', 'access_requests:read', 'access_requests:configure', 'compliance:read', 'compliance:manage'],
+  org_supervisor: ['organization:read', 'members:read', 'assets:read', 'sessions:read', 'sessions:terminate', 'sessions:monitor', 'recordings:read', 'security:read'],
+  org_responder: ['organization:read', 'members:read', 'assets:read', 'panic:freeze', 'security:read', 'security:manage'],
+};
+
+/** A user's organizations with their roles, direct and through their groups. */
+function userOrganizations(user: string) {
+  const groups = Object.entries(D.groupMembers).filter(([, ids]) => ids.includes(user)).map(([g]) => g);
+  const roles = BINDINGS.filter((b) => b.user_id === user).map((b) => b.role);
+  const groupRoles = BINDINGS.filter((b) => b.group_id && groups.includes(b.group_id)).map((b) => b.role);
+  return [{ organization: D.orgs[1], roles, group_roles: groupRoles, custom_roles: [], group_custom_roles: [] }];
+}
+
 const ORG = '[^/]+';
 const routes: [string, RegExp, Handler][] = [
   ['GET', /^\/system\/health$/, () => ({ service: 'controlplane', version: '1.1.0', status: 'ready', checks: { postgres: 'ok', openbao: 'ok', audit: 'ok', ssh_gateway: 'ok' } })],
@@ -93,6 +130,29 @@ const routes: [string, RegExp, Handler][] = [
   }],
   ['GET', /^\/auth\/sso\/providers$/, () => ({ items: [] })],
   ['GET', /^\/me\/preferences$/, () => state.prefs],
+  // API tokens (ADR-0141): the demo shows a token once, never a real one.
+  ['GET', /^\/api-token-presets$/, () => D.API_TOKEN_PRESETS],
+  ['GET', /^\/me\/api-tokens$/, () => ({ items: state.apiTokens.filter((t) => t.user_id === D.me.id) })],
+  ['GET', /^\/api-tokens$/, () => ({ items: state.apiTokens })],
+  ['POST', /^\/me\/api-tokens$/, (r) => {
+    const prefix = 'Zk4pR7wN';
+    const preset = String(r.body.preset);
+    const t = {
+      id: uuid(), user_id: D.me.id, username: D.me.username, name: String(r.body.name), prefix, preset,
+      permissions: preset === 'custom' ? (r.body.permissions as string[]) : (D.API_TOKEN_PRESETS.presets.find((p) => p.name === preset)?.permissions ?? []),
+      ...(typeof r.body.org_id === 'string' ? { org_id: r.body.org_id } : {}),
+      created_at: D.iso(Date.now()), expires_at: String(r.body.expires_at), status: 'active',
+    };
+    state.apiTokens.unshift(t);
+    return { token: t, secret: `bos_${prefix}DemoOnlyNotARealTokenDemoOnlyNotA` };
+  }],
+  ['DELETE', /^\/(?:me\/)?api-tokens\/([^/]+)$/, (r) => {
+    const t = state.apiTokens.find((x) => x.id === r.m[1]);
+    if (!t || t.status !== 'active') return problem(404, 'NOT_FOUND', 'Not found');
+    t.status = 'revoked';
+    t.revoked_at = D.iso(Date.now());
+    return undefined;
+  }],
   ['PATCH', /^\/me\/preferences$/, (r) => {
     Object.assign(state.prefs, r.body);
     try {
@@ -143,6 +203,17 @@ const routes: [string, RegExp, Handler][] = [
   }],
   ['GET', new RegExp(`^/orgs/${ORG}/ssh-ca$`), () => D.sshCA],
   ['POST', new RegExp(`^/orgs/${ORG}/ssh-ca$`), () => D.sshCA],
+  // Assets in CSV (ADR-0131): the demo says what each line would do and changes nothing.
+  ['POST', new RegExp(`^/orgs/${ORG}/asset-csv$`), (r) => {
+    const lines = (typeof r.body.csv === 'string' ? r.body.csv : '').split(/\r?\n/).slice(1);
+    const rows = lines.flatMap((l, i) => {
+      const name = l.split(/[;,]/)[0]?.trim() ?? '';
+      if (name === '') return [];
+      const known = state.assets.some((a) => a.name.toLowerCase() === name.toLowerCase());
+      return [{ line: i + 2, name, action: known ? (r.body.update_existing ? 'unchanged' : 'skip') : 'create' }];
+    });
+    return { dry_run: true, rows, new_nodes: [] };
+  }],
   ['POST', new RegExp(`^/orgs/${ORG}/hypervisor-imports/preview$`), (r) => ({ machines: D.hypervisorMachines(r.body.kind === 'vmware' ? 'vmware' : 'proxmox') })],
   ['POST', new RegExp(`^/orgs/${ORG}/hypervisor-imports$`), (r) => {
     const machines = (r.body.machines ?? []) as { key: string; name: string; address: string; platform: string; description?: string }[];
@@ -167,6 +238,17 @@ const routes: [string, RegExp, Handler][] = [
     const platforms: Record<string, number> = {};
     for (const a of all) platforms[a.platform] = (platforms[a.platform] ?? 0) + 1;
     return { items, total: items.length, platforms, nodes: D.myTargets().nodes, truncated: false, ssh_gateway: { host: 'bastion.demo.invalid', port: 2222 } };
+  }],
+  ['GET', new RegExp(`^/orgs/${ORG}/members/([^/]+)/access$`), (r) => {
+    // The demo's rules: the first allow grants everything; another member than the
+    // signed-in one sees every other asset, so that the panels differ.
+    const rule = D.accessPolicies.find((p) => p.effect === 'allow')?.id;
+    const q = (r.params.get('q') ?? '').toLowerCase();
+    const items = D.myAccessItems()
+      .filter((_, i) => r.m[1] === D.me.id || i % 2 === 0)
+      .filter((a) => !q || a.name.includes(q) || a.address.includes(q))
+      .map((a) => ({ ...a, access: a.access.map((p) => ({ ...p, accounts: p.accounts.map((c) => ({ ...c, policy_ids: rule ? [rule] : [] })) })) }));
+    return { items, total: items.length, platforms: {}, nodes: [], truncated: false, ssh_gateway: { host: 'bastion.demo.invalid', port: 2222 } };
   }],
   ['GET', new RegExp(`^/orgs/${ORG}/my-targets$`), () => D.myTargets()],
   ['POST', new RegExp(`^/orgs/${ORG}/terminal-tickets$`), (r) => {
@@ -206,7 +288,8 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', new RegExp(`^/orgs/${ORG}/connections/([^/]+)/commands$`), (r) => ({ items: D.commands.filter((c) => c.connection_id === r.m[1]) })],
   ['GET', new RegExp(`^/orgs/${ORG}/commands$`), (r) => {
     const q = (r.params.get('q') ?? r.params.get('command') ?? '').toLowerCase();
-    const items = q ? D.commands.filter((c) => c.command.toLowerCase().includes(q)) : D.commands;
+    const cast = r.params.get('broadcast') ?? '';
+    const items = D.commands.filter((c) => (!q || c.command.toLowerCase().includes(q)) && (!cast || c.broadcast === cast));
     return { items, total: items.length, total_exact: true };
   }],
   ['GET', new RegExp(`^/orgs/${ORG}/recording-search$`), (r) => {
@@ -247,8 +330,56 @@ const routes: [string, RegExp, Handler][] = [
     let items = D.auditEvents();
     const schema = r.params.get('schema');
     if (schema) items = items.filter((e) => e.envelope.schema.startsWith(schema.replace(/\*$/, '')));
+    // The server's categories (audit.categories), by schema prefix.
+    const cats: Record<string, string[]> = {
+      auth: ['auth.'], admin: ['admin.'], access: ['access.', 'access_workflow.'], session: ['session.started', 'session.ended', 'session.terminated'],
+      command: ['session.command'], transfer: ['transfer.'], recording: ['recording.'],
+    };
+    const cat = cats[r.params.get('category') ?? ''];
+    if (cat) items = items.filter((e) => cat.some((p) => e.envelope.schema.startsWith(`bastionos.audit.${p}`)));
+    const outcome = r.params.get('outcome');
+    if (outcome) items = items.filter((e) => e.envelope.outcome === outcome);
+    const actor = r.params.get('actor');
+    if (actor) items = items.filter((e) => (e.envelope.actor as { id?: string }).id === actor);
     const limit = Number(r.params.get('limit') ?? '0');
     return { items: limit > 0 ? items.slice(0, limit) : items };
+  }],
+  ['GET', new RegExp(`^/orgs/${ORG}/audit-summary$`), (r) => {
+    const days = Number(r.params.get('days') ?? '7');
+    const zero = () => ({ sessions: 0, commands: 0, commands_refused: 0, transfers: 0, access_denied: 0, logins: 0, logins_failed: 0, admin_changes: 0, events: 0 });
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    start.setDate(start.getDate() - (days - 1));
+    const out = Array.from({ length: days }, (_, i) => {
+      const d = new Date(start);
+      d.setDate(d.getDate() + i);
+      return { day: `${String(d.getFullYear())}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`, ...zero() };
+    });
+    const totals = zero();
+    const top = new Map<string, { id: string; display: string; sessions: number; commands_refused: number }>();
+    for (const e of D.auditEvents()) {
+      const at = new Date(e.envelope.time);
+      const i = Math.floor((at.getTime() - start.getTime()) / 86_400_000);
+      const day = out[i];
+      if (!day) continue;
+      const k = e.envelope.schema.replace(/^bastionos\.audit\./, '').replace(/\/v\d+$/, '');
+      const failed = e.envelope.outcome === 'failure';
+      const bump = (key: keyof ReturnType<typeof zero>) => { day[key]++; totals[key]++; };
+      bump('events');
+      const a = e.envelope.actor as { id?: string; display?: string };
+      const who = a.id ? { id: a.id, display: a.display ?? a.id } : undefined;
+      const row = who ? (top.get(who.id) ?? { id: who.id, display: who.display, sessions: 0, commands_refused: 0 }) : undefined;
+      if (k === 'session.started') { bump('sessions'); if (row) row.sessions++; }
+      if (k === 'session.command') { bump('commands'); if (failed) { bump('commands_refused'); if (row) row.commands_refused++; } }
+      if (k.startsWith('transfer.')) bump('transfers');
+      if (k === 'access.decision' && failed) bump('access_denied');
+      if (k === 'auth.login.succeeded') bump('logins');
+      if (k === 'auth.login.failed') bump('logins_failed');
+      if (k === 'admin.change') bump('admin_changes');
+      if (row && who) top.set(who.id, row);
+    }
+    const top_users = [...top.values()].filter((u) => u.sessions > 0).sort((a, b) => b.sessions - a.sessions).slice(0, 6);
+    return { days: out, totals, top_users };
   }],
   ['GET', new RegExp(`^/orgs/${ORG}/audit-integrity$`), () => {
     const n = D.auditEvents().length;
@@ -258,17 +389,15 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', new RegExp(`^/orgs/${ORG}/members/([^/]+)$`), (r) => D.users.find((u) => u.id === r.m[1]) ?? problem(404, 'NOT_FOUND', 'Not found')],
   ['GET', /^\/users$/, (r) => page(D.users, r, (u, q) => u.username.includes(q) || u.display_name.toLowerCase().includes(q))],
   ['GET', /^\/users\/([^/]+)$/, (r) => D.users.find((u) => u.id === r.m[1]) ?? problem(404, 'NOT_FOUND', 'Not found')],
-  ['GET', /^\/users\/([^/]+)\/organizations$/, () => ({ items: [D.orgs[1]] })],
+  ['GET', /^\/users\/([^/]+)\/organizations$/, (r) => ({ items: userOrganizations(r.m[1] ?? '') })],
   ['GET', new RegExp(`^/orgs/${ORG}/groups$`), (r) => page(D.groups, r, (g, q) => g.name.includes(q))],
   ['GET', new RegExp(`^/orgs/${ORG}/groups/([^/]+)$`), (r) => D.groups.find((g) => g.id === r.m[1]) ?? problem(404, 'NOT_FOUND', 'Not found')],
   ['GET', new RegExp(`^/orgs/${ORG}/groups/([^/]+)/members$`), (r) => ({ items: (D.groupMembers[r.m[1] ?? ''] ?? []).map((user_id) => ({ user_id, source: 'manual', created_at: D.iso(Date.now() - 60 * 86_400_000) })) })],
-  ['GET', new RegExp(`^/orgs/${ORG}/role-bindings$`), () => ({
-    items: [
-      { id: uuid(), org_id: D.ORG, role: 'org_admin', user_id: D.me.id },
-      { id: uuid(), org_id: D.ORG, role: 'org_operator', group_id: D.groups[0]!.id },
-      { id: uuid(), org_id: D.ORG, role: 'org_auditor', user_id: D.users[6]!.id },
-      { id: uuid(), org_id: D.ORG, role: 'org_supervisor', user_id: D.users[2]!.id },
-    ],
+  ['GET', new RegExp(`^/orgs/${ORG}/role-bindings$`), () => ({ items: BINDINGS.map((b) => ({ id: uuid(), org_id: D.ORG, ...b })) })],
+  ['GET', new RegExp(`^/orgs/${ORG}/roles$`), () => ({
+    items: [],
+    assignable_permissions: ASSIGNABLE,
+    built_in: Object.entries(BUILT_IN).map(([role, permissions]) => ({ role, permissions, bindings: BINDINGS.filter((b) => b.role === role).length })),
   })],
   ['GET', new RegExp(`^/orgs/${ORG}/access-policies$`), (r) => page(D.accessPolicies, r, (p, q) => p.name.includes(q))],
   ['GET', new RegExp(`^/orgs/${ORG}/access-policies/([^/]+)$`), (r) => D.accessPolicies.find((p) => p.id === r.m[1]) ?? problem(404, 'NOT_FOUND', 'Not found')],
@@ -276,6 +405,17 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', new RegExp(`^/orgs/${ORG}/command-policies/([^/]+)$`), (r) => D.commandPolicies.find((p) => p.id === r.m[1]) ?? problem(404, 'NOT_FOUND', 'Not found')],
   ['GET', new RegExp(`^/orgs/${ORG}/masking-policies$`), () => ({ items: D.maskingPolicies })],
   ['GET', /^\/installation\/settings$/, () => ({ gateway_loss_limit_seconds: 300, openbao_seal_allowed: true, openbao_configured: true, openbao_seal_permitted: true })],
+  ['GET', new RegExp(`^/orgs/${ORG}/(command|connection)-reviews$`), (r) => {
+    const view = r.params.get('view');
+    const items = state.reviews.filter((x) => x.kind === r.m[1] && (view !== 'to_review' || x.status === 'pending')).map(withoutKind);
+    return { items };
+  }],
+  ['POST', new RegExp(`^/orgs/${ORG}/(command|connection)-reviews/([^/]+)/(approve|deny)$`), (r) => {
+    const x = state.reviews.find((y) => y.id === r.m[2]);
+    if (!x) return problem(404, 'NOT_FOUND', 'Not found');
+    Object.assign(x, { status: r.m[3] === 'approve' ? 'approved' : 'denied', decided_at: D.iso(Date.now()), decided_by: D.me.id, decided_by_username: D.me.username, comment: typeof r.body.comment === 'string' ? r.body.comment : '', may_decide: false });
+    return withoutKind(x);
+  }],
   ['GET', new RegExp(`^/orgs/${ORG}/access-requests$`), (r) => {
     const status = r.params.get('status');
     const view = r.params.get('view');
@@ -288,6 +428,8 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', new RegExp(`^/orgs/${ORG}/access-requests/([^/]+)$`), (r) => E.accessRequests.find((x) => x.id === r.m[1]) ?? problem(404, 'NOT_FOUND', 'Not found')],
   ['GET', new RegExp(`^/orgs/${ORG}/access-request-targets$`), (r) => page(state.accounts.filter((a) => a.privileged).map((a) => ({ id: a.id, username: a.username, asset_id: a.asset_id, asset_name: a.asset_name, protocols: ['ssh'] })), r, (a, q) => a.asset_name.includes(q) || a.username.toLowerCase().includes(q))],
   ['GET', new RegExp(`^/orgs/${ORG}/approval-workflows$`), () => ({ items: [E.workflow] })],
+  ['GET', new RegExp(`^/orgs/${ORG}/approval-workflows/[^/]+/versions$`), () => ({ items: E.workflowVersions })],
+  ['POST', new RegExp(`^/orgs/${ORG}/approval-workflows/[^/]+/simulate$`), () => E.workflowTry],
   ['GET', new RegExp(`^/orgs/${ORG}/access-notification-channels$`), () => ({ items: E.notificationChannels })],
   ['GET', new RegExp(`^/orgs/${ORG}/rotation-schedules$`), () => ({ items: E.rotationSchedules })],
   ['GET', new RegExp(`^/orgs/${ORG}/rotation-runs$`), () => ({ items: E.rotationRuns })],
@@ -301,6 +443,20 @@ const routes: [string, RegExp, Handler][] = [
     return page(items, r, (x, q) => x.name.includes(q) || x.address.includes(q));
   }],
   ['GET', new RegExp(`^/orgs/${ORG}/discovery-syncs$`), () => ({ items: E.discoverySyncs })],
+  ['GET', new RegExp(`^/orgs/${ORG}/account-discovery-jobs$`), () => ({ items: E.accountJobs })],
+  ['GET', new RegExp(`^/orgs/${ORG}/account-discovery-runs$`), () => ({ items: E.accountRuns })],
+  ['GET', new RegExp(`^/orgs/${ORG}/account-discovery-hosts$`), () => ({ items: E.accountHosts })],
+  ['GET', new RegExp(`^/orgs/${ORG}/discovered-accounts$`), (r) => {
+    const asset = r.params.get('asset_id');
+    const st = r.params.get('state');
+    let items = E.discoveredAccounts;
+    if (asset) items = items.filter((x) => x.asset_id === asset);
+    if (st === 'unmanaged') items = items.filter((x) => !x.managed && !x.ignored && !x.missing);
+    else if (st === 'managed') items = items.filter((x) => x.managed);
+    else if (st === 'ignored' || st === 'missing') items = [];
+    if (r.params.get('privileged') === 'true') items = items.filter((x) => x.privileged);
+    return page(items, r, (x, q) => x.asset_name.includes(q) || x.username.includes(q));
+  }],
   ['GET', new RegExp(`^/orgs/${ORG}/recertification-campaigns$`), () => ({ items: E.campaigns })],
   ['GET', new RegExp(`^/orgs/${ORG}/recertification-campaigns/([^/]+)$`), (r) => E.campaigns.find((x) => x.id === r.m[1]) ?? problem(404, 'NOT_FOUND', 'Not found')],
   ['GET', new RegExp(`^/orgs/${ORG}/evidence-packs$`), () => ({ items: E.evidencePacks })],
@@ -325,6 +481,28 @@ const routes: [string, RegExp, Handler][] = [
 ];
 
 /** Schema-based answer for a route without fixture; null when unknown. */
+/** A review as the API returns it, without the demo's own marker. */
+function withoutKind<T extends { kind: string }>(x: T): Omit<T, 'kind'> {
+  const out: Partial<T> = { ...x };
+  delete out.kind;
+  return out as Omit<T, 'kind'>;
+}
+
+/** Commands held at a terminal and accesses to confirm, waiting on the demo user. */
+function demoReviews() {
+  const now = Date.now();
+  const u = (i: number) => D.users[i]!;
+  const common = (i: number) => ({ user_id: u(i).id, username: u(i).username, review_users: [D.me.id], review_groups: [] as string[], status: 'pending', comment: '', may_decide: true });
+  return [
+    { kind: 'command', id: uuid(), connection_id: uuid(), channel: 1, source: 'terminal', command: 'systemctl restart nginx', redacted: false, asset_name: 'web-prod-01', account_username: 'root',
+      policy: { id: uuid(), name: 'restarts-production', version: 1, action: 'review' }, created_at: D.iso(now - 40_000), expires_at: D.iso(now + 260_000), ...common(2) },
+    { kind: 'command', id: uuid(), connection_id: uuid(), channel: 1, source: 'terminal', command: 'psql -c "VACUUM FULL orders"', redacted: false, asset_name: 'pg-orders-01', account_username: 'postgres',
+      policy: { id: uuid(), name: 'dba-heavy-commands', version: 2, action: 'review' }, created_at: D.iso(now - 90_000), expires_at: D.iso(now + 150_000), ...common(1) },
+    { kind: 'connection', id: uuid(), display_name: u(4).display_name, account_id: uuid(), account_username: 'Administrator', asset_name: 'dc-01', protocol: 'rdp', client_address: '10.20.4.31',
+      policy_ids: [] as string[], created_at: D.iso(now - 20_000), expires_at: D.iso(now + 580_000), ...common(4) },
+  ];
+}
+
 function fallback(r: Req): unknown {
   const op = findOperation(r.method, r.path);
   if (!op) return problem(404, 'NOT_FOUND', 'Not available in the demo');
@@ -402,6 +580,7 @@ function demoTasks() {
       run('access_end_notice', 3600, 1500, 1, 336),
       run('module_grant_purge', 3600, 1500, 0, 336),
       run('update_check', 43200, 20000, 0, 28),
+      run('usage_report', 86400, 30000, 1, 14),
       run('audit_retention', 86400, 30000, 0, 14),
       { name: 'recording_retention', every_seconds: 86400, ran: false, late: false, runs: 0, failures: 0 },
     ],

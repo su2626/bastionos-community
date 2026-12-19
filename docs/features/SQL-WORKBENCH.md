@@ -17,7 +17,7 @@ single-use ticket and the database gateway opens the session.
 - Access: `connect` on the account, decided when the ticket is asked for,
   and again when the gateway redeems it, for the console session that
   asked (signed in, second factor done) and from the address it was used
-  from. Not through an access relay.
+  from. Not through an external access portal.
 - Editor: Ctrl+Enter runs the text, or the selection alone when there is
   one; a script runs statement by statement (PostgreSQL answers each
   statement's tag, `INSERT 0 2`). One query at a time; Cancel stops it at

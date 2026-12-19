@@ -81,6 +81,27 @@ func clientFrom(ctx context.Context) auth.Client {
 // or, when the peer is a trusted proxy, the right-most X-Forwarded-For
 // entry that is not a trusted proxy. Untrusted peers cannot spoof it.
 func clientAddress(r *http.Request, trusted []netip.Prefix) string {
+	return clientAddressFrom(r, func(a netip.Addr) bool { return inPrefixes(a, trusted) })
+}
+
+// clientAddress is clientAddress with the server's trusted proxies: its
+// ranges and the current addresses of its named proxies.
+func (s *Server) clientAddress(r *http.Request) string {
+	return clientAddressFrom(r, func(a netip.Addr) bool {
+		return inPrefixes(a, s.TrustedProxies) || s.TrustedProxyHosts.Contains(a)
+	})
+}
+
+func inPrefixes(a netip.Addr, prefixes []netip.Prefix) bool {
+	for _, p := range prefixes {
+		if p.Contains(a.Unmap()) {
+			return true
+		}
+	}
+	return false
+}
+
+func clientAddressFrom(r *http.Request, isTrusted func(netip.Addr) bool) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
@@ -88,14 +109,6 @@ func clientAddress(r *http.Request, trusted []netip.Prefix) string {
 	addr, err := netip.ParseAddr(host)
 	if err != nil {
 		return host
-	}
-	isTrusted := func(a netip.Addr) bool {
-		for _, p := range trusted {
-			if p.Contains(a.Unmap()) {
-				return true
-			}
-		}
-		return false
 	}
 	if !isTrusted(addr) {
 		return addr.Unmap().String()
@@ -114,8 +127,8 @@ func clientAddress(r *http.Request, trusted []netip.Prefix) string {
 }
 
 // requiresSession reports whether the operation needs an authenticated
-// caller: an empty `security` list means public. Only the session cookie
-// can satisfy a requirement today; API tokens come with EP-IAM-07.
+// caller: an empty `security` list means public. The session cookie
+// or an API token (ADR-0141) satisfies it.
 func requiresSession(op *openapi3.Operation, spec *openapi3.T) bool {
 	sec := op.Security
 	if sec == nil {
@@ -129,6 +142,14 @@ func requiresSession(op *openapi3.Operation, spec *openapi3.T) bool {
 // logging out, and checking or enrolling the second factor (ADR-0022).
 func mfaStep(op *openapi3.Operation) bool {
 	v, _ := op.Extensions["x-bastionos-mfa-step"].(bool)
+	return v
+}
+
+// approvalStep reports whether an operation is open to a session a
+// sign-in rule holds for a reviewer (x-bastionos-approval-step, ADR-0137):
+// reading the session and its review, logging out.
+func approvalStep(op *openapi3.Operation) bool {
+	v, _ := op.Extensions["x-bastionos-approval-step"].(bool)
 	return v
 }
 
@@ -151,9 +172,17 @@ func safeMethod(m string) bool {
 // reaches only the operations marked x-bastionos-mfa-step, and for
 // enroll_key those marked x-bastionos-key-step; anything else answers
 // 403 MFA_REQUIRED (SECURITY_KEY_REQUIRED for enroll_key).
-func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, required, mfaStep, keyStep bool) (*http.Request, bool) {
+//
+// A session a sign-in rule holds for a reviewer (approval, ADR-0137)
+// reaches only the operations marked x-bastionos-approval-step; anything
+// else answers 403 SIGN_IN_APPROVAL_REQUIRED.
+//
+// A request with an Authorization: Bearer header is authenticated by its
+// API token alone (ADR-0141), cookie or not: no CSRF token is needed, as
+// browsers never send the header on their own.
+func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, op *openapi3.Operation, required, mfaStep, keyStep, approvalStep bool) (*http.Request, bool) {
 	client := auth.Client{
-		Address:   clientAddress(r, s.TrustedProxies),
+		Address:   s.clientAddress(r),
 		UserAgent: r.UserAgent(),
 	}
 	rs, through := relayFrom(r.Context())
@@ -161,6 +190,9 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, required, 
 		client.Relay = rs.ID
 	}
 	ctx := context.WithValue(r.Context(), clientKey, client)
+	if secret, ok := bearer(r); ok && required {
+		return s.authenticateToken(w, r.WithContext(ctx), secret, op)
+	}
 	if c, err := r.Cookie(ssoCookie); err == nil {
 		ctx = context.WithValue(ctx, ssoBindingKey, c.Value)
 	}
@@ -197,6 +229,14 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, required, 
 	if !safeMethod(r.Method) && subtle.ConstantTimeCompare([]byte(r.Header.Get(auth.CSRFHeader)), []byte(p.Session.CSRFToken)) != 1 {
 		WriteProblem(w, newProblem(http.StatusForbidden, "CSRF_FAILED", "Missing or invalid CSRF token",
 			"Send the session's CSRF token in the "+auth.CSRFHeader+" header."))
+		return r, false
+	}
+	if p.MFA == auth.MFAApproval {
+		if approvalStep {
+			return r, true
+		}
+		WriteProblem(w, newProblem(http.StatusForbidden, "SIGN_IN_APPROVAL_REQUIRED", "Sign-in waiting for a reviewer",
+			"A reviewer must confirm this sign-in first (GET /auth/sign-in-review)."))
 		return r, false
 	}
 	if p.MFA != auth.MFAComplete && !mfaStep && (!keyStep || p.MFA != auth.MFAEnrollKey) {

@@ -67,11 +67,11 @@ describe('site connectors', () => {
     const calls = server();
     const u = userEvent.setup();
     renderApp('/admin/connectors');
-    expect(await screen.findByRole('heading', { name: 'Connecteurs de site' })).toBeInTheDocument();
-    expect(await screen.findByText(/Aucun connecteur/)).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Passerelles de site' })).toBeInTheDocument();
+    expect(await screen.findByText(/Aucune passerelle de site/)).toBeInTheDocument();
 
-    await u.click(screen.getByRole('button', { name: '+ Nouveau connecteur' }));
-    const form = screen.getByRole('form', { name: 'Nouveau connecteur' });
+    await u.click(screen.getByRole('button', { name: '+ Nouvelle passerelle de site' }));
+    const form = screen.getByRole('form', { name: 'Nouvelle passerelle de site' });
     await u.type(within(form).getByLabelText('nom'), 'site-lyon');
     await u.click(within(form).getByRole('button', { name: /créer/ }));
     await waitFor(() => {
@@ -79,7 +79,7 @@ describe('site connectors', () => {
     });
 
     // The token is on the page until the administrator says it is copied.
-    const token = await screen.findByRole('region', { name: 'jeton du connecteur' });
+    const token = await screen.findByRole('region', { name: 'jeton de la passerelle de site' });
     expect(within(token).getByTestId('connector-token')).toHaveTextContent('bcn_first-token');
     expect(within(token).getByText(/ne sera plus jamais affiché/)).toBeInTheDocument();
     await u.click(within(token).getByRole('button', { name: 'j’ai copié le jeton' }));
@@ -92,7 +92,7 @@ describe('site connectors', () => {
     // A new token asks once more, then shows it once too.
     await u.click(within(panel).getByRole('button', { name: 'nouveau jeton' }));
     await u.click(within(panel).getByRole('button', { name: 'remplacer le jeton ?' }));
-    const replaced = await screen.findByRole('region', { name: 'jeton du connecteur' });
+    const replaced = await screen.findByRole('region', { name: 'jeton de la passerelle de site' });
     expect(within(replaced).getByTestId('connector-token')).toHaveTextContent('bcn_second-token');
     expect(within(replaced).getByText(/ancien jeton ne fonctionne plus/)).toBeInTheDocument();
 
@@ -103,7 +103,7 @@ describe('site connectors', () => {
     expect(await within(panel).findByRole('button', { name: 'réactiver' })).toBeInTheDocument();
 
     await u.click(within(panel).getByRole('button', { name: 'supprimer' }));
-    await u.click(within(panel).getByRole('button', { name: 'supprimer le connecteur ?' }));
+    await u.click(within(panel).getByRole('button', { name: 'supprimer la passerelle de site ?' }));
     expect(await within(panel).findByText(/ne peut être que désactivé/)).toBeInTheDocument();
   });
 
@@ -111,8 +111,8 @@ describe('site connectors', () => {
     const calls = server();
     const u = userEvent.setup();
     renderApp('/admin/connectors');
-    await u.click(await screen.findByRole('button', { name: '+ Nouveau connecteur' }));
-    const cform = screen.getByRole('form', { name: 'Nouveau connecteur' });
+    await u.click(await screen.findByRole('button', { name: '+ Nouvelle passerelle de site' }));
+    const cform = screen.getByRole('form', { name: 'Nouvelle passerelle de site' });
     await u.type(within(cform).getByLabelText('nom'), 'site-lyon');
     await u.click(within(cform).getByRole('button', { name: /créer/ }));
     await screen.findByRole('region', { name: 'site-lyon' });
@@ -122,9 +122,9 @@ describe('site connectors', () => {
     const form = screen.getByRole('form', { name: 'Nouvelle zone' });
     await u.type(within(form).getByLabelText('nom'), 'lyon');
     expect(within(form).getByRole('button', { name: /créer/ })).toBeDisabled();
-    await u.click(within(form).getByRole('radio', { name: 'un connecteur de site' }));
+    await u.click(within(form).getByRole('radio', { name: 'une passerelle de site' }));
     expect(within(form).queryByRole('combobox', { name: 'compte de rebond' })).not.toBeInTheDocument();
-    await choose(u, within(form).getByRole('combobox', { name: 'connecteur' }), 'lyon', 'site-lyon');
+    await choose(u, within(form).getByRole('combobox', { name: 'passerelle de site' }), 'lyon', 'site-lyon');
     await u.click(within(form).getByRole('button', { name: /créer/ }));
     await waitFor(() => {
       expect(calls.find((c) => c.method === 'POST' && c.path === `${base}/zones`)?.body).toEqual({ name: 'lyon', connector_id: 'k-lyon' });
@@ -137,7 +137,7 @@ describe('site connectors', () => {
     server('classic');
     renderApp('/admin/connectors');
     await waitFor(() => {
-      expect(screen.getByRole('navigation', { name: 'fil d’Ariane' })).toHaveTextContent('Console/Ressources/Connecteurs de site');
+      expect(screen.getByRole('navigation', { name: 'fil d’Ariane' })).toHaveTextContent('Console/Ressources/Passerelles de site');
     });
   });
 });

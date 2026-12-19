@@ -24,6 +24,12 @@
 #
 # Only external members of the relay's organization come in through it
 # (ADR-0043).
+#
+# Site gateways may link through this external access portal too
+# (ADR-0142), on its HTTPS port: the portal tells them from browsers by the
+# protocol their TLS handshake asks for, and reads nothing else. The central
+# BastionOS turns it on with BASTION_ENTRY_CONNECTOR_GATEWAY; the site
+# gateways dial this host's public name on 443.
 
 services:
   access-relay:

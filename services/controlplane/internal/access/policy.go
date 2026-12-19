@@ -113,8 +113,13 @@ type Policy struct {
 	// (ADR-0075), "" for an administrator's policy; Reference is the
 	// module's request.
 	ManagedBy, Reference string
-	CreatedAt            time.Time
-	UpdatedAt            time.Time
+	// ConfirmUsers and ConfirmGroups, for an allow, must confirm each
+	// connection it grants, waiting at most ConfirmMinutes (ADR-0138); 0
+	// asks for no confirmation.
+	ConfirmUsers, ConfirmGroups []uuid.UUID
+	ConfirmMinutes              int
+	CreatedAt                   time.Time
+	UpdatedAt                   time.Time
 }
 
 // Input is a policy as written by an administrator. An empty Status keeps
@@ -130,7 +135,19 @@ type Input struct {
 	Schedule                          []Window
 	// Actions empty means DefaultActions(Effect).
 	Actions []string
+	// ConfirmUsers and ConfirmGroups confirm each connection of an allow,
+	// within ConfirmMinutes (1 to 30; 0 is DefaultConfirmMinutes when
+	// reviewers are named).
+	ConfirmUsers, ConfirmGroups []uuid.UUID
+	ConfirmMinutes              int
 }
+
+// Confirmation limits (ADR-0138).
+const (
+	MaxConfirmReviewers   = 50
+	MaxConfirmMinutes     = 30
+	DefaultConfirmMinutes = 5
+)
 
 var protocolName = regexp.MustCompile(`^[a-z][a-z0-9]{0,19}$`)
 
@@ -160,6 +177,20 @@ func (in Input) normalize() (Policy, error) {
 		Users: sorted(in.Users), Groups: sorted(in.Groups), Nodes: sorted(in.Nodes), Assets: sorted(in.Assets), Accounts: sorted(in.Accounts),
 		ValidFrom: utc(in.ValidFrom), ValidUntil: utc(in.ValidUntil), TimeZone: in.TimeZone,
 		Protocols: []string{}, SourceCIDRs: []netip.Prefix{}, Schedule: []Window{},
+		ConfirmUsers: sorted(in.ConfirmUsers), ConfirmGroups: sorted(in.ConfirmGroups), ConfirmMinutes: in.ConfirmMinutes,
+	}
+	if reviewers := len(p.ConfirmUsers) + len(p.ConfirmGroups); reviewers == 0 {
+		if p.ConfirmMinutes != 0 {
+			return Policy{}, iam.ErrInvalid
+		}
+	} else {
+		if p.ConfirmMinutes == 0 {
+			p.ConfirmMinutes = DefaultConfirmMinutes
+		}
+		if p.Effect != EffectAllow || len(p.ConfirmUsers) > MaxConfirmReviewers || len(p.ConfirmGroups) > MaxConfirmReviewers ||
+			!distinct(p.ConfirmUsers) || !distinct(p.ConfirmGroups) || p.ConfirmMinutes < 1 || p.ConfirmMinutes > MaxConfirmMinutes {
+			return Policy{}, iam.ErrInvalid
+		}
 	}
 	if len(in.Actions) == 0 {
 		p.Actions = DefaultActions(in.Effect)
@@ -360,7 +391,7 @@ const policyColumns = `p.id, p.org_id, p.name, p.description, p.effect, p.status
 	coalesce((SELECT array_agg(t.node_id ORDER BY t.node_id) FROM access_policy_targets t WHERE t.org_id = p.org_id AND t.policy_id = p.id AND t.node_id IS NOT NULL), '{}'),
 	coalesce((SELECT array_agg(t.asset_id ORDER BY t.asset_id) FROM access_policy_targets t WHERE t.org_id = p.org_id AND t.policy_id = p.id AND t.asset_id IS NOT NULL), '{}'),
 	coalesce((SELECT array_agg(t.account_id ORDER BY t.account_id) FROM access_policy_targets t WHERE t.org_id = p.org_id AND t.policy_id = p.id AND t.account_id IS NOT NULL), '{}'),
-	coalesce(p.managed_by, ''), coalesce(p.reference, '')`
+	coalesce(p.managed_by, ''), coalesce(p.reference, ''), p.confirm_users, p.confirm_groups, p.confirm_minutes`
 
 func scanPolicy(row pgx.CollectableRow) (Policy, error) {
 	var p Policy
@@ -368,7 +399,8 @@ func scanPolicy(row pgx.CollectableRow) (Policy, error) {
 	var schedule []byte
 	if err := row.Scan(&p.ID, &p.OrgID, &p.Name, &p.Description, &p.Effect, &p.Status, &p.Protocols, &cidrs,
 		&p.ValidFrom, &p.ValidUntil, &p.TimeZone, &schedule, &p.Actions, &p.CreatedAt, &p.UpdatedAt,
-		&p.Users, &p.Groups, &p.Nodes, &p.Assets, &p.Accounts, &p.ManagedBy, &p.Reference); err != nil {
+		&p.Users, &p.Groups, &p.Nodes, &p.Assets, &p.Accounts, &p.ManagedBy, &p.Reference,
+		&p.ConfirmUsers, &p.ConfirmGroups, &p.ConfirmMinutes); err != nil {
 		return Policy{}, err
 	}
 	p.SourceCIDRs = make([]netip.Prefix, 0, len(cidrs))
@@ -404,6 +436,8 @@ func checkReferences(ctx context.Context, tx pgx.Tx, org uuid.UUID, p Policy) er
 		{"SELECT count(*) FROM nodes WHERE org_id = $1 AND id = ANY($2)", p.Nodes},
 		{"SELECT count(*) FROM assets WHERE org_id = $1 AND id = ANY($2)", p.Assets},
 		{"SELECT count(*) FROM accounts WHERE org_id = $1 AND id = ANY($2)", p.Accounts},
+		{"SELECT count(*) FROM org_members WHERE org_id = $1 AND user_id = ANY($2)", p.ConfirmUsers},
+		{"SELECT count(*) FROM groups WHERE org_id = $1 AND id = ANY($2)", p.ConfirmGroups},
 	} {
 		if len(c.ids) == 0 {
 			continue
@@ -462,7 +496,8 @@ func changed(ctx context.Context, tx pgx.Tx, org uuid.UUID, action string, p Pol
 		Data: audit.Change("access_policy", action, p.ID, map[string]any{
 			"name": p.Name, "effect": p.Effect, "status": p.Status, "actions": p.Actions,
 			"subjects": len(p.Users) + len(p.Groups), "targets": len(p.Nodes) + len(p.Assets) + len(p.Accounts),
-			"managed_by": p.ManagedBy, "reference": p.Reference}),
+			"managed_by": p.ManagedBy, "reference": p.Reference,
+			"confirm_reviewers": len(p.ConfirmUsers) + len(p.ConfirmGroups), "confirm_minutes": p.ConfirmMinutes}),
 	})
 }
 
@@ -489,10 +524,11 @@ func createTx(ctx context.Context, tx pgx.Tx, org uuid.UUID, in Input, module, r
 	}
 	id := uuid.Must(uuid.NewV7())
 	if _, err := tx.Exec(ctx, `INSERT INTO access_policies (id, org_id, name, description, effect, status, protocols, source_cidrs,
-			valid_from, valid_until, time_zone, schedule, actions, managed_by, reference)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8::cidr[], $9, $10, $11, $12, $13, NULLIF($14, ''), NULLIF($15, ''))`,
+			valid_from, valid_until, time_zone, schedule, actions, managed_by, reference, confirm_users, confirm_groups, confirm_minutes)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8::cidr[], $9, $10, $11, $12, $13, NULLIF($14, ''), NULLIF($15, ''), $16, $17, $18)`,
 		id, org, p.Name, p.Description, p.Effect, p.Status, p.Protocols, cidrStrings(p.SourceCIDRs),
-		p.ValidFrom, p.ValidUntil, p.TimeZone, schedule, p.Actions, module, reference); err != nil {
+		p.ValidFrom, p.ValidUntil, p.TimeZone, schedule, p.Actions, module, reference,
+		p.ConfirmUsers, p.ConfirmGroups, p.ConfirmMinutes); err != nil {
 		return Policy{}, mapError(err)
 	}
 	if err := writeMembers(ctx, tx, org, id, p); err != nil {
@@ -576,10 +612,12 @@ func (s *Store) Replace(ctx context.Context, org, id uuid.UUID, in Input) (Polic
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE access_policies SET name = $3, description = $4, effect = $5, status = $6, protocols = $7,
-				source_cidrs = $8::cidr[], valid_from = $9, valid_until = $10, time_zone = $11, schedule = $12, actions = $13, updated_at = $14
+				source_cidrs = $8::cidr[], valid_from = $9, valid_until = $10, time_zone = $11, schedule = $12, actions = $13, updated_at = $14,
+				confirm_users = $15, confirm_groups = $16, confirm_minutes = $17
 			WHERE org_id = $1 AND id = $2`,
 			org, id, p.Name, p.Description, p.Effect, p.Status, p.Protocols, cidrStrings(p.SourceCIDRs),
-			p.ValidFrom, p.ValidUntil, p.TimeZone, schedule, p.Actions, time.Now().UTC()); err != nil {
+			p.ValidFrom, p.ValidUntil, p.TimeZone, schedule, p.Actions, time.Now().UTC(),
+			p.ConfirmUsers, p.ConfirmGroups, p.ConfirmMinutes); err != nil {
 			return err
 		}
 		if err := writeMembers(ctx, tx, org, id, p); err != nil {
@@ -651,3 +689,22 @@ func (s *Store) RemoveUser(ctx context.Context, org, id, user uuid.UUID) error {
 		})
 	})
 }
+
+// NormalizeConditions checks networks, a time zone and a schedule written
+// as for an access policy and returns them in canonical form (sorted,
+// masked networks; UTC for an empty zone). Used by the sign-in rules
+// (ADR-0137).
+func NormalizeConditions(cidrs []string, tz string, schedule []Window) ([]netip.Prefix, string, []Window, error) {
+	p, err := Input{Name: "x", Effect: EffectAllow, Users: []uuid.UUID{uuid.New()}, Assets: []uuid.UUID{uuid.New()},
+		SourceCIDRs: cidrs, TimeZone: tz, Schedule: schedule}.normalize()
+	if err != nil {
+		return nil, "", nil, err
+	}
+	return p.SourceCIDRs, p.TimeZone, p.Schedule, nil
+}
+
+// EncodeSchedule is the stored (and API) form of a schedule.
+func EncodeSchedule(ws []Window) ([]byte, error) { return encodeSchedule(ws) }
+
+// DecodeSchedule reads a stored schedule.
+func DecodeSchedule(b []byte) ([]Window, error) { return decodeSchedule(b) }

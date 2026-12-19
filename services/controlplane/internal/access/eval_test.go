@@ -514,3 +514,37 @@ func TestEvaluateEnds(t *testing.T) {
 		t.Errorf("allow emptied by a deny: %+v", d)
 	}
 }
+
+// TestEvaluateConfirm: the allows that grant an action merge their
+// reviewers and keep the longest wait (ADR-0138); a deny or an allow
+// whose actions were all taken away asks for nothing.
+func TestEvaluateConfirm(t *testing.T) {
+	carol, dave := uuid.UUID{15: 0xc}, uuid.UUID{15: 0xd}
+	plain := pol(1, EffectAllow)
+	if d := Evaluate([]Policy{plain}, req(), facts); !d.Allowed || d.Confirm != nil {
+		t.Fatalf("plain: %+v", d)
+	}
+	a := pol(2, EffectAllow)
+	a.ConfirmUsers, a.ConfirmMinutes = []uuid.UUID{carol}, 5
+	b := pol(3, EffectAllow)
+	b.ConfirmUsers, b.ConfirmGroups, b.ConfirmMinutes = []uuid.UUID{dave, carol}, []uuid.UUID{ops}, 12
+	d := Evaluate([]Policy{plain, a, b}, req(), facts)
+	if !d.Allowed || d.Confirm == nil || d.Confirm.Minutes != 12 || len(d.Confirm.Users) != 2 || len(d.Confirm.Groups) != 1 ||
+		len(d.Confirm.Policies) != 2 {
+		t.Fatalf("merged: %+v %+v", d, d.Confirm)
+	}
+	// An allow of files only, whose actions a deny takes away, asks none.
+	files := pol(4, EffectAllow)
+	files.Actions = []string{ActionDownload}
+	files.ConfirmUsers, files.ConfirmMinutes = []uuid.UUID{carol}, 5
+	deny := pol(5, EffectDeny)
+	deny.Actions = []string{ActionDownload}
+	if d := Evaluate([]Policy{plain, files, deny}, req(), facts); !d.Allowed || d.Confirm != nil {
+		t.Fatalf("taken away: %+v", d)
+	}
+	// A disabled one asks none.
+	a.Status = StatusDisabled
+	if d := Evaluate([]Policy{plain, a}, req(), facts); d.Confirm != nil {
+		t.Fatalf("disabled: %+v", d)
+	}
+}

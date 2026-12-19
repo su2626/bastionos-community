@@ -1,0 +1,44 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (c) 2026 Lefeuvre IT Systems -->
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BastionOS</title>
+  <link rel="stylesheet" href="settings.css">
+  <script src="settings.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1 data-t="title">Réglages</h1>
+      <span class="ver" id="version"></span>
+    </header>
+
+    <section>
+      <h2 data-t="bastions">Bastions</h2>
+      <p class="hint" data-t="bastionsHint"></p>
+      <ul id="bastions" class="list"></ul>
+      <form id="add" class="row">
+        <input id="add-url" type="text" required autocomplete="off" spellcheck="false" placeholder="https://bastion.example.com">
+        <input id="add-name" type="text" autocomplete="off" data-ph="name">
+        <button type="submit" data-t="add">Ajouter</button>
+      </form>
+      <p id="add-status" class="status" role="status"></p>
+    </section>
+
+    <section>
+      <h2 data-t="programs">Logiciels</h2>
+      <p class="hint" data-t="programsHint"></p>
+      <div id="programs"></div>
+      <p class="hint small" data-t="placeholders"></p>
+    </section>
+
+    <footer>
+      <p id="save-status" class="status" role="status"></p>
+      <button id="save" class="pri" type="button" data-t="save">Enregistrer</button>
+    </footer>
+  </main>
+</body>
+</html>

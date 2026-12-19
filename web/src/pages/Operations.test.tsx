@@ -99,7 +99,7 @@ describe('operations', () => {
     expect(screen.queryByRole('link', { name: 'diagnostic' })).not.toBeInTheDocument();
 
     await u.click(screen.getByRole('tab', { name: 'Incidents' }));
-    expect(await screen.findByRole('cell', { name: 'connecteur de site non vu' })).toBeInTheDocument();
+    expect(await screen.findByRole('cell', { name: 'passerelle de site non vue' })).toBeInTheDocument();
     expect(screen.getByText('critique')).toBeInTheDocument();
 
     await u.click(screen.getByRole('tab', { name: 'Exercices de reprise' }));

@@ -172,7 +172,7 @@ func (s *Server) checkRDP(ctx context.Context, g Grant, jauth []ssh.AuthMethod) 
 	if err != nil {
 		return rdpProbe{}, err
 	}
-	if err := s.CP.RDPCertificate(ctx, g, p.Fingerprint); err != nil {
+	if err := s.CP.RDPCertificate(ctx, g, p.Fingerprint, p.Chain); err != nil {
 		if Code(err) == "CERTIFICATE_MISMATCH" {
 			return rdpProbe{}, fmt.Errorf("%w: %s", errRDPCertificate, p.Fingerprint)
 		}
@@ -437,6 +437,9 @@ type desktopOptions struct {
 	images []string
 	// noClipboard keeps the clipboard off whatever the grant allows.
 	noClipboard bool
+	// drive is the session's exchange drive directory, "" for none
+	// (ADR-0135).
+	drive string
 }
 
 // openDesktop connects guacd to the desktop of g, starts the connection
@@ -527,6 +530,15 @@ func (s *Server) openDesktop(cctx context.Context, g Grant, o desktopOptions, lo
 	}
 	if o.noClipboard {
 		args["disable-copy"], args["disable-paste"] = "true", "true"
+	}
+	if o.drive != "" && g.Mode == "rdp" {
+		// The exchange drive (ADR-0135): a directory guacd shares with the
+		// gateway, which copies files between it and the native client.
+		// guacd's own file transfer stays off.
+		args["enable-drive"] = "true"
+		args["drive-name"] = DriveName
+		args["drive-path"] = o.drive
+		args["create-drive-path"] = "false"
 	}
 	if err := handshake(gc, od.gr, guacdProtocol(g.Mode), args, o.width, o.height, o.dpi, o.images); err != nil {
 		log.Warn("guacd refused the desktop", "error", err.Error())

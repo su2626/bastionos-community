@@ -31,6 +31,7 @@ type ModuleForwarder interface {
 	Configured(id string) bool
 	Do(ctx context.Context, id, method, path string, query url.Values, c modules.Caller, body any) (modules.Response, error)
 	DoAs(ctx context.Context, id, method, path string, query url.Values, c modules.Caller, body any, accept string) (modules.Response, error)
+	Stream(ctx context.Context, id, path string, c modules.Caller, accept string) (*http.Response, modules.Response, error)
 }
 
 // modulePermissions are the permissions a module is told the caller
@@ -38,8 +39,8 @@ type ModuleForwarder interface {
 var modulePermissions = map[string][]authz.Permission{
 	modules.AccessWorkflow:          {authz.AccessRequestsRead, authz.AccessRequestsConfigure},
 	modules.SecretsAutopilot:        {authz.AccountsRead, authz.SecretsWrite},
-	modules.InfrastructureDiscovery: {authz.AssetsRead, authz.AssetsWrite},
-	modules.ComplianceCenter:        {authz.ComplianceRead, authz.ComplianceManage},
+	modules.InfrastructureDiscovery: {authz.AssetsRead, authz.AssetsWrite, authz.AccountsRead, authz.AccountsWrite},
+	modules.ComplianceCenter:        {authz.ComplianceRead, authz.ComplianceManage, authz.RecordingsExport},
 	modules.OperationsHA:            {authz.InstallOperationsRead, authz.InstallOperationsManage},
 	modules.SecurityIntelligence:    {authz.SecurityRead, authz.SecurityManage},
 }
@@ -96,40 +97,54 @@ type moduleCall struct {
 	accept string
 }
 
-// forward checks the caller and the entitlement, then sends the call.
-func (s *Server) forward(ctx context.Context, call moduleCall) (moduleAnswer, error) {
+// prepare checks the caller and the entitlement of call; refused is the
+// answer when the call must not be sent.
+func (s *Server) prepare(ctx context.Context, call moduleCall) (mc modules.Caller, who caller, refused *moduleAnswer, err error) {
+	refuse := func(m moduleAnswer) (modules.Caller, caller, *moduleAnswer, error) { return mc, who, &m, nil }
 	c, err := s.caller(ctx, call.org)
 	if err != nil {
-		return moduleAnswer{}, err
+		return mc, who, nil, err
 	}
 	// A member of the organization only: an installation administrator
 	// who is not a member asks nothing of a module in it.
 	if c.missing || !c.inOrg.Has(authz.OrgRead) {
-		return problemAnswer(errNotFound), nil
+		return refuse(problemAnswer(errNotFound))
 	}
 	if len(call.need) > 0 && !slices.ContainsFunc(call.need, c.inOrg.Has) {
-		return problemAnswer(errForbidden), nil
+		return refuse(problemAnswer(errForbidden))
 	}
 	if call.write {
 		if s.License == nil {
-			return problemAnswer(notEntitled()), nil
+			return refuse(problemAnswer(notEntitled()))
 		}
 		st, err := s.License.State(ctx)
 		if err != nil {
-			return moduleAnswer{}, err
+			return mc, who, nil, err
 		}
 		if !st.Entitled(call.module) {
-			return problemAnswer(notEntitled()), nil
+			return refuse(problemAnswer(notEntitled()))
 		}
 	}
 	if s.Modules == nil || !s.Modules.Configured(call.module) {
-		return moduleUnavailable(), nil
+		return refuse(moduleUnavailable())
 	}
-	mc := modules.Caller{Org: call.org, User: c.user.ID, Username: c.user.Username, Permissions: []string{}}
+	mc = modules.Caller{Org: call.org, User: c.user.ID, Username: c.user.Username, Permissions: []string{}}
 	for _, p := range modulePermissions[call.module] {
 		if c.inOrg.Has(p) {
 			mc.Permissions = append(mc.Permissions, string(p))
 		}
+	}
+	return mc, c, nil, nil
+}
+
+// forward checks the caller and the entitlement, then sends the call.
+func (s *Server) forward(ctx context.Context, call moduleCall) (moduleAnswer, error) {
+	mc, _, refused, err := s.prepare(ctx, call)
+	if err != nil {
+		return moduleAnswer{}, err
+	}
+	if refused != nil {
+		return *refused, nil
 	}
 	res, err := s.Modules.DoAs(ctx, call.module, call.method, call.path, call.query, mc, call.body, call.accept)
 	if errors.Is(err, modules.ErrUnavailable) {
@@ -325,6 +340,43 @@ func (s *Server) DeleteApprovalWorkflow(ctx context.Context, req apigen.DeleteAp
 	return s.forward(ctx, call)
 }
 
+// SaveApprovalWorkflowDraft implements PUT .../approval-workflows/{workflowId}/draft.
+func (s *Server) SaveApprovalWorkflowDraft(ctx context.Context, req apigen.SaveApprovalWorkflowDraftRequestObject) (apigen.SaveApprovalWorkflowDraftResponseObject, error) {
+	call := aw(req.OrgId, http.MethodPut, workflowPath(req.WorkflowId)+"/draft")
+	call.body, call.write, call.need, call.ok = req.Body, true, []authz.Permission{authz.AccessRequestsConfigure}, readOK
+	return s.forward(ctx, call)
+}
+
+// DiscardApprovalWorkflowDraft implements DELETE .../approval-workflows/{workflowId}/draft:
+// open after expiry, like deleting.
+func (s *Server) DiscardApprovalWorkflowDraft(ctx context.Context, req apigen.DiscardApprovalWorkflowDraftRequestObject) (apigen.DiscardApprovalWorkflowDraftResponseObject, error) {
+	call := aw(req.OrgId, http.MethodDelete, workflowPath(req.WorkflowId)+"/draft")
+	call.need, call.ok = []authz.Permission{authz.AccessRequestsConfigure}, readOK
+	return s.forward(ctx, call)
+}
+
+// PublishApprovalWorkflow implements POST .../approval-workflows/{workflowId}/publish.
+func (s *Server) PublishApprovalWorkflow(ctx context.Context, req apigen.PublishApprovalWorkflowRequestObject) (apigen.PublishApprovalWorkflowResponseObject, error) {
+	call := aw(req.OrgId, http.MethodPost, workflowPath(req.WorkflowId)+"/publish")
+	call.write, call.need, call.ok = true, []authz.Permission{authz.AccessRequestsConfigure}, changeOK
+	return s.forward(ctx, call)
+}
+
+// ListApprovalWorkflowVersions implements GET .../approval-workflows/{workflowId}/versions.
+func (s *Server) ListApprovalWorkflowVersions(ctx context.Context, req apigen.ListApprovalWorkflowVersionsRequestObject) (apigen.ListApprovalWorkflowVersionsResponseObject, error) {
+	call := aw(req.OrgId, http.MethodGet, workflowPath(req.WorkflowId)+"/versions")
+	call.need, call.ok = workflowReaders, readOK
+	return s.forward(ctx, call)
+}
+
+// SimulateApprovalWorkflow implements POST .../approval-workflows/{workflowId}/simulate:
+// it records nothing, so it stays open after expiry.
+func (s *Server) SimulateApprovalWorkflow(ctx context.Context, req apigen.SimulateApprovalWorkflowRequestObject) (apigen.SimulateApprovalWorkflowResponseObject, error) {
+	call := aw(req.OrgId, http.MethodPost, workflowPath(req.WorkflowId)+"/simulate")
+	call.body, call.need, call.ok = req.Body, workflowReaders, changeOK
+	return s.forward(ctx, call)
+}
+
 // The forwarded operations' response objects.
 func (m moduleAnswer) VisitListAccessRequestsResponse(w http.ResponseWriter) error { return m.write(w) }
 func (m moduleAnswer) VisitCreateAccessRequestResponse(w http.ResponseWriter) error {
@@ -357,5 +409,20 @@ func (m moduleAnswer) VisitReplaceApprovalWorkflowResponse(w http.ResponseWriter
 	return m.write(w)
 }
 func (m moduleAnswer) VisitDeleteApprovalWorkflowResponse(w http.ResponseWriter) error {
+	return m.write(w)
+}
+func (m moduleAnswer) VisitSaveApprovalWorkflowDraftResponse(w http.ResponseWriter) error {
+	return m.write(w)
+}
+func (m moduleAnswer) VisitDiscardApprovalWorkflowDraftResponse(w http.ResponseWriter) error {
+	return m.write(w)
+}
+func (m moduleAnswer) VisitPublishApprovalWorkflowResponse(w http.ResponseWriter) error {
+	return m.write(w)
+}
+func (m moduleAnswer) VisitListApprovalWorkflowVersionsResponse(w http.ResponseWriter) error {
+	return m.write(w)
+}
+func (m moduleAnswer) VisitSimulateApprovalWorkflowResponse(w http.ResponseWriter) error {
 	return m.write(w)
 }

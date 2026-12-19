@@ -347,6 +347,11 @@ func (s *Server) SetMemberExternal(ctx context.Context, req apigen.SetMemberExte
 		(!c.may(authz.RolesWrite, authz.InstallOrgsWrite) && !c.installer.Has(authz.InstallUsersWrite)) {
 		return apigen.SetMemberExternal403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: forbidden()}, nil
 	}
+	// No longer external, the member receives the roles of their groups:
+	// that grant is not open to API tokens (ADR-0141).
+	if !req.Body.External && withToken(ctx) {
+		return apigen.SetMemberExternal403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: browserOnlyForbidden()}, nil
+	}
 	u, err := s.IAM.SetMemberExternal(ctx, req.OrgId, req.UserId, req.Body.External)
 	switch {
 	case errors.Is(err, iam.ErrNotFound):

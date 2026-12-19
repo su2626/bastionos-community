@@ -54,7 +54,13 @@ type rdpProbe struct {
 	// Security is guacd's security mode for what the target selected:
 	// "nla" for CredSSP, "tls" for TLS alone.
 	Security string
+	// Chain is the certificates the server sent, its own first (DER, at
+	// most maxRDPChain), for a check against authorities (ADR-0135).
+	Chain [][]byte
 }
+
+// maxRDPChain bounds the certificates sent to the control plane.
+const maxRDPChain = 8
 
 // probeRDP negotiates with an RDP server on c and returns its certificate.
 // The caller owns c; it is closed when timeout passes or ctx ends first,
@@ -127,6 +133,15 @@ func probeRDP(ctx context.Context, c net.Conn, timeout time.Duration) (rdpProbe,
 		return rdpProbe{}, fmt.Errorf("rdp tls: no certificate")
 	}
 	p.Fingerprint = certFingerprint(certs[0].Raw)
+	// Within what the control plane reads of a request (64 KiB of JSON,
+	// the chain in base64).
+	total := 0
+	for _, c := range certs[:min(len(certs), maxRDPChain)] {
+		if total += len(c.Raw); total > 40<<10 {
+			break
+		}
+		p.Chain = append(p.Chain, c.Raw)
+	}
 	return p, nil
 }
 

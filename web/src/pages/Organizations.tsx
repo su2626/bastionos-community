@@ -5,13 +5,14 @@ import type { GuestShares } from '../lib/shares';
 import { useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { Combo } from '../components/Combo';
-import { DeleteButton, ErrorLine, Gauge, Loading, StatusLabel } from '../components/ui';
+import { Info } from '../components/Info';
+import { DeleteButton, ErrorLine, Loading, StatusLabel } from '../components/ui';
 import { useDebounced } from '../lib/debounce';
-import { useMembers, useRemoveMember, type User } from '../lib/identities';
+import { useAllMemberships, useGroups, useMembers, useRemoveMember, type User } from '../lib/identities';
 import { useDateFormat, useT } from '../lib/i18n';
 import { useKeys } from '../lib/keys';
 import { useAddExistingMember, useAllOrganizations, useCreateOrganization, useUpdateOrganization, useUserSearch, type Organization } from '../lib/orgs';
-import { bindingKey, refBody, refName, roleRefs, useBindRole, useCustomRoles, useRoleBindings, useUnbindRole, type CustomRole, type RoleBinding } from '../lib/roles';
+import { bindingKey, refBody, refName, roleRefs, rolesOfUser, useBindRole, useCustomRoles, useRoleBindings, useUnbindRole, type CustomRole, type HeldRole, type RoleBinding } from '../lib/roles';
 import { useSession } from '../lib/session';
 
 /*
@@ -91,6 +92,7 @@ function MemberRole({
   bindings,
   customs,
   canWrite,
+  inherited,
 }: {
   org: string;
   system: boolean;
@@ -98,6 +100,8 @@ function MemberRole({
   bindings: RoleBinding[];
   customs: CustomRole[];
   canWrite: boolean;
+  /** The roles that come through the member's groups, shown beside their own. */
+  inherited: HeldRole[];
 }) {
   const t = useT();
   const bind = useBindRole(org);
@@ -109,10 +113,11 @@ function MemberRole({
   const busy = bind.isPending || unbind.isPending;
   const error = bind.error ?? unbind.error;
   // The selector gives one role; a member who holds several keeps them, and is changed on their own panel.
+  const fromGroups = inherited.filter((h) => h.via.length > 0 && !held.some((r) => r.key === h.ref.key));
   if (!canWrite || held.length > 1) {
     return (
       <span className={held.length > 0 ? 'hi' : 'f'} title={canWrite ? t('role.several') : undefined}>
-        {held.map((r) => refName(t, r, system)).join(', ') || '—'}
+        {held.map((r) => refName(t, r, system)).join(', ') || (fromGroups.length > 0 ? '' : '—')}
       </span>
     );
   }
@@ -148,6 +153,22 @@ function MemberRole({
   );
 }
 
+/** The roles a member holds through their groups and not on their own, beside their name. */
+function ViaGroups({ inherited, bindings, user, system }: { inherited: HeldRole[]; bindings: RoleBinding[]; user: string; system: boolean }) {
+  const t = useT();
+  const own = new Set(bindings.filter((b) => b.user_id === user).map(bindingKey));
+  const text = inherited
+    .filter((h) => h.via.length > 0 && !own.has(h.ref.key))
+    .map((h) => `${refName(t, h.ref, system)} (${t('role.byGroup')} ${h.via.map((g) => g.name).join(', ')})`)
+    .join(', ');
+  if (text === '') return null;
+  return (
+    <span className="f via" title={text}>
+      {text}
+    </span>
+  );
+}
+
 function OrganizationPanel({ org }: { org: Organization }) {
   const t = useT();
   const fmt = useDateFormat();
@@ -168,17 +189,19 @@ function OrganizationPanel({ org }: { org: Organization }) {
   const list = (members.data?.items ?? []).filter((u) => matches(q, u.username, u.display_name, u.email)).sort((a, b) => a.username.localeCompare(b.username));
   const shown = list.slice(0, 200);
   const bindings = roles.data?.items ?? [];
+  const groups = useGroups(org.id).data?.items ?? [];
+  const { byGroup } = useAllMemberships(org.id, groups);
   return (
     <section className="pn idn-panel" aria-label={org.slug}>
       <div className="sec">
         <b>{org.display_name}</b>
         <span className="d">{org.slug}</span>
         <StatusLabel status={org.status} />
+        {org.is_system && <Info text={t('org.systemHint')} />}
         <span className="r">
           <button type="button" className="btn" onClick={() => { setParams({}, { replace: true }); }} aria-label={t('common.close')}>×</button>
         </span>
       </div>
-      {org.is_system && <p className="f">{t('org.systemHint')}</p>}
       <div className="kv">
         <span className="d">{t('idn.created')}</span>
         <span>{fmt.dateTime(org.created_at)}</span>
@@ -202,10 +225,9 @@ function OrganizationPanel({ org }: { org: Organization }) {
               disabled={update.isPending}
               onChange={(e) => { update.mutate({ id: org.id, body: { session_watermark: e.target.checked } }); }}
             />
-            {t('org.watermark')}
+            {t('org.watermark')} <Info text={t('org.watermarkHint')} />
           </label>
-          <p className="full f">{t('org.watermarkHint')}</p>
-          <label htmlFor="eo-guests" className="d">{t('org.guestShares')}</label>
+          <label htmlFor="eo-guests" className="d">{t('org.guestShares')} <Info text={t('org.guestSharesHint')} /></label>
           <select
             id="eo-guests"
             className="box"
@@ -217,7 +239,6 @@ function OrganizationPanel({ org }: { org: Organization }) {
               <option key={g} value={g}>{t(`org.guestShares.${g}`)}</option>
             ))}
           </select>
-          <p className="full f">{t('org.guestSharesHint')}</p>
           {update.isError && <div className="full"><ErrorLine error={update.error} /></div>}
           <div className="full actions">
             <button className="btn pri" type="submit" disabled={update.isPending || name.trim() === org.display_name || name.trim() === ''}>{t('common.save')}</button>
@@ -279,8 +300,9 @@ function OrganizationPanel({ org }: { org: Organization }) {
             <li key={u.id}>
               <span className="b">{u.username}</span>
               <span className="d">{u.display_name}</span>
+              <ViaGroups inherited={rolesOfUser(u.id, bindings, groups, byGroup, customs)} bindings={bindings} user={u.id} system={org.is_system} />
               <span className="r">
-                <MemberRole org={org.id} system={org.is_system} user={u.id} bindings={bindings} customs={customs} canWrite={usersWrite} />
+                <MemberRole org={org.id} system={org.is_system} user={u.id} bindings={bindings} customs={customs} canWrite={usersWrite} inherited={rolesOfUser(u.id, bindings, groups, byGroup, customs)} />
               </span>
               {usersWrite && (
                 <DeleteButton
@@ -330,9 +352,6 @@ export function OrganizationsPage() {
             <button className="btn pri" type="button" onClick={() => { setParams({ new: '1' }, { replace: true }); }}>+ {t('org.new')}</button>
           </span>
         )}
-      </div>
-      <div className="gauges">
-        <Gauge k={t('org.title')} v={orgs.data ? String(all.filter((o) => o.status === 'active').length) : '·'} s={orgs.data ? t('dash.disabled', { n: all.filter((o) => o.status !== 'active').length }) : ''} />
       </div>
       {creating && <NewOrganization onDone={(id) => { setParams(id ? { o: id } : {}, { replace: true }); }} />}
       <div className="filter">

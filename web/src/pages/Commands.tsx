@@ -71,6 +71,11 @@ export function CommandsPage() {
                     <code>{x.command}</code>
                     {x.redacted && <span className="tag" title={t('cmd.redactedHint')}>{t('cmd.redacted')}</span>}
                     {x.truncated && <span className="tag">{t('cmd.truncated')}</span>}
+                    {x.broadcast && (
+                      <Link className="tag cast-tag" title={t('hist.broadcastHint')} to={`/admin/commands?broadcast=${x.broadcast}`}>
+                        {t('hist.broadcast')}
+                      </Link>
+                    )}
                     {x.policy && (
                       <span
                         className={`st ${decisionOf(x) === 'denied' ? 'st-red' : x.policy.action === 'alert' || x.policy.action === 'review' ? 'st-amb' : 'st-go'}`}

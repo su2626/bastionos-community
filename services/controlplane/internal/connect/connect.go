@@ -10,8 +10,12 @@ package connect
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -243,6 +247,14 @@ type Request struct {
 	// privileged account (ADR-0086): a pushed rotation is left for
 	// another gateway.
 	AccountPush bool
+	// WindowsRotations is true when the SSH gateway rotates Windows
+	// passwords (ADR-0139): a Windows rotation is left for another gateway.
+	WindowsRotations bool
+	// DatabaseRotations is true for a database gateway's claim (ADR-0139):
+	// it is handed database rotations of DatabaseProtocols only, and an
+	// SSH gateway none. Set from the gateway's identity, not what it says.
+	DatabaseRotations bool
+	DatabaseProtocols []string
 	// Telnet is true when the SSH gateway reaches Telnet targets
 	// (ADR-0074): an SSH connection to an asset that offers Telnet and
 	// not SSH is then decided for telnet.
@@ -265,6 +277,13 @@ type Request struct {
 	// (ADR-0108). A connection masking policies apply to is refused to a
 	// database client, and to a gateway that does not mask.
 	Workbench, Masks bool
+	// Confirmed: the ticket or token that opens the connection was
+	// confirmed by a reviewer already (ADR-0138).
+	Confirmed bool
+	// CanConfirm: the gateway can hold the user while a reviewer confirms
+	// the connection; without it a connection that needs a confirmation is
+	// refused.
+	CanConfirm bool
 }
 
 // CertificateIssuer issues the wrapped client certificate of one
@@ -556,6 +575,18 @@ func (s *Service) Authorize(ctx context.Context, r Request) (Grant, error) {
 	}
 	if frozen != "" {
 		return deny(frozen, &DeniedError{Reason: frozen})
+	}
+	// A confirmation by a reviewer (ADR-0138), asked before any secret is
+	// checked out.
+	if d.Confirm != nil && !r.Confirmed {
+		err := s.confirmed(ctx, r.User, r.Session, org, account, r.Protocol, r.Client, d, r.CanConfirm)
+		var denied *DeniedError
+		if errors.As(err, &denied) {
+			return deny(denied.Reason, err)
+		}
+		if err != nil {
+			return Grant{}, err
+		}
 	}
 	// Masking (ADR-0108): only the workbench's results are masked, by a
 	// gateway that says it masks them.
@@ -988,11 +1019,138 @@ func (s *Service) TrustHostKey(ctx context.Context, org, id uuid.UUID, gateway, 
 var rdpFingerprint = regexp.MustCompile(`^([0-9a-f]{2}:){31}[0-9a-f]{2}$`)
 
 // TrustRDPCertificate checks the certificate an RDP server presented for a
-// desktop still being set up (ADR-0083), as TrustHostKey does for SSH:
-// the first one seen for the asset is trusted and audited, afterwards only
-// that one is accepted, and a mismatch fails the connection.
-func (s *Service) TrustRDPCertificate(ctx context.Context, org, id uuid.UUID, gateway, fingerprint string) error {
-	return s.trustCertificate(ctx, org, id, gateway, fingerprint, ModeRDP)
+// desktop still being set up, as the asset says (ADR-0135): by default as
+// TrustHostKey does for SSH (ADR-0083), the first one seen for the asset
+// trusted and audited, afterwards only that one; only the fingerprint an
+// administrator pinned; or a chain to the asset's authorities for its
+// name, the fingerprint then following renewals. A refusal fails the
+// connection. chain is what the server sent, its own certificate first.
+func (s *Service) TrustRDPCertificate(ctx context.Context, org, id uuid.UUID, gateway, fingerprint string, chain [][]byte) error {
+	if !rdpFingerprint.MatchString(fingerprint) {
+		return ErrState
+	}
+	var refused bool
+	err := s.db.InOrg(ctx, org, func(tx pgx.Tx) error {
+		c, err := lockConn(ctx, tx, org, id, gateway)
+		if err != nil {
+			return err
+		}
+		if c.status != StatusAuthorized || c.protocol != ModeRDP {
+			return ErrState
+		}
+		var known *string
+		var check, ca, name, address string
+		if err := tx.QueryRow(ctx, `SELECT rdp_certificate, rdp_certificate_check, coalesce(rdp_certificate_ca, ''),
+				coalesce(rdp_certificate_name, ''), address FROM assets WHERE org_id = $1 AND id = $2 FOR UPDATE`, org, c.asset).
+			Scan(&known, &check, &ca, &name, &address); err != nil {
+			return err
+		}
+		refuse := func(reason string) error {
+			refused = true
+			return s.end(ctx, tx, org, id, c, StatusFailed, reason)
+		}
+		trust := func(action string) error {
+			if _, err := tx.Exec(ctx, "UPDATE assets SET rdp_certificate = $3 WHERE org_id = $1 AND id = $2", org, c.asset, fingerprint); err != nil {
+				return err
+			}
+			return audit.Append(ctx, tx, audit.Event{Schema: audit.AdminChange, Org: org,
+				Actor:   &audit.Actor{Type: audit.ActorSystem, Display: gateway},
+				Outcome: audit.Success, Data: audit.Change("asset", "rdp_certificate."+action, c.asset,
+					map[string]any{"connection_id": id.String(), "fingerprint": fingerprint, "check": check})})
+		}
+		switch check {
+		case inventory.RDPCheckPinned:
+			switch {
+			case known == nil:
+				return refuse("rdp_certificate_unpinned")
+			case *known != fingerprint:
+				return refuse("rdp_certificate_mismatch")
+			}
+			return nil
+		case inventory.RDPCheckAuthority:
+			if err := verifyRDPChain(fingerprint, chain, ca, rdpCertName(name, address), s.now()); err != nil {
+				return refuse("rdp_certificate_untrusted")
+			}
+			switch {
+			case known != nil && *known == fingerprint:
+				return nil
+			case known != nil:
+				return trust("renewed")
+			}
+			return trust("trusted")
+		}
+		switch {
+		case known != nil && *known == fingerprint:
+			return nil
+		case known != nil:
+			return refuse("rdp_certificate_mismatch")
+		}
+		return trust("trusted")
+	})
+	if err != nil {
+		return err
+	}
+	if refused {
+		return ErrCertificateMismatch
+	}
+	return nil
+}
+
+// rdpCertName is the name an authority's certificate must be for: the
+// asset's own, else the host of its address.
+func rdpCertName(name, address string) string {
+	if name != "" {
+		return name
+	}
+	if h, _, err := net.SplitHostPort(address); err == nil {
+		return h
+	}
+	return strings.Trim(address, "[]")
+}
+
+// maxRDPChain bounds the certificates of a chain, and the size of each.
+const (
+	maxRDPChain     = 8
+	maxRDPChainCert = 16 << 10
+)
+
+// verifyRDPChain checks that chain, whose first certificate has
+// fingerprint, leads to the authorities ca (PEM; the system's when empty)
+// for name. Any extended key usage is accepted: certificates of Windows'
+// Remote Desktop Authentication template carry their own.
+func verifyRDPChain(fingerprint string, chain [][]byte, ca, name string, now time.Time) error {
+	if len(chain) == 0 || len(chain) > maxRDPChain {
+		return errors.New("no chain")
+	}
+	certs := make([]*x509.Certificate, 0, len(chain))
+	for _, der := range chain {
+		if len(der) > maxRDPChainCert {
+			return errors.New("certificate too large")
+		}
+		c, err := x509.ParseCertificate(der)
+		if err != nil {
+			return err
+		}
+		certs = append(certs, c)
+	}
+	sum := sha256.Sum256(certs[0].Raw)
+	if fp, _ := inventory.NormalizeRDPFingerprint(hex.EncodeToString(sum[:])); fp != fingerprint {
+		return errors.New("the chain is not the fingerprint's")
+	}
+	opts := x509.VerifyOptions{DNSName: name, Intermediates: x509.NewCertPool(), CurrentTime: now,
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}}
+	for _, c := range certs[1:] {
+		opts.Intermediates.AddCert(c)
+	}
+	if ca != "" {
+		pool, ok := inventory.ParseRDPCA(ca)
+		if !ok {
+			return errors.New("unreadable authorities")
+		}
+		opts.Roots = pool
+	}
+	_, err := certs[0].Verify(opts)
+	return err
 }
 
 // TrustSQLServerCertificate does the same for the certificate a SQL

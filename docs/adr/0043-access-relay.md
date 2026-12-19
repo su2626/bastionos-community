@@ -67,6 +67,11 @@ its place, and set its rules (2026-11-18):
     that header the user sent.
   - It maps each channel type to that one destination. Nothing in a
     stream chooses where it goes.
+  - `connector`: a site gateway's link that reached the relay's HTTPS
+    port asking for `bastionos-connector/1`, which the relay tells from a
+    browser by the ClientHello alone. The entry ends TLS and passes the
+    link to the SSH gateway's listener behind the front (amended
+    2026-12-17, [ADR-0142](0142-site-gateways-through-external-access-portals.md)).
 - **Only external accounts come in.**
   - A member of an organization can be marked **external**
     (`org_members.external`). An external member holds no administrative

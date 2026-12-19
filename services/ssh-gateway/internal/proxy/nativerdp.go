@@ -5,20 +5,29 @@ package proxy
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
 
 	"github.com/su2626/bastionos/libs/go/platform/drain"
 	"github.com/su2626/bastionos/libs/go/platform/preauth"
+	"github.com/su2626/bastionos/services/ssh-gateway/internal/cliprdr"
 	"github.com/su2626/bastionos/services/ssh-gateway/internal/guac"
 	"github.com/su2626/bastionos/services/ssh-gateway/internal/guacdisplay"
 	"github.com/su2626/bastionos/services/ssh-gateway/internal/keymap"
+	"github.com/su2626/bastionos/services/ssh-gateway/internal/rdpdr"
 	"github.com/su2626/bastionos/services/ssh-gateway/internal/rdpsrv"
 )
 
@@ -170,8 +179,25 @@ func (s *Server) nativeRDP(ctx context.Context, nc net.Conn) {
 func (s *Server) rdpDesktop(cctx, ctx context.Context, rc *rdpsrv.Conn, g Grant, log *slog.Logger) {
 	width, height := rc.Info.Width, rc.Info.Height
 	layout := keymap.ForLocale(rc.Info.KeyboardLayout)
+	// The clipboard and the exchange drive (ADR-0135), when the client
+	// asked for their channels and the grant allows a direction.
+	clip := rc.HasChannel("cliprdr") && (g.May("upload") || g.May("download"))
+	var drive string
+	if rc.HasChannel("rdpdr") {
+		var err error
+		if drive, err = s.driveDir(g); err != nil {
+			log.Warn("exchange drive unavailable", "error", err.Error())
+			drive = ""
+		}
+	}
+	driveRunning := false
+	defer func() {
+		if drive != "" && !driveRunning {
+			_ = os.RemoveAll(drive)
+		}
+	}()
 	od, refused := s.openDesktop(cctx, g, desktopOptions{width: width, height: height, dpi: defaultDPI,
-		layout: layout.Name, images: nativeImages, noClipboard: true}, log)
+		layout: layout.Name, images: nativeImages, noClipboard: !clip, drive: drive}, log)
 	if refused != nil {
 		rc.Disconnect(rdpRefusal(refused.code))
 		return
@@ -183,7 +209,8 @@ func (s *Server) rdpDesktop(cctx, ctx context.Context, rc *rdpsrv.Conn, g Grant,
 		s.end(g, false, "client_disconnected")
 		return
 	}
-	log.Info("desktop opened", "mode", g.Mode, "width", width, "height", height, "bpp", rc.Info.Bpp, "keyboard", layout.Name)
+	log.Info("desktop opened", "mode", g.Mode, "width", width, "height", height, "bpp", rc.Info.Bpp, "keyboard", layout.Name,
+		"clipboard", clip, "drive", drive != "")
 
 	done := make(chan string, 10)
 	hctx, stopHeartbeat := context.WithCancel(cctx)
@@ -201,6 +228,34 @@ func (s *Server) rdpDesktop(cctx, ctx context.Context, rc *rdpsrv.Conn, g Grant,
 		_, err := io.WriteString(od.gc, b.String())
 		return err
 	}
+	var cm sync.Mutex // the clipboard
+	var cl *cliprdr.Server
+	if clip {
+		cl = cliprdr.New(func(b []byte) error { return rc.SendChannel("cliprdr", b) }, g.May("upload"), g.May("download"))
+	}
+	var dr *rdpdr.Server
+	if drive != "" {
+		dr = rdpdr.New(func(b []byte) error { return rc.SendChannel("rdpdr", b) })
+		driveRunning = true
+		go s.runDrive(hctx, g, dr, drive, log)
+		defer dr.Close()
+	}
+	// The channels start once the client is active (its first Refresh).
+	startChannels := sync.OnceFunc(func() {
+		if cl != nil {
+			cm.Lock()
+			err := cl.Start()
+			cm.Unlock()
+			if err != nil {
+				log.Info("clipboard not opened", "error", err.Error())
+			}
+		}
+		if dr != nil {
+			if err := dr.Start(); err != nil {
+				log.Info("drive redirection not opened", "error", err.Error())
+			}
+		}
+	})
 	var dm sync.Mutex // the display and what is sent to the client
 	display := guacdisplay.New(width, height)
 	suppressed := false
@@ -274,6 +329,32 @@ func (s *Server) rdpDesktop(cctx, ctx context.Context, rc *rdpsrv.Conn, g Grant,
 					done <- "client_disconnected"
 					return
 				}
+				if e.Kind == rdpsrv.Refresh {
+					startChannels()
+				}
+				continue
+			}
+			if e.Kind == rdpsrv.Channel {
+				switch {
+				case e.Channel == "cliprdr" && cl != nil:
+					cm.Lock()
+					text, got, err := cl.Handle(e.Data)
+					cm.Unlock()
+					if err != nil {
+						log.Info("clipboard message refused", "error", err.Error())
+					}
+					if got && text != "" {
+						if toGuacd(clipboardInstructions(text)...) != nil {
+							done <- reasonGuacdClosed
+							return
+						}
+						s.reportClipboard(g, "paste", text, log)
+					}
+				case e.Channel == "rdpdr" && dr != nil:
+					if err := dr.Handle(e.Data); err != nil {
+						log.Info("drive redirection message refused", "error", err.Error())
+					}
+				}
 				continue
 			}
 			if ins := in.event(e); len(ins) > 0 {
@@ -286,6 +367,7 @@ func (s *Server) rdpDesktop(cctx, ctx context.Context, rc *rdpsrv.Conn, g Grant,
 	}()
 	go func() { // guacd
 		st := &streams{in: map[string]bool{}, blocked: map[string]bool{}}
+		var copied *clipboardStream // the desktop's clipboard, being sent
 		var batch strings.Builder
 		var pending []guac.Instruction // recorded in batch, not drawn yet
 		record := func() error {
@@ -300,6 +382,8 @@ func (s *Server) rdpDesktop(cctx, ctx context.Context, rc *rdpsrv.Conn, g Grant,
 			}
 			return err
 		}
+		var clipText string
+		var clipReady bool
 		for {
 			in, raw, err := od.gr.Read()
 			if err != nil {
@@ -332,6 +416,13 @@ func (s *Server) rdpDesktop(cctx, ctx context.Context, rc *rdpsrv.Conn, g Grant,
 			if !pass {
 				continue
 			}
+			// The desktop's clipboard reaches the client only once recorded,
+			// like the drawing.
+			if cl != nil {
+				if text, ok := copied.take(&copied, in); ok {
+					clipText, clipReady = text, true
+				}
+			}
 			// Recorded as the browser would have been sent it: the console
 			// replays it. Drawn only once recorded, so that nothing the
 			// client sees, even on a refresh, is missing from the
@@ -339,12 +430,24 @@ func (s *Server) rdpDesktop(cctx, ctx context.Context, rc *rdpsrv.Conn, g Grant,
 			batch.WriteString(raw)
 			pending = append(pending, in)
 			sync := in.Opcode == "sync"
-			if !sync && batch.Len() < desktopBatch {
+			if !sync && !clipReady && batch.Len() < desktopBatch {
 				continue
 			}
 			if record() != nil {
 				done <- "recording_failed"
 				return
+			}
+			if clipReady {
+				text := clipText
+				clipText, clipReady = "", false
+				cm.Lock()
+				err := cl.Offer(text)
+				cm.Unlock()
+				if err != nil {
+					done <- "client_disconnected"
+					return
+				}
+				s.reportClipboard(g, "copy", text, log)
 			}
 			err = func() error {
 				dm.Lock()
@@ -394,6 +497,78 @@ func (s *Server) rdpDesktop(cctx, ctx context.Context, rc *rdpsrv.Conn, g Grant,
 	s.end(g, false, reason)
 	rc.Disconnect(rdpEnd(reason))
 	log.Info("desktop ended", "reason", reason)
+}
+
+// clipboardChunk is the most text of one blob sent to guacd: 6 KiB, 8 KiB
+// of base64.
+const clipboardChunk = 6 << 10
+
+// clipboardInstructions send text to guacd's clipboard: a stream of its
+// own, never one guacd opened.
+func clipboardInstructions(text string) []guac.Instruction {
+	const stream = "1"
+	ins := []guac.Instruction{guac.New("clipboard", stream, "text/plain")}
+	b := []byte(text)
+	for len(b) > 0 {
+		n := min(clipboardChunk, len(b))
+		ins = append(ins, guac.New("blob", stream, base64.StdEncoding.EncodeToString(b[:n])))
+		b = b[n:]
+	}
+	return append(ins, guac.New("end", stream))
+}
+
+// clipboardStream is the desktop's clipboard as guacd sends it.
+type clipboardStream struct {
+	stream string
+	data   []byte
+	over   bool
+}
+
+// take follows the clipboard streams of guacd: a clipboard instruction
+// starts one (in *cur), its blobs fill it, its end returns the text.
+func (c *clipboardStream) take(cur **clipboardStream, in guac.Instruction) (string, bool) {
+	switch in.Opcode {
+	case "clipboard":
+		if len(in.Args) == 2 && strings.HasPrefix(in.Args[1], "text/") {
+			*cur = &clipboardStream{stream: in.Args[0]}
+		}
+	case "blob":
+		if c == nil || len(in.Args) != 2 || in.Args[0] != c.stream || c.over {
+			return "", false
+		}
+		b, err := base64.StdEncoding.DecodeString(in.Args[1])
+		if err != nil || len(c.data)+len(b) > cliprdr.MaxText {
+			c.over = true
+			return "", false
+		}
+		c.data = append(c.data, b...)
+	case "end":
+		if c == nil || len(in.Args) != 1 || in.Args[0] != c.stream {
+			return "", false
+		}
+		*cur = nil
+		if c.over || !utf8.Valid(c.data) {
+			return "", false
+		}
+		return string(c.data), true
+	}
+	return "", false
+}
+
+// reportClipboard reports text that crossed the clipboard as a transfer
+// of the connection (ADR-0135): its size and SHA-256, never the text.
+func (s *Server) reportClipboard(g Grant, op, text string, log *slog.Logger) {
+	sum := sha256.Sum256([]byte(text))
+	now := time.Now().UTC()
+	it := TransferItem{ID: uuid.Must(uuid.NewV7()).String(), Channel: 1, Operation: op, Path: "clipboard",
+		Bytes: int64(len(text)), SHA256: hex.EncodeToString(sum[:]), Outcome: "ok", StartedAt: now, EndedAt: now}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := s.CP.Transfers(ctx, g, []TransferItem{it}); err != nil {
+			log.Warn("clipboard transfer not reported", "error", err.Error())
+		}
+	}()
 }
 
 // rdpInput turns a native client's input into Guacamole instructions.

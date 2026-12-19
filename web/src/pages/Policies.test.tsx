@@ -142,8 +142,8 @@ describe('access policies', () => {
     ]);
     const user = userEvent.setup();
     renderApp('/admin/policies');
-    await user.click(await screen.findByRole('link', { name: /nouvelle politique/ }));
-    const form = await screen.findByRole('form', { name: 'nouvelle politique' });
+    await user.click(await screen.findByRole('link', { name: /nouvelle règle/ }));
+    const form = await screen.findByRole('form', { name: 'nouvelle règle' });
     const summary = within(form).getByRole('complementary', { name: 'En clair' });
     expect(summary).toHaveTextContent('personne pour l’instant');
     expect(within(summary).getByText('Choisissez au moins un utilisateur ou un groupe.')).toBeInTheDocument();
@@ -183,7 +183,7 @@ describe('access policies', () => {
 
     await user.click(within(form).getByRole('button', { name: /créer/ }));
     await waitFor(() => {
-      expect(screen.queryByRole('form', { name: 'nouvelle politique' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('form', { name: 'nouvelle règle' })).not.toBeInTheDocument();
     });
     const posts = calls.filter((c) => c.method === 'POST' && c.path === `${base}/access-policies`);
     expect(posts).toHaveLength(2);
@@ -208,7 +208,7 @@ describe('access policies', () => {
     ]);
     const user = userEvent.setup();
     renderApp(`/admin/policies/new?user=${bob.id}&asset=${asset.id}&name=Acc%C3%A8s`);
-    const form = await screen.findByRole('form', { name: 'nouvelle politique' });
+    const form = await screen.findByRole('form', { name: 'nouvelle règle' });
     expect(within(form).getByLabelText('nom')).toHaveValue('Accès');
     expect(await within(form).findByRole('button', { name: 'retirer prd-web-01' })).toBeInTheDocument();
     // The asset found by the search is the one already picked: unticking drops it.
@@ -232,10 +232,28 @@ describe('access policies', () => {
     });
   });
 
+  it('asks a reviewer to confirm each connection', async () => {
+    const calls = server(admin, [], [
+      on('POST', `${base}/access-policies`, (c) => ({ status: 201, body: { ...denyNights, ...(c.body as object), id: '0193a9b0-0000-7000-8000-00000000f004' } })),
+    ]);
+    const user = userEvent.setup();
+    renderApp(`/admin/policies/new?user=${bob.id}&asset=${asset.id}&name=Prod`);
+    const form = await screen.findByRole('form', { name: 'nouvelle règle' });
+    await within(form).findByRole('button', { name: 'retirer prd-web-01' });
+    await user.click(within(form).getByRole('checkbox', { name: 'Faire confirmer chaque connexion par un valideur' }));
+    expect(within(form).getByRole('button', { name: /créer/ })).toBeDisabled();
+    await choose(user, within(form).getByRole('combobox', { name: 'Valideurs' }), 'bob', 'bob · Bob');
+    await user.click(within(form).getByRole('button', { name: /créer/ }));
+    await waitFor(() => {
+      expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1);
+    });
+    expect(calls.find((c) => c.method === 'POST')?.body).toMatchObject({ confirmation: { users: [bob.id], groups: [], minutes: 5 } });
+  });
+
   it('sends old links to the new page', async () => {
     server(admin, []);
     renderApp(`/admin/policies?new=1&asset=${asset.id}&name=x`);
-    const form = await screen.findByRole('form', { name: 'nouvelle politique' });
+    const form = await screen.findByRole('form', { name: 'nouvelle règle' });
     expect(within(form).getByLabelText('nom')).toHaveValue('x');
   });
 
@@ -244,10 +262,10 @@ describe('access policies', () => {
     const user = userEvent.setup();
     renderApp('/admin/policies');
     await user.click(await screen.findByRole('link', { name: 'no root at night' }));
-    const form = await screen.findByRole('form', { name: 'politique no root at night' });
+    const form = await screen.findByRole('form', { name: 'règle no root at night' });
     expect(within(form).getByLabelText('fuseau horaire')).toHaveValue('Europe/Paris');
     expect(within(form).getByRole('button', { name: 'retirer root@prd-web-01' })).toBeInTheDocument();
-    await user.click(within(form).getByRole('button', { name: 'supprimer la politique' }));
+    await user.click(within(form).getByRole('button', { name: 'supprimer la règle' }));
     expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
     await user.click(within(form).getByRole('button', { name: 'confirmer la suppression' }));
     expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(1);
@@ -261,7 +279,7 @@ describe('access policies', () => {
     const user = userEvent.setup();
     renderApp('/admin/policies');
     await user.click(await screen.findByRole('link', { name: 'no root at night' }));
-    const form = await screen.findByRole('form', { name: 'politique no root at night' });
+    const form = await screen.findByRole('form', { name: 'règle no root at night' });
     await user.type(within(form).getByLabelText('nom'), '!');
     await user.click(within(form).getByRole('button', { name: /enregistrer/ }));
     await waitFor(() => {
@@ -299,11 +317,11 @@ describe('access policies', () => {
     expect(await within(sim).findByRole('status')).toHaveTextContent('REFUSÉ');
 
     await user.click(screen.getByRole('link', { name: 'no root at night' }));
-    const form = await screen.findByRole('form', { name: 'politique no root at night' });
-    await user.click(within(form).getByRole('button', { name: 'supprimer la politique' }));
+    const form = await screen.findByRole('form', { name: 'règle no root at night' });
+    await user.click(within(form).getByRole('button', { name: 'supprimer la règle' }));
     await user.click(within(form).getByRole('button', { name: 'confirmer la suppression' }));
     await waitFor(() => {
-      expect(screen.queryByRole('form', { name: 'politique no root at night' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('form', { name: 'règle no root at night' })).not.toBeInTheDocument();
     });
     expect(within(await screen.findByRole('form', { name: 'simuler un accès' })).queryByRole('status')).not.toBeInTheDocument();
   });
@@ -319,7 +337,7 @@ describe('access policies', () => {
     renderApp('/admin/policies');
     const form = await screen.findByRole('form', { name: 'simuler un accès' });
     // Read-only callers get neither the create button nor the editor.
-    expect(screen.queryByRole('link', { name: /nouvelle politique/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /nouvelle règle/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'no root at night' })).not.toBeInTheDocument();
     await choose(user, await within(form).findByRole('combobox', { name: 'utilisateur' }), 'bob', 'bob (Bob)');
     await choose(user, await within(form).findByRole('combobox', { name: 'asset' }), 'prd-web-01');

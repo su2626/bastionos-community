@@ -52,6 +52,9 @@ func vncServer(t *testing.T, password string) (string, <-chan uint32) {
 	return ln.Addr().String(), keys
 }
 
+// vncCuts, when set, receives the text the VNC client cut.
+var vncCuts chan string
+
 func serveVNC(c net.Conn, password string, keys chan<- uint32) error {
 	const w, h = 64, 48
 	if _, err := io.WriteString(c, "RFB 003.008\n"); err != nil {
@@ -142,10 +145,20 @@ func serveVNC(c net.Conn, password string, keys chan<- uint32) error {
 			}
 		case 5: // PointerEvent
 			_, err = io.ReadFull(c, make([]byte, 5))
-		case 6: // ClientCutText
+		case 6: // ClientCutText: with vncCuts, reported and answered
+			// with a ServerCutText of the desktop.
 			hdr := make([]byte, 7)
 			if _, err = io.ReadFull(c, hdr); err == nil {
-				_, err = io.ReadFull(c, make([]byte, binary.BigEndian.Uint32(hdr[3:])))
+				text := make([]byte, binary.BigEndian.Uint32(hdr[3:]))
+				if _, err = io.ReadFull(c, text); err == nil && vncCuts != nil {
+					vncCuts <- string(text)
+					reply := "from desktop: " + string(text)
+					var u bytes.Buffer
+					u.Write([]byte{3, 0, 0, 0})
+					_ = binary.Write(&u, binary.BigEndian, uint32(len(reply))) //nolint:gosec // a test text
+					u.WriteString(reply)
+					_, err = c.Write(u.Bytes())
+				}
 			}
 		default:
 			return errors.New("unknown client message")

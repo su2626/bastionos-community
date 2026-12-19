@@ -170,5 +170,14 @@ func (s *Service) SweepRotationsEvery(ctx context.Context, log func(ctx context.
 		if err != nil && ctx.Err() == nil {
 			log(ctx, "looking for stale password rotations failed", "error", err.Error())
 		}
+		started = time.Now()
+		n, err = s.SweepAccountScans(ctx)
+		s.Tasks.Done(ctx, tasks.AccountScans, started, n, err)
+		if n > 0 {
+			log(ctx, "account scans nobody reported were ended", "count", n)
+		}
+		if err != nil && ctx.Err() == nil {
+			log(ctx, "looking for stale account scans failed", "error", err.Error())
+		}
 	}
 }

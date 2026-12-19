@@ -47,6 +47,16 @@ function server(permissions: string[], theme: 'amber' | 'classic' = 'amber', ref
       return { status: 200, body: m };
     }),
     on('GET', `${base}/groups?limit=500`, () => ({ status: 200, body: { items: groups } })),
+    on('GET', /\/access-policies\?/, () => ({ status: 200, body: { items: [{ id: 'p-web', name: 'web-prod', effect: 'allow' }, { id: 'p-night', name: 'pas-la-nuit', effect: 'deny' }] } })),
+    on('GET', /\/members\/u-bob\/access\?/, () => ({
+      status: 200,
+      body: {
+        items: [{ id: 'a-web', name: 'web-01', address: '10.0.0.1', platform: 'linux', tags: [], access: [
+          { protocol: 'ssh', port: 22, accounts: [{ id: 'c-root', username: 'root', credential_type: 'password', privileged: true, actions: ['connect', 'download'], policy_ids: ['p-night', 'p-web'] }] },
+        ] }],
+        total: 1, platforms: { linux: 1 }, nodes: [], truncated: false, ssh_gateway: { port: 22 },
+      },
+    })),
     on('GET', /\/groups\/g-[a-z]+\/members$/, (c) => ({ status: 200, body: { items: members[c.path.split('/')[4] ?? ''] ?? [] } })),
     on('PUT', /\/groups\/g-ops\/members\/u-[a-z]+$/, (c) => {
       members['g-ops']?.push({ user_id: c.path.split('/').pop() ?? '', source: 'manual', created_at: at });
@@ -224,5 +234,29 @@ describe('users and groups', () => {
     await u.click(await screen.findByRole('button', { name: '+ Nouvel utilisateur' }));
     expect(screen.queryByRole('radiogroup', { name: 'Rôle' })).not.toBeInTheDocument();
     expect(screen.queryByRole('columnheader', { name: 'Rôle' })).not.toBeInTheDocument();
+  });
+
+  it('shows what a member may open, and by which rules', async () => {
+    server(['assets:read', 'members:read', 'policies:read']);
+    const u = userEvent.setup();
+    renderApp('/admin/users');
+    await u.click(await screen.findByRole('link', { name: 'bob' }));
+    const panel = await screen.findByRole('region', { name: 'bob' });
+    expect(within(panel).getByText('Accès effectifs')).toBeInTheDocument();
+    const row = (await within(panel).findByRole('link', { name: 'web-01' })).closest('li') as HTMLElement;
+    expect(within(row).getByText('ssh')).toBeInTheDocument();
+    expect(within(row).getByText('privilégié')).toBeInTheDocument();
+    expect(within(row).getByText('session · ↓ fichiers')).toHaveAttribute('title', 'shell et commandes, réception de fichiers');
+    expect(await within(row).findByRole('link', { name: 'web-prod' })).toHaveAttribute('href', '/admin/policies/p-web');
+    expect(within(row).getByRole('link', { name: 'pas-la-nuit' })).toHaveClass('bad');
+  });
+
+  it('hides effective access without policies:read', async () => {
+    server(['assets:read', 'members:read']);
+    const u = userEvent.setup();
+    renderApp('/admin/users');
+    await u.click(await screen.findByRole('link', { name: 'bob' }));
+    const panel = await screen.findByRole('region', { name: 'bob' });
+    expect(within(panel).queryByText('Accès effectifs')).not.toBeInTheDocument();
   });
 });

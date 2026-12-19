@@ -47,7 +47,7 @@ trap cleanup EXIT
 
 # The Community images. The Enterprise ones (the relay entry, the site
 # connector, the access relay, ADR-0111) come in the Enterprise archive.
-services="controlplane ssh-gateway db-gateway web web-browser installer"
+services="controlplane ssh-gateway db-gateway web web-browser keepalived ha-node installer"
 
 # BastionOS's images.
 commit=$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)
@@ -61,6 +61,14 @@ for s in $services; do
       # The isolated browsers of web sessions (ADR-0125).
       docker buildx build --platform "$platform" --load -f "$root/build/docker/web-browser.Dockerfile" \
         --build-arg VERSION="$version" --build-arg COMMIT="$commit" -t "$ref" "$root"
+    elif [ "$s" = keepalived ]; then
+      # Keepalived for the virtual IP of two hosts (ADR-0145).
+      docker buildx build --platform "$platform" --load -f "$root/build/docker/keepalived.Dockerfile" \
+        --build-arg VERSION="$version" -t "$ref" "$root"
+    elif [ "$s" = ha-node ]; then
+      # PostgreSQL under Patroni and etcd, everything included (ADR-0146).
+      docker buildx build --platform "$platform" --load -f "$root/build/docker/ha-node.Dockerfile" \
+        --build-arg VERSION="$version" -t "$ref" "$root"
     elif [ "$s" = installer ]; then
       # The deployment bundle the bastionos command installs (ADR-0095).
       docker buildx build --platform "$platform" --load -f "$root/build/docker/installer.Dockerfile" \
@@ -74,7 +82,7 @@ for s in $services; do
   docker image inspect "$ref" >/dev/null 2>&1 || { echo "missing image $ref (build it, or drop --no-build)" >&2; exit 1; }
   # A development image trusts the publicly known license root (ADR-0081):
   # it never goes into a bundle.
-  if [ "$s" != web ] && [ "$s" != installer ]; then
+  if [ "$s" != web ] && [ "$s" != installer ] && [ "$s" != keepalived ] && [ "$s" != ha-node ]; then
     tags=$(docker image inspect -f '{{index .Config.Labels "com.bastion-os.go-tags"}}' "$ref")
     [ -z "$tags" ] || { echo "$ref is a development image (Go tags: $tags); rebuild it without BASTION_GO_TAGS" >&2; exit 1; }
   fi

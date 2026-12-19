@@ -80,6 +80,19 @@ func TestModuleRotations(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), account.String()) || !strings.Contains(rec.Body.String(), `"credential_type":"password"`) {
 		t.Fatalf("catalog: %s", rec.Body)
 	}
+	if !strings.Contains(rec.Body.String(), `"platform":"linux"`) {
+		t.Fatalf("catalog platform: %s", rec.Body)
+	}
+	rec = sa.do(http.MethodPost, "/catalog", `{"scopes":[{"all":true}],"platforms":["windows","postgresql"]}`)
+	expect(t, rec, http.StatusOK, "")
+	if strings.Contains(rec.Body.String(), account.String()) {
+		t.Fatalf("catalog of other platforms: %s", rec.Body)
+	}
+	rec = sa.do(http.MethodPost, "/catalog", `{"scopes":[{"all":true}],"platforms":["linux"]}`)
+	expect(t, rec, http.StatusOK, "")
+	if !strings.Contains(rec.Body.String(), account.String()) {
+		t.Fatalf("catalog of linux: %s", rec.Body)
+	}
 	rec = sa.do(http.MethodPost, "/catalog", `{"scopes":[{"all":true}],"credential_type":"ssh_key"}`)
 	expect(t, rec, http.StatusOK, "")
 	if strings.Contains(rec.Body.String(), account.String()) {

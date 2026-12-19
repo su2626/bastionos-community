@@ -86,6 +86,33 @@ instance waits for it (at most two minutes, the time for a stopped
 instance's lease to expire) then fails. The Helm chart has one replica of
 each by default; with the Enterprise images, set `replicas` above 1.
 
+With the Enterprise images, the license decides how many serve
+([ADR-0143](../adr/0143-active-passive-and-active-active.md)):
+
+| License | Several instances of a service |
+|---|---|
+| Ultimate (`ha-active-active`) | every one serves; spread the load with the Service or your load balancer |
+| Standard (`ha-active-passive`) | one is active; the others are on standby: alive (`/healthz` 200), not ready (`/readyz` 503 `standby`), SSH and database ports closed. One takes over at once when the active one stops, within 60 s when it dies |
+| Basic, or a lapsed license | one serves; the others fail after two minutes and are restarted, as in Community |
+
+With Helm and a Standard license, set `highAvailability.mode:
+active-passive`: an update then replaces the replicas all at once (none
+could become Ready while the active one holds the lease), and no
+PodDisruptionBudget is made. Leave `active-active` with Ultimate.
+
+- When the license changes so that fewer may serve (Ultimate lapsing, a
+  Standard license in its place), the instances that lose their lease step
+  down: no new connection, the open sessions go on until they end, then
+  the process exits and is restarted on standby or to wait.
+- BastionOS manages no virtual IP. Whatever is in front (Kubernetes
+  Service, load balancer, keepalived) must follow `/readyz` (port 8080 of
+  each service, plain HTTP inside the stack).
+- `BASTION_NODE` names the machine a control plane or gateway runs on:
+  then the machine whose control plane is active is active as a whole,
+  its gateways included. Set it on every service of a machine when the
+  services are grouped by machine (Compose on two hosts,
+  [HA-TWO-HOSTS](HA-TWO-HOSTS.md)); leave it unset in Kubernetes.
+
 `compose.ha.yaml` (with `compose.enterprise.yaml`) adds a second control plane (same network name as the
 first one) and a second SSH gateway (SSH on `BASTION_SSH2_PORT`, 2223).
 `scripts/ha-drills.sh` loses each in turn, then PostgreSQL, while
@@ -218,7 +245,31 @@ an address and a certificate:
 | Setting | Meaning |
 |---|---|
 | `BASTION_SSH_CONNECTOR_ADDR` | Listening address, for example `:8022`. Empty: no connectors |
+| `BASTION_SSH_CONNECTOR_PROXIED_ADDR` | Listener behind the console's HTTPS front, for example `:8024`: each connection starts with a PROXY header (v1 or v2). Never publish it |
 | `BASTION_SSH_CONNECTOR_TLS_CERT_FILE`, `BASTION_SSH_CONNECTOR_TLS_KEY_FILE` | The certificate the sites check, for the name they dial. Read again when the files change |
+
+**On port 443** ([ADR-0134](../adr/0134-site-connectors-on-443.md)). With
+the Traefik front of `compose.tls.yaml`, sites dial the console's name on
+443: Traefik sends the connections that ask for the protocol
+`bastionos-connector/1` to `BASTION_TLS_CONNECTORS` (`ssh-gateway:8024`,
+several separated by commas, empty for none), with the console's
+certificate on the site's side and the internal authority on the
+gateway's. Nothing to open besides 443, no certificate of its own for the
+gateway. Behind another front, do the same: choose by ALPN, end TLS with
+the console's certificate, open TLS to port 8024 (internal authority, name
+`ssh-gateway`) with `send-proxy-v2` (HAProxy) or `proxy_protocol on`
+(nginx). For example with HAProxy:
+
+```haproxy
+frontend https
+  mode tcp
+  bind :443 ssl crt /etc/haproxy/console.pem alpn h2,http/1.1,bastionos-connector/1
+  use_backend connectors if { ssl_fc_alpn -i bastionos-connector/1 }
+  default_backend console_http   # your console backend, reached as today
+backend connectors
+  mode tcp
+  server gw ssh-gateway:8024 ssl ca-file /etc/haproxy/internal-ca.pem verifyhost ssh-gateway send-proxy-v2
+```
 
 - The sites must reach this port, and only this one. Publish it through a
   TCP load balancer (no TLS termination: the connector checks the
@@ -237,15 +288,20 @@ runs the `site-connector` image:
 
 | Setting | Meaning |
 |---|---|
-| `BASTION_CONNECTOR_GATEWAY` | `host:port` of the central listener, by the name of its certificate |
+| `BASTION_CONNECTOR_GATEWAY` | `host:port` of the central BastionOS, by the name of its certificate: the console's name and `443`, the direct listener (`8022`), or an external access portal's public name and `443` ([ADR-0142](../adr/0142-site-gateways-through-external-access-portals.md)). Several, comma-separated: each link goes to one and moves to the next when it cannot link |
 | `BASTION_CONNECTOR_TOKEN_FILE` | File that holds the token |
 | `BASTION_CONNECTOR_ALLOW` | Required. What the central BastionOS may reach: `10.20.0.0/16:22,10.20.5.4:2222-2230` |
 | `BASTION_CONNECTOR_CA_FILE` | Certificate authority of the gateway's certificate, when it is not a public one |
 | `BASTION_CONNECTOR_HOST_KEY_FILE` | The connector's own key, made at its first start (`/var/lib/bastionos/connector_host_key`). Keep it across restarts |
-| `BASTION_CONNECTOR_LINKS` | Links kept open, 2 by default, 8 at most |
+| `BASTION_CONNECTOR_LINKS` | Links kept open, 2 by default, 8 at most, and at least one per address of `BASTION_CONNECTOR_GATEWAY` |
+| `BASTION_CONNECTOR_PROXY` | HTTP proxy of the site, `http://proxy:3128` (or `https://`), used with `CONNECT`. Unset: `HTTPS_PROXY` and `NO_PROXY`; `direct`: none |
+| `BASTION_CONNECTOR_PROXY_USER`, `BASTION_CONNECTOR_PROXY_PASSWORD_FILE` | Basic authentication at the proxy (never in the URL) |
+| `BASTION_CONNECTOR_PROXY_CA_FILE` | Authority of an `https://` proxy's certificate |
 
 - Outbound only: one TLS 1.3 connection per link to the central
-  listener. No inbound port, no VPN, no database.
+  BastionOS, directly or through the site's proxy. No inbound port, no
+  VPN, no database. Only the link uses the proxy, never the assets. A
+  proxy that inspects TLS must leave the console's name alone.
 - The connector resolves the names of the assets itself: an asset of the
   zone can be given by a name only the site knows.
 - A reinstalled connector has a new key and is refused until an
@@ -282,6 +338,7 @@ declare in the console.
 | `BASTION_ENTRY_SSH_GATEWAY` | `host:port` of the SSH gateway's entry listener (`BASTION_SSH_ENTRY_ADDR` on the gateway, for example `:8023`) |
 | `BASTION_ENTRY_KEY_FILE` | The entry's own key. Made at the first start when the file does not exist; its public half is in the entry's log (`key`) |
 | `BASTION_ENTRY_WEB_BACKEND`, `BASTION_ENTRY_WEB_CERT_FILE`, `BASTION_ENTRY_WEB_KEY_FILE` | The console's web server, and the certificate of the public name users type. All three or none: without them, only SSH is carried |
+| `BASTION_ENTRY_CONNECTOR_GATEWAY` | `host:port` of the SSH gateway's listener behind the HTTPS front (`ssh-gateway:8024`): site gateways may then link through the portals. Needs the web certificate. Empty by default: their links are refused |
 | `BASTION_ENTRY_INSTANCE` | This replica, as the console shows it (the host name by default) |
 
 - Compose: [`compose.relay.yaml`](../../deploy/compose/compose.relay.yaml)
@@ -335,6 +392,28 @@ runs the `access-relay` image:
 - A relay whose key changes is refused, the console shows the mismatch,
   and the attempt is audited. Declare the new fingerprint only after
   checking the reinstall.
+
+**Site gateways through the portals** ([ADR-0142](../adr/0142-site-gateways-through-external-access-portals.md),
+Enterprise Basic). A site gateway can dial an external access portal
+instead of the central BastionOS, so that the central BastionOS opens no
+inbound port at all:
+
+1. On the central BastionOS, set `BASTION_ENTRY_CONNECTOR_GATEWAY=ssh-gateway:8024`
+   (compose with `compose.enterprise.yaml`, whose gateway listens on
+   `:8024`) and restart the entry.
+2. At the site, set `BASTION_CONNECTOR_GATEWAY` to the portal's public
+   name on 443, or to two portals (`portal-a.example.com:443,portal-b.example.com:443`).
+   The site gateway checks the portal's public certificate, as a browser
+   does: no CA file is needed with a public authority.
+3. Once every site gateway goes through a portal, the console's 443 may
+   stop taking them (`BASTION_TLS_CONNECTORS=`) and 8022 need not be
+   published.
+
+The portal reads only the ClientHello to tell a site gateway from a
+browser; TLS ends at the entry, the token and the host key are checked by
+the central gateway as for a direct link. Disabling a portal, or the
+targeted freeze of panic mode, cuts the site gateways that link through it
+alone. Helm: not exposed yet.
 
 ## Second-factor seed key
 

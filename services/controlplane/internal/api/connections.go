@@ -314,6 +314,7 @@ func (s *Server) ListCommands(ctx context.Context, req apigen.ListCommandsReques
 			item.Policy = &apigen.CommandPolicyRef{Id: p.ID, Name: p.Name, Version: p.Version, Action: apigen.CommandPolicyAction(p.Action)}
 		}
 		item.ReviewId, item.ReviewStatus = reviewOf(c)
+		item.Broadcast = c.Broadcast
 		out.Items = append(out.Items, item)
 	}
 	if next != "" {
@@ -353,9 +354,12 @@ func (s *Server) CreateTerminalTicket(ctx context.Context, req apigen.CreateTerm
 	}
 	t, err := issue(ctx, p.User, p.Session.ID, req.OrgId, req.Body.Account, req.Body.Asset, string(mode), client)
 	var denied *connect.DeniedError
+	var waiting *connect.ConfirmationError
 	switch {
+	case errors.As(err, &waiting):
+		return apigen.CreateTerminalTicket409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse: confirmationRequired(waiting)}, nil
 	case errors.Is(err, connect.ErrNotDesktop):
-		return apigen.CreateTerminalTicket400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse: badRequest("A native client opens the modes rdp and vnc only.")}, nil
+		return apigen.CreateTerminalTicket400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse: badRequest("A native client opens the modes rdp, vnc, ssh and sftp only.")}, nil
 	case errors.Is(err, connect.ErrTargetNotFound):
 		return nf, nil
 	case errors.Is(err, connect.ErrNotSQL):
@@ -406,7 +410,7 @@ func (s *Server) ListMyTargets(ctx context.Context, req apigen.ListMyTargetsRequ
 	if err != nil {
 		return nil, err
 	}
-	if !slices.Contains(orgs, req.OrgId) {
+	if !slices.Contains(tokenOrgs(ctx, orgs), req.OrgId) {
 		return apigen.ListMyTargets404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse: notFound()}, nil
 	}
 	protocol := apigen.ListMyTargetsParamsProtocol("ssh")
@@ -462,7 +466,7 @@ func (s *Server) ListMyAccess(ctx context.Context, req apigen.ListMyAccessReques
 	if err != nil {
 		return nil, err
 	}
-	if !slices.Contains(orgs, req.OrgId) {
+	if !slices.Contains(tokenOrgs(ctx, orgs), req.OrgId) {
 		return apigen.ListMyAccess404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse: notFound()}, nil
 	}
 	f := access.AccessFilter{Limit: 100}
@@ -495,6 +499,12 @@ func (s *Server) ListMyAccess(ctx context.Context, req apigen.ListMyAccessReques
 	if err != nil {
 		return nil, err
 	}
+	return apigen.ListMyAccess200JSONResponse(s.myAccess(a, false)), nil
+}
+
+// myAccess shapes access for my-access and members/{userId}/access; rules
+// names the rules behind each account (callers with policies:read only).
+func (s *Server) myAccess(a access.Access, rules bool) apigen.MyAccess {
 	out := apigen.MyAccess{Items: make([]apigen.MyAccessAsset, 0, len(a.Assets)), Nodes: make([]apigen.MyTargetNode, 0, len(a.Nodes)),
 		Total: a.Total, Platforms: a.Platforms, Truncated: a.Truncated}
 	out.SshGateway.Port = s.SSHPublicPort
@@ -515,6 +525,13 @@ func (s *Server) ListMyAccess(ctx context.Context, req apigen.ListMyAccessReques
 				}
 				accounts = append(accounts, apigen.MyTargetAccount{Id: c.ID, Username: c.Username, CredentialType: apigen.CredentialType(c.CredentialType),
 					Privileged: c.Privileged, Actions: actions, EndsAt: c.Ends})
+				if rules {
+					ids := c.Policies
+					if ids == nil {
+						ids = []uuid.UUID{}
+					}
+					accounts[len(accounts)-1].PolicyIds = &ids
+				}
 			}
 			protocols = append(protocols, apigen.MyAccessProtocol{Protocol: pr.Protocol, Port: pr.Port, Accounts: accounts})
 		}
@@ -524,7 +541,52 @@ func (s *Server) ListMyAccess(ctx context.Context, req apigen.ListMyAccessReques
 	for _, n := range a.Nodes {
 		out.Nodes = append(out.Nodes, apigen.MyTargetNode{Id: n.ID, ParentId: nilIfZero(n.Parent), Name: n.Name})
 	}
-	return apigen.ListMyAccess200JSONResponse(out), nil
+	return out
+}
+
+// ListMemberAccess implements GET /orgs/{orgId}/members/{userId}/access.
+func (s *Server) ListMemberAccess(ctx context.Context, req apigen.ListMemberAccessRequestObject) (apigen.ListMemberAccessResponseObject, error) {
+	if s.Access == nil {
+		return nil, errors.New("access policies not configured")
+	}
+	_, visible, allowed, err := s.accessCaller(ctx, req.OrgId, authz.PoliciesRead, false)
+	switch {
+	case err != nil:
+		return nil, err
+	case !visible:
+		return apigen.ListMemberAccess404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse: notFound()}, nil
+	case !allowed:
+		return apigen.ListMemberAccess403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: forbidden()}, nil
+	}
+	f := access.AccessFilter{Limit: 100}
+	if req.Params.Q != nil {
+		f.Q = *req.Params.Q
+	}
+	if req.Params.Platform != nil {
+		f.Platforms = *req.Params.Platform
+	}
+	if req.Params.Offset != nil {
+		f.Offset = *req.Params.Offset
+	}
+	if req.Params.Limit != nil {
+		f.Limit = *req.Params.Limit
+	}
+	var client netip.Addr
+	if req.Params.SourceIp != nil {
+		client, err = netip.ParseAddr(*req.Params.SourceIp)
+		if err != nil {
+			return apigen.ListMemberAccess400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse: badRequest("Invalid source_ip.")}, nil
+		}
+	}
+	if len(f.Q) > 200 || len(f.Platforms) > 20 || f.Offset < 0 || f.Offset > 100000 || f.Limit < 1 || f.Limit > 500 {
+		return apigen.ListMemberAccess400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse: badRequest(
+			"q is at most 200 characters, platform at most 20, offset at most 100000 and limit from 1 to 500.")}, nil
+	}
+	a, err := s.Access.All(ctx, req.OrgId, req.UserId, client, time.Now(), f)
+	if err != nil {
+		return nil, err
+	}
+	return apigen.ListMemberAccess200JSONResponse(s.myAccess(a, true)), nil
 }
 
 // CreateMonitorTicket implements POST /orgs/{orgId}/connections/{connectionId}/monitor-tickets.

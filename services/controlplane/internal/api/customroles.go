@@ -121,6 +121,11 @@ func (s *Server) UpdateCustomRole(ctx context.Context, req apigen.UpdateCustomRo
 	if req.Body.Permissions != nil {
 		perms := toPermissions(*req.Body.Permissions)
 		up.Permissions = &perms
+		// The new permissions reach at once everyone the role is bound
+		// to: a token gives only what it holds (ADR-0141).
+		if tokenGrantDenied(ctx, c, perms) {
+			return apigen.UpdateCustomRole403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: browserOnlyForbidden()}, nil
+		}
 	}
 	r, err := s.CustomRoles.UpdateCustomRole(ctx, req.OrgId, req.RoleId, up)
 	switch {

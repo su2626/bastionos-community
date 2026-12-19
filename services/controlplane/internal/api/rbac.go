@@ -105,6 +105,21 @@ func (s *Server) CreateRoleBinding(ctx context.Context, req apigen.CreateRoleBin
 	if req.Body.GroupId != nil {
 		group = *req.Body.GroupId
 	}
+	// A token binds no role that holds more than it does (ADR-0141).
+	if (req.Body.Role == nil) != (req.Body.CustomRoleId == nil) {
+		var role authz.Role
+		var custom uuid.UUID
+		if req.Body.Role != nil {
+			role = authz.Role(*req.Body.Role)
+		} else {
+			custom = *req.Body.CustomRoleId
+		}
+		if denied, err := s.tokenBindDenied(ctx, c, req.OrgId, role, custom); err != nil {
+			return nil, err
+		} else if denied {
+			return apigen.CreateRoleBinding403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: browserOnlyForbidden()}, nil
+		}
+	}
 	var b authz.Binding
 	switch {
 	case (req.Body.Role == nil) == (req.Body.CustomRoleId == nil):

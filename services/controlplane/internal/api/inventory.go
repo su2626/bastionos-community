@@ -139,6 +139,16 @@ func toAPIAsset(a inventory.Asset) apigen.Asset {
 		fp := "SHA256:" + a.RDPCertificate
 		out.RdpCertificateFingerprint = &fp
 	}
+	if a.RDPCertificateCheck != "" {
+		check := apigen.AssetRdpCertificateCheck(a.RDPCertificateCheck)
+		out.RdpCertificateCheck = &check
+	}
+	if a.RDPCertificateCA != "" {
+		out.RdpCertificateCa = &a.RDPCertificateCA
+	}
+	if a.RDPCertificateName != "" {
+		out.RdpCertificateName = &a.RDPCertificateName
+	}
 	if a.SQLServerCertificate != "" {
 		fp := "SHA256:" + a.SQLServerCertificate
 		out.SqlserverCertificateFingerprint = &fp
@@ -469,7 +479,13 @@ func (s *Server) UpdateAsset(ctx context.Context, req apigen.UpdateAssetRequestO
 		ForgetRDPCertificate:       req.Body.ForgetRdpCertificate != nil && *req.Body.ForgetRdpCertificate,
 		ForgetSQLServerCertificate: req.Body.ForgetSqlserverCertificate != nil && *req.Body.ForgetSqlserverCertificate,
 		Web:                        fromAPIWeb(req.Body.Web),
-		ForgetWebCertificate:       req.Body.ForgetWebCertificate != nil && *req.Body.ForgetWebCertificate}
+		ForgetWebCertificate:       req.Body.ForgetWebCertificate != nil && *req.Body.ForgetWebCertificate,
+		RDPCertificatePin:          req.Body.RdpCertificatePin, RDPCertificateCA: req.Body.RdpCertificateCa,
+		RDPCertificateName: req.Body.RdpCertificateName}
+	if c := req.Body.RdpCertificateCheck; c != nil {
+		v := string(*c)
+		up.RDPCertificateCheck = &v
+	}
 	if req.Body.Status != nil {
 		st := string(*req.Body.Status)
 		up.Status = &st

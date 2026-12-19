@@ -19,7 +19,10 @@ const INSTALL = ['installation:organizations:read', 'installation:organizations:
 function server(permissions: string[]) {
   const orgs = [ORG, SYS, PROX];
   const members: Record<string, (typeof bob)[]> = { 'o-prox': [bob] };
-  const bindings: { id: string; org_id: string; role: string; user_id?: string }[] = [{ id: 'b-bob', org_id: 'o-prox', role: 'org_auditor', user_id: 'u-bob' }];
+  const bindings: { id: string; org_id: string; role: string; user_id?: string; group_id?: string }[] = [
+    { id: 'b-bob', org_id: 'o-prox', role: 'org_auditor', user_id: 'u-bob' },
+    { id: 'b-ops', org_id: 'o-prox', role: 'org_operator', group_id: 'g-ops' },
+  ];
   return fakeServer([
     on('GET', '/auth/session', () => ({ status: 200, body: sessionInfo({ preferences: { ui_theme: 'amber', terminal_theme: 'bastion', locale: 'fr', terminal_suggestions: true } }) })),
     on('GET', /^\/orgs\?/, () => ({ status: 200, body: { items: orgs } })),
@@ -58,6 +61,8 @@ function server(permissions: string[]) {
     }),
     on('GET', `/orgs/${ORG.id}/members?limit=500`, () => ({ status: 200, body: { items: [bob, eve] } })),
     on('GET', `/orgs/${ORG.id}/groups?limit=500`, () => ({ status: 200, body: { items: [] } })),
+    on('GET', '/orgs/o-prox/groups?limit=500', () => ({ status: 200, body: { items: [{ id: 'g-ops', org_id: 'o-prox', name: 'ops', description: '', status: 'active', created_at: at, updated_at: at }] } })),
+    on('GET', '/orgs/o-prox/groups/g-ops/members', () => ({ status: 200, body: { items: [{ user_id: 'u-bob', source: 'manual', created_at: at }] } })),
     on('GET', '/users/u-eve/organizations', () => ({
       status: 200,
       body: {
@@ -80,6 +85,13 @@ afterEach(() => {
 });
 
 describe('organizations', () => {
+  it('shows beside a member’s role the ones that come through their groups', async () => {
+    server(INSTALL);
+    renderApp('/admin/organizations?o=o-prox');
+    const panel = await screen.findByRole('region', { name: 'proxmox' });
+    expect(await within(panel).findByText('opérateur (par groupe ops)')).toBeInTheDocument();
+  });
+
   it('creates an organization, then adds an existing user to it with a role', async () => {
     const calls = server(INSTALL);
     const u = userEvent.setup();

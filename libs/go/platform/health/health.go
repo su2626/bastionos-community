@@ -85,6 +85,10 @@ func (r *Registry) RegisterDegraded(name string, fn CheckFunc) {
 // SetDraining marks the instance as draining: readiness fails from now on.
 func (r *Registry) SetDraining() { r.draining.Store(true) }
 
+// ClearDraining ends draining: an instance that stepped down serves again
+// (ADR-0149).
+func (r *Registry) ClearDraining() { r.draining.Store(false) }
+
 // Draining reports whether the instance is draining.
 func (r *Registry) Draining() bool { return r.draining.Load() }
 

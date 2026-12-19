@@ -197,7 +197,7 @@ func TestDiscoveryOperations(t *testing.T) {
 	fake.set(http.StatusOK, "application/json", `{"items":[]}`)
 	expect(t, daveC.do(http.MethodGet, base+"/discovery-sources?limit=5", ""), http.StatusOK, "")
 	r, _ := fake.last()
-	if r.URL.Path != "/module/v1/orgs/"+acme.ID.String()+"/discovery-sources" || r.Header.Get(modules.HeaderPermissions) != "assets:read" ||
+	if r.URL.Path != "/module/v1/orgs/"+acme.ID.String()+"/discovery-sources" || r.Header.Get(modules.HeaderPermissions) != "assets:read,accounts:read" ||
 		r.URL.Query().Get("limit") != "5" {
 		t.Fatalf("forwarded: %s %v", r.URL, r.Header)
 	}
@@ -205,7 +205,7 @@ func TestDiscoveryOperations(t *testing.T) {
 	expect(t, aliceC.do(http.MethodGet, base+"/discovery-items?source_id="+source+"&state=changed&q=web", ""), http.StatusOK, "")
 	r, _ = fake.last()
 	if q := r.URL.Query(); r.URL.Path != "/module/v1/orgs/"+acme.ID.String()+"/discovery-items" || q.Get("source_id") != source ||
-		q.Get("state") != "changed" || q.Get("q") != "web" || r.Header.Get(modules.HeaderPermissions) != "assets:read,assets:write" {
+		q.Get("state") != "changed" || q.Get("q") != "web" || r.Header.Get(modules.HeaderPermissions) != "assets:read,assets:write,accounts:read,accounts:write" {
 		t.Fatalf("forwarded: %s %v", r.URL, r.Header)
 	}
 	expect(t, aliceC.do(http.MethodGet, base+"/discovery-syncs?source_id="+source, ""), http.StatusOK, "")

@@ -141,8 +141,10 @@ func encodeTile(img *image.RGBA, tile image.Rectangle, bpp int) []byte {
 }
 
 // SetPointer shows the pointer img (straight alpha after conversion),
-// with its hot spot at hx, hy; a nil or empty img hides it.
-func (c *Conn) SetPointer(img image.Image, hx, hy int) error {
+// with its hot spot at hx, hy; a nil or empty img hides it. The parameter
+// is the concrete type: a nil *image.RGBA held in an image.Image is not a
+// nil interface, and its Bounds panics.
+func (c *Conn) SetPointer(img *image.RGBA, hx, hy int) error {
 	if !c.Active() {
 		return nil
 	}

@@ -51,6 +51,9 @@ const (
 	AccountsWrite Permission = "accounts:write"
 	// Account secrets (EP-SEC-02): store and remove, never read.
 	SecretsWrite Permission = "secrets:write"
+	// SecretsExport reads them, only to export the accounts with their
+	// secrets encrypted with a passphrase (ADR-0132).
+	SecretsExport Permission = "secrets:export"
 	// Access policies (EP-AUTHZ-02): who may connect to what.
 	PoliciesRead  Permission = "policies:read"
 	PoliciesWrite Permission = "policies:write"
@@ -60,6 +63,9 @@ const (
 	SessionsTerminate Permission = "sessions:terminate"
 	SessionsMonitor   Permission = "sessions:monitor"
 	RecordingsRead    Permission = "recordings:read"
+	// RecordingsExport makes videos of recordings with Compliance Center
+	// (ADR-0136): a copy that leaves the bastion, so a right of its own.
+	RecordingsExport Permission = "recordings:export"
 	// LDAP and Active Directory synchronization (EP-IAM-04, ADR-0029).
 	DirectoriesRead  Permission = "directories:read"
 	DirectoriesWrite Permission = "directories:write"
@@ -116,6 +122,9 @@ const (
 	// and drills; run drills and take diagnostics.
 	InstallOperationsRead   Permission = "installation:operations:read"
 	InstallOperationsManage Permission = "installation:operations:manage"
+	// High availability (ADR-0144): see the hosts, make join tokens,
+	// accept or refuse a host and forget one.
+	InstallHAManage Permission = "installation:ha:manage"
 )
 
 // Role is a built-in role name.
@@ -142,8 +151,8 @@ var (
 	memberPerms = []Permission{OrgRead}
 	rolePerms   = map[Role][]Permission{
 		RoleOrgAdmin: {OrgRead, OrgUpdate, MembersRead, MembersWrite, GroupsRead, GroupsWrite, RolesRead, RolesWrite, AuditRead,
-			AssetsRead, AssetsWrite, AccountsRead, AccountsWrite, SecretsWrite, PoliciesRead, PoliciesWrite, SessionsRead, SessionsTerminate, SessionsMonitor, RecordingsRead,
-			DirectoriesRead, DirectoriesWrite, IdentityProvidersRead, IdentityProvidersWrite, PanicFreeze, PanicLift,
+			AssetsRead, AssetsWrite, AccountsRead, AccountsWrite, SecretsWrite, SecretsExport, PoliciesRead, PoliciesWrite, SessionsRead, SessionsTerminate, SessionsMonitor, RecordingsRead,
+			RecordingsExport, DirectoriesRead, DirectoriesWrite, IdentityProvidersRead, IdentityProvidersWrite, PanicFreeze, PanicLift,
 			AccessRequestsRead, AccessRequestsConfigure, ComplianceRead, ComplianceManage, SecurityRead, SecurityManage},
 		RoleOrgAuditor: {OrgRead, MembersRead, GroupsRead, RolesRead, AuditRead, AssetsRead, AccountsRead, PoliciesRead, SessionsRead, RecordingsRead,
 			DirectoriesRead, IdentityProvidersRead, AccessRequestsRead, ComplianceRead, SecurityRead},
@@ -157,7 +166,7 @@ var (
 	systemRolePerms = map[Role][]Permission{
 		RoleOrgAdmin: {InstallOrgsRead, InstallOrgsWrite, InstallUsersRead, InstallUsersWrite, InstallAuditRead, InstallLicenseRead, InstallLicenseWrite,
 			InstallBrandingWrite, InstallPanicFreeze, InstallPanicRead, InstallPanicConfigure, InstallAuditExportRead, InstallAuditExportWrite,
-			InstallOperationsRead, InstallOperationsManage, InstallAlertsRead, InstallAlertsWrite},
+			InstallOperationsRead, InstallOperationsManage, InstallAlertsRead, InstallAlertsWrite, InstallHAManage},
 		RoleOrgAuditor: {InstallOrgsRead, InstallUsersRead, InstallAuditRead, InstallLicenseRead, InstallPanicRead,
 			InstallAuditExportRead, InstallOperationsRead, InstallAlertsRead},
 		RoleOrgResponder: {InstallPanicFreeze, InstallPanicRead},
@@ -207,7 +216,8 @@ type Service struct {
 // New returns a service on db.
 func New(db *store.DB) *Service { return &Service{db: db, iam: iam.New(db)} }
 
-// Permissions returns what user may do in org.
+// Permissions returns what user may do in org, narrowed to the scope of
+// the API token the request was made with, if any (ADR-0141).
 func (s *Service) Permissions(ctx context.Context, org uuid.UUID, user iam.User) (Set, error) {
 	set := Set{}
 	if user.Status != iam.StatusActive || org == uuid.Nil {
@@ -263,7 +273,9 @@ func (s *Service) Permissions(ctx context.Context, org uuid.UUID, user iam.User)
 	for _, p := range custom {
 		set[p] = struct{}{}
 	}
-	return set, nil
+	// A request made with an API token holds no more than its scope
+	// (ADR-0141).
+	return narrow(ctx, org, user.ID, set), nil
 }
 
 // UserRoles returns the roles bound to user in org, and those that come

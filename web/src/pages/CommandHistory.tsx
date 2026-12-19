@@ -34,13 +34,16 @@ interface Filters {
   account: string;
   protocol: string;
   decision: CommandDecision | '';
+  /** One broadcast of the web terminal (ADR-0148), '' for any. */
+  broadcast: string;
   /** Days, `yyyy-mm-dd`, both included. */
   from: string;
   until: string;
   order: 'desc' | 'asc';
 }
 
-const NONE: Filters = { q: '', user: '', asset: '', account: '', protocol: '', decision: '', from: '', until: '', order: 'desc' };
+const NONE: Filters = { q: '', user: '', asset: '', account: '', protocol: '', decision: '', broadcast: '', from: '', until: '', order: 'desc' };
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TEXT = ['q', 'user', 'asset', 'account'] as const;
 const DECISIONS = ['', 'accepted', 'denied', 'alert'] as const;
 const PROTOCOLS = ['ssh', 'telnet', 'postgresql', 'mysql', 'redis', 'mongodb', 'sqlserver', 'oracle', 'kubernetes'];
@@ -60,6 +63,7 @@ function fromAddress(p: URLSearchParams): Filters {
     account: p.get('account') ?? '',
     protocol: PROTOCOLS.includes(p.get('protocol') ?? '') ? (p.get('protocol') ?? '') : '',
     decision: decision === 'accepted' || decision === 'denied' || decision === 'alert' ? decision : '',
+    broadcast: UUID.test(p.get('broadcast') ?? '') ? (p.get('broadcast') ?? '') : '',
     from: day('from'),
     until: day('until'),
     order: p.get('order') === 'asc' ? 'asc' : 'desc',
@@ -165,6 +169,7 @@ export function CommandHistoryPage() {
     account: trimmed.account,
     protocol: trimmed.protocol,
     decision: trimmed.decision,
+    broadcast: trimmed.broadcast || undefined,
     from: dayStart(trimmed.from),
     until: dayStart(trimmed.until, 1),
     order: trimmed.order,
@@ -234,6 +239,14 @@ export function CommandHistoryPage() {
           aria-label={t('hist.search')}
           maxLength={200}
         />
+        {draft.broadcast && (
+          <span className="tag cast-tag on">
+            {t('hist.broadcast')} {draft.broadcast.slice(-8)}
+            <button type="button" className="x" aria-label={t('common.close')} onClick={() => { set({ broadcast: '' }); }}>
+              ×
+            </button>
+          </span>
+        )}
         <span className="tabs" role="group" aria-label={t('hist.decision')}>
           {DECISIONS.map((d) => (
             <button key={d || 'all'} type="button" className={`tab${d === draft.decision ? ' on' : ''}`} aria-pressed={d === draft.decision} onClick={() => { set({ decision: d }); }}>
@@ -318,6 +331,11 @@ export function CommandHistoryPage() {
                         <code title={c.command}>{c.command}</code>
                         {c.redacted && <span className="tag" title={t('cmd.redactedHint')}>{t('cmd.redacted')}</span>}
                         {c.truncated && <span className="tag">{t('cmd.truncated')}</span>}
+                        {c.broadcast && (
+                          <button type="button" className="tag cast-tag" title={t('hist.broadcastHint')} onClick={() => { set({ broadcast: c.broadcast ?? '' }); }}>
+                            {t('hist.broadcast')}
+                          </button>
+                        )}
                       </td>
                       <td>
                         <span className={`st ${TONE[d]}`} title={c.policy ? t('cmd.policyHint', { name: c.policy.name, version: c.policy.version }) : undefined}>

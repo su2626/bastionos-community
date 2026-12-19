@@ -6,16 +6,18 @@ import { useNavigate, useSearchParams } from 'react-router';
 import { NodeTree } from '../components/NodeTree';
 import { NodesPanel } from '../components/Nodes';
 import { HypervisorImport } from './HypervisorImport';
+import { AssetCsvImport } from './AssetCsvImport';
+import { exportAssetsCSV } from '../lib/assetCsv';
 import { ZoneCombo } from '../components/ZoneCombo';
 import { ProtocolPorts } from '../components/ProtocolPorts';
 import { SecretFields } from '../components/SecretFields';
 import { defaultPorts, portsFor, protocolsOf, type Ports } from '../lib/ports';
-import { TagChips, TagInput } from '../components/Tags';
-import { ErrorLine, Gauge, Loading, StatusLabel } from '../components/ui';
+import { TagChips } from '../components/Tags';
+import { ErrorLine, Loading, MoreMenu, StatusLabel } from '../components/ui';
 import { useDateFormat, useT } from '../lib/i18n';
 import { useDebounced } from '../lib/debounce';
 import { useKeys } from '../lib/keys';
-import { nodePaths, useAssets, useAssetTags, useCreateAsset, useNewAccount, useNodes, usePlatforms, useSummary, type AssetFilter } from '../lib/inventory';
+import { nodePaths, normalizeTag, useAssets, useAssetTags, useCreateAsset, useNewAccount, useNodes, usePlatforms, useSummary, type AssetFilter } from '../lib/inventory';
 import { credentialTypeOf, noSecret, secretBody, type CredentialType, type SecretInput } from '../lib/secrets';
 import { useSession } from '../lib/session';
 
@@ -216,7 +218,12 @@ export function AssetsPage() {
   const creating = params.get('new') === '1' && canWrite;
   const editingNodes = params.get('nodes') === '1' && canWrite;
   const importing = params.get('import') === '1' && canWrite;
-  const debounced = useDebounced(q.trim(), 250);
+  const importingCsv = params.get('csv') === '1' && canWrite;
+  const [exportError, setExportError] = useState<unknown>(null);
+  const [exporting, setExporting] = useState(false);
+  // « tag:k=v » in the search field is a tag filter, added on Enter, never a name search.
+  const typed = q.trim();
+  const debounced = useDebounced(typed.toLowerCase().startsWith('tag:') ? '' : typed, 250);
   // The folder and the tags are in the address, so a link can carry them.
   const node = params.get('node') ?? '';
   const tags = params.getAll('tag');
@@ -249,7 +256,7 @@ export function AssetsPage() {
   const next = assets.data?.next_cursor;
   const s = summary.data;
 
-  const setFlag = (flag: 'new' | 'nodes' | 'import', on: boolean) => {
+  const setFlag = (flag: 'new' | 'nodes' | 'import' | 'csv', on: boolean) => {
     const p = new URLSearchParams(params);
     if (on) p.set(flag, '1');
     else p.delete(flag);
@@ -290,6 +297,15 @@ export function AssetsPage() {
     ...(canWrite ? { n: () => { setCreating(true); } } : {}),
   });
 
+  // The export takes every asset the filter keeps, not the page shown (exportAssetsCSV drops the cursor).
+  const doExport = () => {
+    setExporting(true);
+    setExportError(null);
+    exportAssetsCSV(orgId, filter)
+      .catch(setExportError)
+      .finally(() => { setExporting(false); });
+  };
+
   const views: { id: View; label: string; n?: number }[] = [
     { id: 'active', label: t('assets.viewActive'), ...(s ? { n: s.assets_active } : {}) },
     { id: 'disabled', label: t('assets.viewDisabled'), ...(s ? { n: s.assets_disabled } : {}) },
@@ -301,32 +317,29 @@ export function AssetsPage() {
       <div className="head">
         <h1>{t('assets.title')}</h1>
         <span className="d">{t('assets.subtitle')}</span>
-        {canWrite && (
-          <span className="r actions">
-            <button className="btn" type="button" aria-pressed={editingNodes} onClick={() => { setFlag('nodes', !editingNodes); }}>
-              {t('nodes.manage')}
-            </button>
-            <button className="btn" type="button" aria-pressed={importing} onClick={() => { setFlag('import', !importing); }}>
-              {t('assets.importHv')}
-            </button>
+        <span className="r actions">
+          <MoreMenu
+            items={[
+              { label: t('assets.exportCsv'), onClick: doExport, disabled: exporting || orgId === '' },
+              ...(canWrite
+                ? [
+                    { label: t('nodes.manage'), onClick: () => { setFlag('nodes', !editingNodes); }, pressed: editingNodes },
+                    { label: t('assets.importCsv'), onClick: () => { setFlag('csv', !importingCsv); }, pressed: importingCsv },
+                    { label: t('assets.importHv'), onClick: () => { setFlag('import', !importing); }, pressed: importing },
+                  ]
+                : []),
+            ]}
+          />
+          {canWrite && (
             <button className="btn pri" type="button" onClick={() => { setCreating(true); }}>
               + {t('assets.new')}
             </button>
-          </span>
-        )}
+          )}
+        </span>
       </div>
-      <div className="gauges">
-        <Gauge k={t('dash.assets')} v={s ? fmt.number(s.assets_active) : '·'} s={s ? t('dash.disabled', { n: s.assets_disabled }) : ''} />
-        <Gauge
-          k={t('dash.noAccount')}
-          v={s ? fmt.number(s.assets_without_account) : '·'}
-          s={t('dash.noAccountHint')}
-          {...(s && s.assets_without_account > 0 ? { tone: 'hi' as const } : {})}
-        />
-        <Gauge k={t('dash.accounts')} v={s ? fmt.number(s.accounts_active) : '·'} s={s ? t('dash.privileged', { n: s.accounts_privileged }) : ''} />
-        <Gauge k={t('dash.nodes')} v={s ? fmt.number(s.nodes) : '·'} s={t('dash.nodesHint')} />
-      </div>
+      {exportError !== null && <ErrorLine error={exportError} />}
       {editingNodes && <NodesPanel org={orgId} onClose={() => { setFlag('nodes', false); }} />}
+      {importingCsv && <AssetCsvImport org={orgId} onClose={() => { setFlag('csv', false); }} />}
       {importing && <HypervisorImport org={orgId} onClose={() => { setFlag('import', false); }} />}
       {creating && (
         <NewAsset
@@ -348,8 +361,17 @@ export function AssetsPage() {
           ref={filterRef}
           value={q}
           onChange={(e) => { setQ(e.target.value); }}
+          list="assets-search-tags"
           onKeyDown={(e) => {
             if (e.key === 'Escape') e.currentTarget.blur();
+            if (e.key === 'Enter' && typed.toLowerCase().startsWith('tag:')) {
+              e.preventDefault();
+              const tag = normalizeTag(typed.slice(4));
+              if (tag) {
+                if (!tags.includes(tag)) setTags([...tags, tag]);
+                setQ('');
+              }
+            }
           }}
           placeholder={t('assets.filter')}
           aria-label={t('assets.filterLabel')}
@@ -374,11 +396,9 @@ export function AssetsPage() {
             ))}
           </select>
         </label>
-        <TagInput
-          label={t('tags.filter')}
-          suggestions={(tagList.data?.items ?? []).map((c) => c.tag).filter((c) => !tags.includes(c))}
-          onAdd={(tag) => { if (!tags.includes(tag)) setTags([...tags, tag]); }}
-        />
+        <datalist id="assets-search-tags">
+          {(tagList.data?.items ?? []).filter((c) => !tags.includes(c.tag)).map((c) => <option key={c.tag} value={`tag:${c.tag}`} />)}
+        </datalist>
         <TagChips tags={tags} onRemove={(tag) => { setTags(tags.filter((x) => x !== tag)); }} />
         <ZoneCombo org={orgId} id="assets-zone" label={t('zones.filterAssets')} value={zone} onChange={setZone} />
       </div>

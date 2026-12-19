@@ -66,6 +66,50 @@ afterEach(() => {
 });
 
 describe('compliance', () => {
+  it('shows an exporter only the videos, to download or delete', async () => {
+    const id = '0193a9b0-0000-7000-8000-0000000f0001';
+    const digest = 'ab'.repeat(32);
+    const video = {
+      id,
+      org_id: ORG.id,
+      connection_id: '0193a9b0-0000-7000-8000-0000000c0000',
+      channel: 1,
+      requested_by: { id: '0193a9b0-0000-7000-8000-000000000101', name: 'alice' },
+      session: { username: 'bob', account: 'root', asset: 'prd-web-01', protocol: 'ssh', started_at: '2026-11-18T01:00:00Z' },
+      idle_limit_seconds: 3,
+      time_zone: 'Europe/Zurich',
+      status: 'ready',
+      created_at: '2026-12-16T10:00:00Z',
+      ready_at: '2026-12-16T10:01:00Z',
+      expires_at: '2026-12-23T10:01:00Z',
+      kind: 'terminal',
+      duration_ms: 125_000,
+      sha256: digest,
+      size_bytes: 3_200_000,
+    };
+    const calls = server(['sessions:read', 'recordings:read', 'recordings:export'], true, [
+      on('GET', new RegExp(`^${base}/recording-exports\\?`), () => ({
+        status: 200,
+        body: { items: [video, { ...video, id: id.replace(/1$/, '2'), status: 'failed', error: 'TOO_LONG', sha256: undefined }] },
+      })),
+      on('DELETE', `${base}/recording-exports/${id}`, () => ({ status: 204 })),
+    ]);
+    const user = userEvent.setup();
+    renderApp('/admin/compliance');
+    expect(await screen.findByRole('heading', { name: 'Vidéos' })).toBeInTheDocument();
+    expect(screen.queryByRole('tab')).not.toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: 'télécharger' })).toHaveAttribute('href', `/api/v1${base}/recording-exports/${id}/content`);
+    expect(screen.getByText('2 min')).toBeInTheDocument();
+    expect(screen.getByText(/vidéo trop longue \(TOO_LONG\)/)).toBeInTheDocument();
+    const row = screen.getByRole('link', { name: 'télécharger' }).closest('tr') as HTMLElement;
+    await user.click(within(row).getByRole('button', { name: 'supprimer' }));
+    await user.click(within(row).getByRole('button', { name: 'supprimer la vidéo ?' }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === 'DELETE' && c.path.endsWith(`/recording-exports/${id}`))).toBe(true);
+    });
+    // Nothing of the campaigns, packs or reports is asked (the menu counts the caller's own reviews only).
+    expect(calls.some((c) => /recertification-campaigns|evidence|compliance-report/.test(c.path))).toBe(false);
+  });
   it('launches a campaign with reviewers found by search', async () => {
     const calls = server(['compliance:manage', 'compliance:read'], true, [
       on('GET', new RegExp(`^${base}/recertification-campaigns\\?`), () => ({ status: 200, body: { items: [] } })),

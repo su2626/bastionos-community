@@ -27,9 +27,15 @@ COPY deploy/compose/compose.yaml \
      deploy/compose/compose.tls.yaml \
      deploy/compose/compose.enterprise.yaml \
      deploy/compose/compose.enterprise-modules.yaml \
+     deploy/compose/compose.ha-hosts.yaml \
+     deploy/compose/compose.ha-bundled.yaml \
+     deploy/compose/compose.ha-bundled-tls.yaml \
+     deploy/compose/compose.ha-witness.yaml \
      /bundle/deploy/compose/
 COPY deploy/compose/tls/ /bundle/deploy/compose/tls/
 COPY deploy/compose/openbao/ /bundle/deploy/compose/openbao/
+COPY deploy/compose/seaweedfs/ /bundle/deploy/compose/seaweedfs/
+COPY deploy/compose/haproxy/ /bundle/deploy/compose/haproxy/
 COPY deploy/openbao/policies/ /bundle/deploy/openbao/policies/
 COPY scripts/dev-secrets.sh \
      scripts/compose-backup.sh \
@@ -40,6 +46,7 @@ COPY scripts/dev-secrets.sh \
 COPY docs/integrations/OPENBAO.md \
      docs/deployment/BACKUP-RESTORE.md \
      docs/deployment/DEPLOYMENT-AND-HA.md \
+     docs/deployment/HA-TWO-HOSTS.md \
      docs/guides/GETTING-STARTED.md \
      docs/guides/CONNECTING.md \
      /bundle/docs/

@@ -123,6 +123,7 @@ volumes:
   nats-data:
   seaweedfs-data:
   ssh-gateway-recordings:
+  ssh-gateway-drives:
   db-gateway-recordings:
 
 networks:
@@ -187,15 +188,20 @@ services:
       # is kept in PostgreSQL to be searched. off keeps none and refuses
       # searches; then `recordings forget-text --apply` deletes what is kept.
       BASTION_RECORDING_SEARCH: ${BASTION_RECORDING_SEARCH:-on}
-      # Proxies whose X-Forwarded-For is believed (ADR-0096): the console's
-      # nginx, the HTTPS front of compose.tls.yaml (Traefik writes its own
-      # header, never the client's) and, in mode proxy, the operator's
-      # reverse proxy, which must overwrite the header too. Without it,
-      # sign-in limits, source rules and the audit would see the console's
-      # nginx instead of the user. Narrow it in .env to the Compose network
-      # and the reverse proxy when the console port is reachable from
-      # other hosts.
-      BASTION_TRUSTED_PROXIES: ${BASTION_TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+      # Sign-in rules (ADR-0137): off ignores them, a last resort should
+      # they lock every administrator out.
+      BASTION_SIGN_IN_RULES: ${BASTION_SIGN_IN_RULES:-on}
+      # Proxies whose X-Forwarded-For is believed (ADR-0096). By default
+      # only the hops of this stack, by service name: the console's nginx,
+      # the HTTPS front of compose.tls.yaml (Traefik writes its own
+      # header, never the client's) and the relay entry of the external
+      # access portals. No address range is trusted: a client of a private
+      # range, or the API port reached directly, cannot choose its address.
+      # In mode proxy, BASTION_TRUSTED_PROXIES in .env declares the
+      # operator's reverse proxy (addresses or CIDRs, comma-separated),
+      # which must overwrite the header; without it, sign-in limits,
+      # source rules and the audit see that proxy instead of the user.
+      BASTION_TRUSTED_PROXIES: web,tls,relay-entry${BASTION_TRUSTED_PROXIES:+,${BASTION_TRUSTED_PROXIES}}
       BASTION_DB_PUBLIC_HOST: ${BASTION_DB_PUBLIC_HOST:-}
       BASTION_DB_PUBLIC_PORT: ${BASTION_PG_PORT:-15432}
       BASTION_DB_PUBLIC_MYSQL_PORT: ${BASTION_MYSQL_PORT:-13306}
@@ -228,6 +234,13 @@ services:
       # writes false.
       BASTION_UPDATE_CHECK: ${BASTION_UPDATE_CHECK:-true}
       BASTION_LATEST_URL: ${BASTION_LATEST_URL:-}
+      # The usage report of an Enterprise installation (ADR-0133): once a
+      # day, the license and three counts (privileged users, assets,
+      # organizations) to the Control Center; nothing without a license.
+      # Unset, it follows BASTION_UPDATE_CHECK (off without Internet
+      # access: bastionos usage export writes the report to a file).
+      BASTION_USAGE_REPORT: ${BASTION_USAGE_REPORT:-}
+      BASTION_CONTROL_CENTER_URL: ${BASTION_CONTROL_CENTER_URL:-}
     secrets:
       - postgres_password
       - mfa_seed_key
@@ -356,6 +369,10 @@ services:
       # .rdp file from the console. Without BASTION_SSH_RDP_TLS_CERT_FILE
       # and _KEY_FILE, a self-signed certificate derived from the host key.
       BASTION_SSH_RDP_ADDR: ":3389"
+      # Their clipboard follows the access rule's upload and download, and
+      # so does the exchange drive (ADR-0135): a drive named BastionOS on
+      # the desktop, a directory per session shared with guacd here.
+      BASTION_SSH_RDP_DRIVE_DIR: /var/lib/bastionos/drives
       # Web interfaces as assets (ADR-0125): the isolated browsers, drawn
       # by guacd like a VNC desktop. Empty: web sessions are refused.
       BASTION_SSH_BROWSER_ADDR: ${BASTION_SSH_BROWSER_ADDR:-web-browser:4823}
@@ -373,6 +390,10 @@ services:
       # uploaded or reported yet: kept over a restart of the gateway, which
       # settles them when it starts (ADR-0052). One volume per gateway.
       - {type: volume, source: ssh-gateway-recordings, target: /var/lib/bastionos/recordings}
+      # The exchange drives of native RDP clients (ADR-0135), shared with
+      # guacd: emptied when the gateway starts, each session's removed
+      # when it ends.
+      - {type: volume, source: ssh-gateway-drives, target: /var/lib/bastionos/drives}
     # SSH listener (EP-SSH-01): ssh -p 2222 'user#account@asset'@host
     # RDP listener (ADR-0109): mstsc with the console's .rdp file.
     ports:
@@ -398,6 +419,13 @@ services:
     # unprivileged LXC container, for one), where guacd (uid 1000) cannot
     # write to it.
     tmpfs: ["/tmp:mode=1777", "/home/guacd:mode=1777"]
+    # The gateway's user (as in Helm): the files guacd writes in the
+    # exchange drives (mode 0600) are the gateway's to copy and remove.
+    user: "65532:65532"
+    environment:
+      HOME: /home/guacd
+    volumes:
+      - {type: volume, source: ssh-gateway-drives, target: /var/lib/bastionos/drives}
     # The image checks every 5 minutes: too late for `up --wait`.
     healthcheck:
       test: ["CMD", "nc", "-z", "127.0.0.1", "4822"]
@@ -570,7 +598,7 @@ services:
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "bastionos", "-d", "bastionos"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "bastionos", "-d", "bastionos"]
       interval: 5s
       timeout: 3s
       retries: 20

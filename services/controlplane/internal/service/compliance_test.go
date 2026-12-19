@@ -284,7 +284,7 @@ func TestComplianceOperations(t *testing.T) {
 		t.Fatalf("forwarded: %s", r.URL)
 	}
 	expect(t, aliceC.do(http.MethodGet, base+"/evidence-packs/"+id, ""), http.StatusOK, "")
-	if r, _ = fake.last(); r.URL.Path != module+"/evidence-packs/"+id || r.Header.Get(modules.HeaderPermissions) != "compliance:read,compliance:manage" {
+	if r, _ = fake.last(); r.URL.Path != module+"/evidence-packs/"+id || r.Header.Get(modules.HeaderPermissions) != "compliance:read,compliance:manage,recordings:export" {
 		t.Fatalf("forwarded: %s %v", r.URL, r.Header)
 	}
 

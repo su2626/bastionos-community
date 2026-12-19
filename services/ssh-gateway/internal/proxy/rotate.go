@@ -29,6 +29,10 @@ import (
 // input, nothing the target prints. Nothing is recorded: there is nothing
 // a person typed, and passwd prints no password.
 
+// Rotation methods the control plane names (ADR-0139): "" and passwd are
+// passwd and authorized_keys.
+const rotationMethodWindows = "windows"
+
 // RotationReporter reports what became of a rotation (the control plane's
 // /connections/{id}/rotation).
 type RotationReporter interface {
@@ -153,6 +157,9 @@ func (s *Server) webRotate(ctx context.Context, ws *websocket.Conn, g Grant, log
 func (s *Server) rotate(rctx context.Context, g Grant, log *slog.Logger, ready func()) (outcome, reason string, unreachable error) {
 	if g.Rotation.Push != nil {
 		return s.rotatePush(rctx, g, log, ready)
+	}
+	if g.Rotation.Method == rotationMethodWindows {
+		return s.rotateWindows(rctx, g, log, ready)
 	}
 	if g.CredentialType == credentialSSHKey {
 		return s.rotateKey(rctx, g, log, ready)

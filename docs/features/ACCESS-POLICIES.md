@@ -26,6 +26,7 @@ A policy is a typed record of one organization:
 | `valid_from`, `valid_until` | Validity window (until is exclusive): time-bound access. A week before `valid_until`, an active allow is announced once (ADR-0127): audit event `access.policy_ending`, and "My access" shows each member the date. |
 | `time_zone`, `schedule` | Weekly windows (`days`, `start`, `end` as `HH:MM`, end up to `24:00`) in an IANA time zone (default `UTC`); empty for any time. A night shift is two windows. |
 | `actions` | What an allow grants, or what a deny takes away ([ADR-0024](../adr/0024-policy-actions.md)): `connect` (shells and commands), `download` (reading files over SFTP), `export` (downloading tables from the SQL workbench, [ADR-0093](../adr/0093-workbench-exports.md)), `upload` (sending and changing files over SFTP). At least one. Written without any: `connect` for an allow, all four for a deny. |
+| `confirmation` | On an allow only ([ADR-0138](../adr/0138-connection-confirmation.md)): `users`, `groups` (up to 50 each) and `minutes` (1 to 30, default 5). A reviewer, never the user, confirms each connection this allow grants before it opens; one approval opens one connection of the asking session within 10 minutes. The API answers `409 CONFIRMATION_REQUIRED` with `review_id`; the SSH gateway holds the client; *Connections to confirm* lists what waits. |
 
 Subjects and targets must belong to the organization (composite foreign
 keys, and a check that answers `400` before the insert). A node named by a

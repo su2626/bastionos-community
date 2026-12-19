@@ -12,11 +12,13 @@ describe('native RDP files', () => {
     expect(rdpAddress('[2001:db8::1]', 4000)).toBe('[2001:db8::1]:4000');
   });
 
-  it('asks for no credentials and redirects nothing', () => {
+  it('asks for no credentials and redirects only the clipboard and drives', () => {
     const f = rdpFile('abc', 'h', 3389).split('\r\n');
     expect(f).toContain('username:s:abc');
     expect(f).toContain('prompt for credentials:i:0');
-    expect(f).toContain('redirectdrives:i:0');
+    expect(f).toContain('redirectclipboard:i:1');
+    expect(f).toContain('redirectdrives:i:1');
+    expect(f).toContain('redirectprinters:i:0');
     expect(f.some((l) => l.startsWith('password'))).toBe(false);
   });
 

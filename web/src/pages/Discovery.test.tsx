@@ -279,4 +279,93 @@ describe('discovery', () => {
     renderApp('/admin/discovery');
     expect(await screen.findByText(/module premium \(Infrastructure Discovery\)/)).toBeInTheDocument();
   });
+  it('creates a network scan source, with ranges and ports and no credential', async () => {
+    const calls = server(['assets:write', 'assets:read'], true, [
+      on('GET', new RegExp(`^${base}/discovery-sources`), () => ({ status: 200, body: { items: [] } })),
+      on('GET', new RegExp(`^${base}/discovery-items`), () => ({ status: 200, body: { items: [] } })),
+      on('POST', `${base}/discovery-sources`, () => ({ status: 201, body: source({ kind: 'network', url: '', ranges: ['10.0.0.0/24'], ports: [] }) })),
+    ]);
+    const user = userEvent.setup();
+    renderApp('/admin/discovery');
+    await user.click(await screen.findByRole('button', { name: '+ nouvelle source' }));
+    const form = screen.getByRole('form', { name: 'nouvelle source' });
+    await user.type(within(form).getByLabelText('nom'), 'LAN');
+    await user.selectOptions(within(form).getByLabelText('type'), 'network');
+    expect(within(form).queryByLabelText('adresse (https)')).toBeNull();
+    expect(within(form).queryByLabelText('jeton d’API')).toBeNull();
+    await user.type(within(form).getByLabelText('plages (CIDR, a-b ou IP)'), '10.0.0.0/24{enter}10.0.1.10-50');
+    await user.type(within(form).getByLabelText('ports TCP (vide : ports usuels)'), '22, 3389');
+    await user.click(within(form).getByRole('button', { name: 'créer ↵' }));
+    await waitFor(() => { expect(posted(calls, `${base}/discovery-sources`)).toHaveLength(1); });
+    expect(posted(calls, `${base}/discovery-sources`)[0]?.body).toMatchObject({
+      name: 'LAN',
+      kind: 'network',
+      url: '',
+      ca_pem: '',
+      credential: '',
+      ranges: ['10.0.0.0/24', '10.0.1.10-50'],
+      ports: [22, 3389],
+    });
+  });
+
+  it('lists the accounts found and ignores them; creates and runs a scan', async () => {
+    const job = {
+      id: 'job-1', org_id: ORG.id, name: 'Linux', all_assets: true, node_ids: [], asset_ids: [], status: 'active', interval_minutes: 1440,
+      owner: { id: 'u-alice', name: 'alice' }, created_at: at, updated_at: at,
+    };
+    const found = {
+      id: 'fa-1', asset_id: 'a-1', asset_name: 'web-1', username: 'deploy', uid: 0, gid: 0, home: '/root', shell: '/bin/bash',
+      groups: ['root'], login: true, privileged: true, system: false, managed: false, ignored: false, missing: false, first_seen_at: at, seen_at: at,
+    };
+    const calls = server(['assets:read', 'accounts:read', 'accounts:write'], true, [
+      on('GET', new RegExp(`^${base}/discovery-sources`), () => ({ status: 200, body: { items: [] } })),
+      on('GET', new RegExp(`^${base}/discovery-items`), () => ({ status: 200, body: { items: [] } })),
+      on('GET', `${base}/account-discovery-jobs`, () => ({ status: 200, body: { items: [job] } })),
+      on('GET', new RegExp(`^${base}/account-discovery-runs`), () => ({ status: 200, body: { items: [] } })),
+      on('GET', new RegExp(`^${base}/account-discovery-hosts`), () => ({
+        status: 200,
+        body: { items: [{ asset_id: 'a-1', asset_name: 'web-1', account_id: 'acc-1', username: 'root', status: 'succeeded', scanned_at: at, accounts: 12, unmanaged: 1, privileged: 2 }] },
+      })),
+      on('GET', new RegExp(`^${base}/discovered-accounts`), () => ({ status: 200, body: { items: [found] } })),
+      on('POST', `${base}/discovered-accounts/ignore`, () => ({ status: 200, body: { changed: 1 } })),
+      on('POST', `${base}/account-discovery-jobs/job-1/run`, () => ({
+        status: 202,
+        body: { id: 'r-1', org_id: ORG.id, job_name: 'Linux', trigger: 'manual', status: 'running', hosts: 0, scanned: 0, failed: 0, found: 0, added: 0, started_at: at },
+      })),
+      on('POST', `${base}/account-discovery-jobs`, () => ({ status: 201, body: { ...job, id: 'job-2', name: 'Web' } })),
+    ]);
+    const user = userEvent.setup();
+    renderApp('/admin/discovery');
+    await user.click(await screen.findByRole('tab', { name: 'Comptes' }));
+    expect(await screen.findByText('deploy')).toBeInTheDocument();
+    expect(screen.getByText('12 comptes, 1 non gérés, 2 à privilèges')).toBeInTheDocument();
+    expect(screen.getByText('toutes les 24 h')).toBeInTheDocument();
+    await user.click(screen.getByRole('checkbox', { name: 'sélectionner deploy@web-1' }));
+    await user.click(screen.getByRole('button', { name: 'ignorer' }));
+    await waitFor(() => { expect(posted(calls, `${base}/discovered-accounts/ignore`)).toHaveLength(1); });
+    expect(posted(calls, `${base}/discovered-accounts/ignore`)[0]?.body).toEqual({ ids: ['fa-1'], ignored: true });
+    await user.click(screen.getByRole('button', { name: 'lancer' }));
+    await waitFor(() => { expect(posted(calls, `${base}/account-discovery-jobs/job-1/run`)).toHaveLength(1); });
+    await user.click(screen.getByRole('button', { name: '+ nouvelle recherche' }));
+    const form = screen.getByRole('form', { name: 'nouvelle recherche' });
+    await user.type(within(form).getByLabelText('nom'), 'Web');
+    const create = within(form).getByRole('button', { name: 'créer ↵' });
+    expect(create).toBeDisabled();
+    await user.click(within(form).getByLabelText('toutes les ressources Linux et Unix'));
+    await user.click(create);
+    await waitFor(() => { expect(posted(calls, `${base}/account-discovery-jobs`)).toHaveLength(1); });
+    expect(posted(calls, `${base}/account-discovery-jobs`)[0]?.body).toEqual({
+      name: 'Web', all_assets: true, node_ids: [], asset_ids: [], status: 'active', interval_minutes: 0,
+    });
+  });
+
+  it('hides the accounts tab without the accounts permissions', async () => {
+    server(['assets:read'], true, [
+      on('GET', new RegExp(`^${base}/discovery-sources`), () => ({ status: 200, body: { items: [] } })),
+      on('GET', new RegExp(`^${base}/discovery-items`), () => ({ status: 200, body: { items: [] } })),
+    ]);
+    renderApp('/admin/discovery');
+    expect(await screen.findByText('Aucune source.')).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Comptes' })).toBeNull();
+  });
 });

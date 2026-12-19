@@ -13,6 +13,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -29,6 +30,7 @@ import (
 	"github.com/su2626/bastionos/libs/go/platform/objectstore"
 	"github.com/su2626/bastionos/libs/go/platform/openbao"
 	"github.com/su2626/bastionos/libs/go/platform/preauth"
+	"github.com/su2626/bastionos/libs/go/platform/proxyproto"
 	"github.com/su2626/bastionos/libs/go/platform/sessionrec"
 	"github.com/su2626/bastionos/libs/go/platform/targetguard"
 	"github.com/su2626/bastionos/services/db-gateway/internal/dbcore"
@@ -38,6 +40,7 @@ import (
 	"github.com/su2626/bastionos/services/db-gateway/internal/mysql"
 	"github.com/su2626/bastionos/services/db-gateway/internal/pg"
 	"github.com/su2626/bastionos/services/db-gateway/internal/redis"
+	"github.com/su2626/bastionos/services/db-gateway/internal/rotation"
 	"github.com/su2626/bastionos/services/db-gateway/internal/workbench"
 )
 
@@ -246,6 +249,12 @@ func setupListeners(a *app.App, x ext.Extensions, l listeners, src *mtls.Source,
 	default:
 		a.Config.Fail("BASTION_DB_MONGODB_SERVER_TLS: off, require or verify-full")
 	}
+	// Database rotations modules ask for (ADR-0139), changed at most this
+	// many at a time; 0 leaves them to other replicas.
+	rotationWorkers := a.Config.Int("DB_ROTATION_WORKERS", 2)
+	if rotationWorkers < 0 || rotationWorkers > 32 {
+		a.Config.Fail("BASTION_DB_ROTATION_WORKERS: 0 to 32")
+	}
 	caFile := a.Config.String("DB_SERVER_CA_FILE", "")
 	if a.Config.Err() != nil {
 		return nil
@@ -271,15 +280,14 @@ func setupListeners(a *app.App, x ext.Extensions, l listeners, src *mtls.Source,
 	// The installation's loss limit, heard with the heartbeat answers of
 	// any listener (ADR-0047).
 	heard := &losslimit.Heard{}
-	if !x.Replicas {
-		// One database gateway serves in Community (ADR-0114).
-		if err := keepLease(a, &dbcore.HTTPControlPlane{Base: internal, Client: httpClient}); err != nil {
-			return err
-		}
-	}
+	// One database gateway serves in Community; in Enterprise, the
+	// license says how many (ADR-0114, ADR-0143).
 	// At shutdown, no new connection; open sessions go on until they end
 	// or BASTION_SHUTDOWN_TIMEOUT (ADR-0059).
 	gate := drain.New()
+	if err := keepLease(a, &dbcore.HTTPControlPlane{Base: internal, Client: httpClient}, gate); err != nil {
+		return err
+	}
 	a.OnDrain(func(ctx context.Context) { gate.Run(ctx, a.Logger) })
 	// Connections before sign-in are limited per source, as on the SSH
 	// gateway (external test of 2026-12-10, C4), with more room: a client
@@ -287,19 +295,38 @@ func setupListeners(a *app.App, x ext.Extensions, l listeners, src *mtls.Source,
 	// sign-in deadline once the client has signed in, which ends the
 	// count. Kubernetes (HTTP, long-lived watches) is left out.
 	signingIn := &preauth.Limiter{PerSource: 32, Burst: 64}
+	// A load balancer in front of the hosts (ADR-0147) sends the client's
+	// address in a PROXY header; only these addresses may.
+	proxyFrom, err := proxyproto.ParseFrom(a.Config.String("PROXY_PROTOCOL_FROM", ""))
+	if err != nil {
+		return fmt.Errorf("BASTION_PROXY_PROTOCOL_FROM: %w", err)
+	}
 	listen := func(name, addr, serverTLS string, serve func(context.Context, net.Listener) error) error {
 		var lc net.ListenConfig
-		ln, err := lc.Listen(context.Background(), "tcp", addr)
+		open := func() (net.Listener, error) {
+			ln, err := lc.Listen(context.Background(), "tcp", addr)
+			if err != nil {
+				return nil, err
+			}
+			return proxyproto.Listener(ln, proxyFrom, 5*time.Second, func(remote string, err error) {
+				a.Logger.Warn("connection closed: no PROXY header from a load balancer", "listener", name, "remote", remote, "error", err.Error())
+			}), nil
+		}
+		ln, err := open()
 		if err != nil {
 			return err
 		}
 		a.Logger.Info(name+" listener", "addr", ln.Addr().String(), "server_tls", serverTLS)
-		limited := gate.Listener(ln)
-		if name != "kubernetes" {
-			limited = preauth.Listener(limited, signingIn, a.Logger, name, true)
-		}
+		// A gateway that stepped down and serves again opens its
+		// listeners again (ADR-0149).
 		a.Go(func(ctx context.Context) {
-			if err := serve(ctx, limited); err != nil {
+			if err := gate.Serve(ctx, ln, open, func(ctx context.Context, ln net.Listener) error {
+				limited := gate.Listener(ln)
+				if name != "kubernetes" {
+					limited = preauth.Listener(limited, signingIn, a.Logger, name, true)
+				}
+				return serve(ctx, limited)
+			}); err != nil {
 				a.Logger.Error(name+" listener stopped", "error", err.Error())
 			}
 		})
@@ -308,6 +335,9 @@ func setupListeners(a *app.App, x ext.Extensions, l listeners, src *mtls.Source,
 	// The SQL workbench reaches each protocol server over an in-memory
 	// listener served beside its TCP one.
 	pipes := map[string]*workbench.Pipe{}
+	// Each protocol served rotates its accounts' passwords too, through the
+	// same link to its servers (ADR-0139).
+	engines := map[string]dbcore.RotationEngine{}
 	serve := func(name, addr, serverTLS string, run func(context.Context, net.Listener) error) error {
 		if err := listen(name, addr, serverTLS, run); err != nil {
 			return err
@@ -337,6 +367,7 @@ func setupListeners(a *app.App, x ext.Extensions, l listeners, src *mtls.Source,
 		if err := serve("postgresql", l.postgres, upstream.Mode, srv.Serve); err != nil {
 			return err
 		}
+		engines["postgresql"] = srv.Rotation()
 	}
 	if l.mysql != "" {
 		srv := &mysql.Server{
@@ -351,6 +382,7 @@ func setupListeners(a *app.App, x ext.Extensions, l listeners, src *mtls.Source,
 		if err := serve("mysql", l.mysql, upstream.Mode, srv.Serve); err != nil {
 			return err
 		}
+		engines["mysql"] = srv.Rotation()
 	}
 	if l.redis != "" {
 		srv := &redis.Server{
@@ -377,6 +409,7 @@ func setupListeners(a *app.App, x ext.Extensions, l listeners, src *mtls.Source,
 		if err := listen("mongodb", l.mongodb, mongoUpstream.Mode, srv.Serve); err != nil {
 			return err
 		}
+		engines["mongodb"] = srv.Rotation()
 	}
 	var wb *workbench.Server
 	var wbListener net.Listener
@@ -409,13 +442,25 @@ func setupListeners(a *app.App, x ext.Extensions, l listeners, src *mtls.Source,
 		}
 		if err := x.Setup(ext.Host{App: a, SQLServer: l.sqlserver, Oracle: l.oracle, Serve: serve, ControlPlane: cp, Vault: bao,
 			TLS: clientTLS, Log: a.Logger, ControlPlaneLossLimit: lossLimit, Upstream: upstream, ParamValues: paramValues,
-			Workbench: wb}); err != nil {
+			Workbench: wb, Rotation: func(protocol string, e dbcore.RotationEngine) { engines[protocol] = e }}); err != nil {
 			return err
 		}
 	}
+	if rotationWorkers > 0 && len(engines) > 0 {
+		w := &rotation.Worker{CP: &dbcore.HTTPControlPlane{Base: internal, Client: httpClient}, Vault: bao, Engines: engines, Log: a.Logger}
+		a.Logger.Info("database rotations", "protocols", w.Protocols(), "workers", rotationWorkers)
+		a.Go(func(ctx context.Context) { w.Run(ctx, rotationWorkers) })
+	}
 	if wb != nil {
 		a.Go(func(ctx context.Context) {
-			if err := wb.Serve(ctx, wbListener, l.origins); err != nil {
+			// SQL workbenches are counted by the gate, not their listener.
+			reopen := func() (net.Listener, error) {
+				var lc net.ListenConfig
+				return lc.Listen(context.Background(), "tcp", l.web)
+			}
+			if err := gate.Serve(ctx, wbListener, reopen, func(ctx context.Context, ln net.Listener) error {
+				return wb.Serve(ctx, ln, l.origins)
+			}); err != nil {
 				a.Logger.Error("sql workbench listener stopped", "error", err.Error())
 			}
 		})
@@ -494,23 +539,32 @@ func (s streams) Begin(ctx context.Context, org, connection string, channel int,
 }
 
 // keepLease takes the gateway's instance lease and keeps it while it
-// serves (ADR-0114): a second gateway waits for the first one's to
-// expire, then fails.
-func keepLease(a *app.App, cp *dbcore.HTTPControlPlane) error {
+// serves (ADR-0114, ADR-0143): a second gateway waits for the first one's
+// to expire, then fails, or waits on standby, its health served
+// meanwhile; one that loses its lease steps down: no new connection, the
+// open ones go on until they end.
+func keepLease(a *app.App, cp *dbcore.HTTPControlPlane, gate *drain.Gate) error {
+	node := a.Config.String("NODE", "")
+	if node != "" && !lease.ValidNode(node) {
+		return errors.New("BASTION_NODE: 1 to 63 lowercase letters, digits, '-' and '.'")
+	}
 	host, _ := os.Hostname()
 	var b [6]byte
 	_, _ = rand.Read(b[:])
-	holder := host + "/" + hex.EncodeToString(b[:])
-	k := lease.Keeper{Log: a.Logger,
-		Take:    func(ctx context.Context) error { return cp.Lease(ctx, holder, false) },
-		Release: func(ctx context.Context) error { return cp.Lease(ctx, holder, true) }}
+	holder := lease.Holder(node, host+"/"+hex.EncodeToString(b[:]))
+	// The control plane of a machine on standby does not answer: the
+	// gateway stands by with it (ADR-0146).
+	k := lease.Keeper{Log: a.Logger, Standby: a.ServeStandby,
+		PeerStandby: lease.StandbyAt(strings.TrimRight(a.Config.String("CONTROLPLANE_URL", ""), "/")),
+		Take:        func(ctx context.Context) error { return cp.Lease(ctx, holder, false) },
+		Release:     func(ctx context.Context) error { return cp.Lease(ctx, holder, true) }}
 	if err := k.Acquire(context.Background()); err != nil {
 		return err
 	}
+	// When its machine becomes the active one again before its sessions
+	// ended, it serves again (ADR-0149).
 	a.Go(func(ctx context.Context) {
-		if err := k.Run(ctx); err != nil {
-			a.Fail(err)
-		}
+		k.Keep(ctx, 0, a.StepDown, func() { gate.Resume(); a.Resume() })
 	})
 	return nil
 }

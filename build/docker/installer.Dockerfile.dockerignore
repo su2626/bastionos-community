@@ -14,6 +14,12 @@
 !deploy/compose/compose.tls.yaml
 !deploy/compose/compose.enterprise.yaml
 !deploy/compose/compose.enterprise-modules.yaml
+!deploy/compose/compose.ha-hosts.yaml
+!deploy/compose/compose.ha-bundled.yaml
+!deploy/compose/compose.ha-bundled-tls.yaml
+!deploy/compose/compose.ha-witness.yaml
+!deploy/compose/seaweedfs
+!deploy/compose/haproxy
 !deploy/compose/tls
 !deploy/compose/openbao
 !deploy/openbao/policies
@@ -25,5 +31,6 @@
 !docs/integrations/OPENBAO.md
 !docs/deployment/BACKUP-RESTORE.md
 !docs/deployment/DEPLOYMENT-AND-HA.md
+!docs/deployment/HA-TWO-HOSTS.md
 !docs/guides/GETTING-STARTED.md
 !docs/guides/CONNECTING.md

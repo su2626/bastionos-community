@@ -22,6 +22,7 @@ import {
   type OrgAccountFilter,
 } from '../lib/inventory';
 import { useSession } from '../lib/session';
+import { SecretsExportPanel } from '../components/SecretsExportPanel';
 
 /*
  * Accounts of the whole organization, and reusable accounts (ADR-0028): an
@@ -36,6 +37,8 @@ function usePerms() {
     org: org?.id ?? '',
     write: permissions.has('accounts:write') || install,
     secrets: permissions.has('secrets:write') || install,
+    // Never through an installation permission (ADR-0132).
+    export: permissions.has('secrets:export'),
   };
 }
 
@@ -392,6 +395,7 @@ export function AccountsPage() {
   const p = usePerms();
   const [params, setParams] = useSearchParams();
   const tab = params.get('tab') === 'templates' ? 'templates' : 'accounts';
+  const [exporting, setExporting] = useState(false);
   const templates = useTemplates(p.org, p.org !== '');
   const list = templates.data?.items ?? [];
   const byId = new Map(list.map((x) => [x.id, x]));
@@ -400,14 +404,22 @@ export function AccountsPage() {
       <div className="head">
         <h1>{t('acct.title')}</h1>
         <span className="d">{t('acct.subtitle')}</span>
-        {p.write && (
+        {(p.write || p.export) && (
           <span className="r actions">
-            <button className="btn pri" type="button" onClick={() => { setParams({ tab: 'templates', new: '1' }, { replace: true }); }}>
-              + {t('acct.newTemplate')}
-            </button>
+            {p.export && (
+              <button className="btn" type="button" aria-pressed={exporting} onClick={() => { setExporting(!exporting); }}>
+                {t('sx.button')}
+              </button>
+            )}
+            {p.write && (
+              <button className="btn pri" type="button" onClick={() => { setParams({ tab: 'templates', new: '1' }, { replace: true }); }}>
+                + {t('acct.newTemplate')}
+              </button>
+            )}
           </span>
         )}
       </div>
+      {exporting && p.export && <SecretsExportPanel org={p.org} onClose={() => { setExporting(false); }} />}
       <div className="filter">
         <span className="tabs" role="group" aria-label={t('acct.title')}>
           <button type="button" className={`tab${tab === 'accounts' ? ' on' : ''}`} aria-pressed={tab === 'accounts'} onClick={() => { setParams({}, { replace: true }); }}>

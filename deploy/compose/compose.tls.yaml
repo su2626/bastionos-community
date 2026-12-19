@@ -11,6 +11,10 @@
 #   BASTION_TLS_DNS_PROVIDER     lego provider code, credentials in .secrets/tls/dns.env
 #   BASTION_TLS_ACME_CA_SERVER   another ACME directory (empty: Let's Encrypt)
 #   BASTION_TLS_USER (0:0)       uid:gid Traefik runs as: the owner of .secrets
+#   BASTION_TLS_CONNECTORS (ssh-gateway:8024) where the links of site
+#                                connectors that reach 443 go (ADR-0134);
+#                                empty: none. The Community gateway does not
+#                                listen there: a connector is then refused.
 #
 # Traefik has no capability: it reads the certificate and writes acme.json
 # as the owner of the files (root when installed with sudo, the installing
@@ -38,6 +42,10 @@ services:
       BASTION_TLS_ACME_EMAIL: ${BASTION_TLS_ACME_EMAIL:-}
       BASTION_TLS_DNS_PROVIDER: ${BASTION_TLS_DNS_PROVIDER:-}
       BASTION_TLS_ACME_CA_SERVER: ${BASTION_TLS_ACME_CA_SERVER:-}
+      BASTION_TLS_CONNECTORS: ${BASTION_TLS_CONNECTORS-ssh-gateway:8024}
+    # The internal authority, to check the gateway the links of site
+    # connectors are passed to (ADR-0134).
+    secrets: [internal_ca]
     # The DNS provider's credentials (mode letsencrypt-dns), mode 600.
     env_file:
       - path: ./.secrets/tls/dns.env

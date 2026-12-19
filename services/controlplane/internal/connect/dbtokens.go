@@ -116,6 +116,8 @@ type DatabaseClaim struct {
 	Org     uuid.UUID
 	User    iam.User
 	Account uuid.UUID
+	// Confirmed: a reviewer confirmed the token (ADR-0138).
+	Confirmed bool
 }
 
 // IssueDatabaseToken gives user a token for account@asset of org, valid
@@ -169,6 +171,12 @@ func (s *Service) IssueDatabaseToken(ctx context.Context, user iam.User, session
 	if err := s.assetFrozen(ctx, org, user.ID, t.Account); err != nil {
 		return DatabaseToken{}, err
 	}
+	confirmed := d.Confirm != nil
+	if confirmed && !preconfirmed(ctx) {
+		if err := s.confirmed(ctx, user, session, org, t.Account, t.Protocol, client, d, canWait(ctx)); err != nil {
+			return DatabaseToken{}, err
+		}
+	}
 	// Results are masked in the SQL workbench only (ADR-0108): a token
 	// would open a client that sees them unmasked.
 	var masked bool
@@ -208,14 +216,14 @@ func (s *Service) IssueDatabaseToken(ctx context.Context, user iam.User, session
 			return err
 		}
 		if ora == nil {
-			if _, err := tx.Exec(ctx, `INSERT INTO database_tokens (id, token_hash, org_id, user_id, account_id, created_at, expires_at)
-				VALUES ($1, $2, $3, $4, $5, $6, $7)`, t.ID, digest[:], org, user.ID, t.Account, now, t.ExpiresAt); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO database_tokens (id, token_hash, org_id, user_id, account_id, created_at, expires_at, confirmed)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, t.ID, digest[:], org, user.ID, t.Account, now, t.ExpiresAt, confirmed); err != nil {
 				return err
 			}
 		} else if _, err := tx.Exec(ctx, `INSERT INTO database_tokens (id, token_hash, org_id, user_id, account_id, created_at, expires_at,
-				oracle_route, oracle_service, oracle_verifier_salt, oracle_verifier_key)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`, t.ID, digest[:], org, user.ID, t.Account, now, t.ExpiresAt,
-			ora.route, service, ora.salt, ora.key); err != nil {
+				oracle_route, oracle_service, oracle_verifier_salt, oracle_verifier_key, confirmed)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`, t.ID, digest[:], org, user.ID, t.Account, now, t.ExpiresAt,
+			ora.route, service, ora.salt, ora.key, confirmed); err != nil {
 			return err
 		}
 		return audit.Append(ctx, tx, audit.Event{Schema: DatabaseTokenIssued, Org: org, Actor: &actor, SessionID: session.String(),
@@ -323,8 +331,8 @@ func (s *Service) redeem(ctx context.Context, org uuid.UUID, secret []byte, clie
 			WHERE t.org_id = $1 AND t.token_hash = $2 AND t.revoked_at IS NULL AND t.expires_at > $3
 			AND coalesce(t.oracle_route, '') = $4
 			AND ac.org_id = t.org_id AND ac.id = t.account_id
-			RETURNING t.id, t.user_id, t.account_id, a.name, ac.username`, org, digest[:], now, route).
-			Scan(&c.Token, &userID, &c.Account, &asset, &account)
+			RETURNING t.id, t.user_id, t.account_id, a.name, ac.username, t.confirmed`, org, digest[:], now, route).
+			Scan(&c.Token, &userID, &c.Account, &asset, &account, &c.Confirmed)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return DatabaseClaim{}, ErrDatabaseTokenInvalid

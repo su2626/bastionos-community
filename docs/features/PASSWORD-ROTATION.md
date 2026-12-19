@@ -21,7 +21,7 @@ console, not the control plane.
   rotating signs in on the target. The decision is made again, and audited,
   when the gateway takes the rotation.
 
-Not through an access relay. A gateway of a previous version refuses it.
+Not through an external access portal. A gateway of a previous version refuses it.
 
 ## 3. API
 
@@ -226,3 +226,34 @@ one created, `chpasswd` refusing, a password not checked),
 created, a new key refused and removed, a name refused before anything
 runs) and `TestPushLive` against OpenSSH when `BASTION_PUSH_TARGET` is
 set; console `AssetDetail.test.tsx`.
+
+## 11. Windows and databases (ADR-0139)
+
+The method follows the asset's platform:
+
+| Platform | Method | Made by |
+|---|---|---|
+| Linux, Unix, macOS, network devices | `passwd`, keys in `authorized_keys` | SSH gateway |
+| Windows (with the `ssh` protocol, OpenSSH for Windows) | PowerShell script (`NetUserChangePassword`; push sets a local account with `SetPassword`) | SSH gateway |
+| PostgreSQL, MySQL, MariaDB, MongoDB | the account changes its own password | database gateway |
+| SQL Server (Enterprise build) | `ALTER LOGIN … OLD_PASSWORD` (SQL logins) | database gateway |
+| Oracle Database, Redis, ClickHouse, Kubernetes, web interfaces | not rotated (`409 NOT_ROTATABLE`) | |
+
+- Windows: passwords only (no SSH keys); a domain account changes on its
+  domain, without administrator rights; push only for local accounts.
+  Reasons: `password_policy`, `current_password_refused`,
+  `windows_shell_unavailable`, `windows_change_failed`,
+  `windows_connection_lost`.
+- Databases rotate only on a Secrets Autopilot schedule that ticks
+  **Databases**; the console's rotation button is for hosts. The database
+  gateway runs `BASTION_DB_ROTATION_WORKERS` claimers (default 2, 0 turns
+  them off), signs in as the account through the same upstream TLS as a
+  session, changes the password, then signs in with the new one. Reasons:
+  `sign_in_refused`, `statement_refused`, `server_unreachable`,
+  `server_tls_unverified` (MySQL, MariaDB and MongoDB need verified TLS to
+  the server, `verify-full`, as the statement carries the new password), `change_connection_lost`,
+  `new_password_refused`, `verify_unreachable`.
+- MongoDB accounts need the `changeOwnPassword` action on their
+  authentication database.
+- Schedules: `systems` (`unix`, `windows`, `database`), `[unix]` for those
+  saved before; a new schedule in the console ticks all three.

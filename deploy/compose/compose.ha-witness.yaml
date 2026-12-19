@@ -1,0 +1,72 @@
+# BastionOS - the witness host of "everything included" (ADR-0146): the
+# third vote of etcd (so of PostgreSQL's failover) and of OpenBao. It runs
+# nothing else: no console, no gateway, no data of its own beyond its copy
+# of OpenBao's. Used alone (COMPOSE_FILE=compose.ha-witness.yaml), written
+# by the join command when the console made a witness token.
+#
+# Ports, bound to BASTION_HA_ADDRESS, to open towards the two full hosts
+# only: 2379 and 2380 (etcd), 8200 and 8201 (OpenBao).
+#
+# Environment (.env, from the installation's shared files and the join):
+#   BASTION_NODE, BASTION_HA_ADDRESS, BASTION_HA_ETCD_JOIN,
+#   BASTION_HA_OPENBAO_PEERS.
+
+name: bastionos
+
+x-witness: &witness
+  network_mode: host
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+
+secrets:
+  internal_ca:
+    file: ./.secrets/internal-tls/ca.pem
+  ha_node_cert:
+    file: ./.secrets/ha-node.pem
+  ha_node_key:
+    file: ./.secrets/ha-node.key
+  openbao_unseal_key:
+    file: ./.secrets/openbao_unseal_key
+
+services:
+  etcd:
+    <<: *witness
+    image: ${BASTION_REGISTRY:-bastionos}/ha-node:${BASTION_VERSION:-dev}
+    entrypoint: ["/usr/local/bin/bastionos-etcd"]
+    environment:
+      BASTION_NODE: ${BASTION_NODE:?set BASTION_NODE to the name of this host}
+      BASTION_HA_ADDRESS: ${BASTION_HA_ADDRESS:?set BASTION_HA_ADDRESS to the address of this host}
+      BASTION_HA_ETCD_JOIN: ${BASTION_HA_ETCD_JOIN:?set BASTION_HA_ETCD_JOIN to https://<first host>:2379}
+    secrets: [internal_ca, ha_node_cert, ha_node_key]
+    volumes:
+      - etcd-data:/var/lib/etcd
+    healthcheck:
+      test: ["CMD-SHELL", "etcdctl --endpoints=https://$${BASTION_HA_ADDRESS}:2379 --cacert=/run/secrets/internal_ca --cert=/run/secrets/ha_node_cert --key=/run/secrets/ha_node_key endpoint health >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+
+  openbao:
+    <<: *witness
+    image: openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9
+    entrypoint: ["/bin/sh", "/openbao/ha.sh"]
+    environment:
+      BAO_ADDR: https://${BASTION_HA_ADDRESS}:8200
+      BAO_CACERT: /run/secrets/internal_ca
+      BASTION_NODE: ${BASTION_NODE}
+      BASTION_HA_ADDRESS: ${BASTION_HA_ADDRESS}
+      BASTION_HA_OPENBAO_PEERS: ${BASTION_HA_OPENBAO_PEERS:?set BASTION_HA_OPENBAO_PEERS to the addresses of the OpenBao members}
+    secrets: [openbao_unseal_key, internal_ca, ha_node_cert, ha_node_key]
+    volumes:
+      - ./openbao/ha.sh:/openbao/ha.sh:ro
+      - openbao-data:/openbao/file
+    healthcheck:
+      # Joined and unsealed.
+      test: ["CMD-SHELL", "bao status >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 3s
+      retries: 120
+
+volumes:
+  etcd-data:
+  openbao-data:

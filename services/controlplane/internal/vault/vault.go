@@ -88,6 +88,9 @@ func (k *KV) Wrap(ctx context.Context, path string, version int) (openbao.Wrappe
 	return k.c.WrapKV(ctx, path, version, openbao.MaxWrapTTL)
 }
 
+// ErrNotFound is a read of a secret that does not exist.
+var ErrNotFound = errors.New("openbao: secret not found")
+
 // scrub keeps only the operation and the status of a failure: OpenBao
 // error bodies can echo request content.
 func scrub(op string, err error) error {
@@ -96,6 +99,9 @@ func scrub(op string, err error) error {
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Errorf("openbao %s: %w", op, err)
+	}
+	if errors.Is(err, api.ErrSecretNotFound) {
+		return fmt.Errorf("openbao %s: %w", op, ErrNotFound)
 	}
 	var resp *api.ResponseError
 	if errors.As(err, &resp) {

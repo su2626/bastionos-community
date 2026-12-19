@@ -20,6 +20,9 @@ export type RequestableAccount = Schemas['RequestableAccount'];
 export type ApprovalWorkflow = Schemas['ApprovalWorkflow'];
 export type ApprovalWorkflowInput = Schemas['ApprovalWorkflowInput'];
 export type ApprovalStageInput = Schemas['ApprovalStageInput'];
+export type ApprovalWorkflowVersion = Schemas['ApprovalWorkflowVersion'];
+export type ApprovalWorkflowSimulation = Schemas['ApprovalWorkflowSimulation'];
+export type ApprovalWorkflowSimulationResult = Schemas['ApprovalWorkflowSimulationResult'];
 export type RequestView = 'mine' | 'to_approve' | 'all';
 
 export const REQUEST_STATUSES: readonly AccessRequestStatus[] = ['pending', 'approved', 'denied', 'cancelled', 'expired', 'revoked', 'ended'];
@@ -128,6 +131,39 @@ export function useSaveWorkflow(org: string) {
     mutationFn: ({ id, body }: { id?: string; body: ApprovalWorkflowInput }) =>
       id ? api<ApprovalWorkflow>('PUT', `/orgs/${org}/approval-workflows/${id}`, body) : api<ApprovalWorkflow>('POST', `/orgs/${org}/approval-workflows`, body),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['approval-workflows', org] }),
+  });
+}
+
+/** Saves, publishes or drops a draft (premium ADR-0012). */
+export function useWorkflowDraft(org: string) {
+  const qc = useQueryClient();
+  const done = () => qc.invalidateQueries({ queryKey: ['approval-workflows', org] });
+  return {
+    save: useMutation({
+      mutationFn: ({ id, body }: { id: string; body: ApprovalWorkflowInput }) => api<ApprovalWorkflow>('PUT', `/orgs/${org}/approval-workflows/${id}/draft`, body),
+      onSuccess: done,
+    }),
+    discard: useMutation({
+      mutationFn: (id: string) => api<ApprovalWorkflow>('DELETE', `/orgs/${org}/approval-workflows/${id}/draft`),
+      onSuccess: done,
+    }),
+  };
+}
+
+/** The published versions of a workflow, newest first. */
+export function useWorkflowVersions(org: string, id: string, enabled = true) {
+  return useQuery({
+    queryKey: ['approval-workflows', org, 'versions', id],
+    queryFn: ({ signal }) => api<Schemas['ApprovalWorkflowVersionList']>('GET', `/orgs/${org}/approval-workflows/${id}/versions`, undefined, signal),
+    enabled: enabled && org !== '' && id !== '',
+  });
+}
+
+/** Tries a workflow with a made-up request; nothing is recorded. */
+export function useSimulateWorkflow(org: string) {
+  return useMutation({
+    mutationFn: ({ id, body }: { id: string; body: ApprovalWorkflowSimulation }) =>
+      api<ApprovalWorkflowSimulationResult>('POST', `/orgs/${org}/approval-workflows/${id}/simulate`, body),
   });
 }
 

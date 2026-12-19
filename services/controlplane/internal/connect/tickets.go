@@ -31,14 +31,20 @@ import (
 // TicketTTL is how long a ticket may wait to be redeemed.
 const TicketTTL = 30 * time.Second
 
-// NativeTicketTTL is how long the ticket of a native RDP client may wait
-// (ADR-0109): the .rdp file is downloaded, opened, and the certificate of
-// the gateway accepted first.
+// NativeTicketTTL is how long the ticket of a native client may wait
+// (ADR-0109, ADR-0130): the .rdp file is downloaded, opened, and the
+// certificate of the gateway accepted first; a terminal or a file client
+// is started and its host key checked.
 const NativeTicketTTL = 5 * time.Minute
 
 // ErrNotDesktop means a native client's ticket asked for another mode than
-// a remote desktop.
-var ErrNotDesktop = errors.New("native clients open remote desktops only")
+// a remote desktop, a shell or files.
+var ErrNotDesktop = errors.New("native clients open remote desktops, shells and files only")
+
+// IsNativeMode reports whether a native client's ticket may open mode: a
+// remote desktop in an RDP client (ADR-0109), a shell or files in an SSH
+// or SFTP client (ADR-0130).
+func IsNativeMode(mode string) bool { return IsDesktop(mode) || mode == ModeSSH || mode == ModeSFTP }
 
 // Terminal modes: what a ticket opens.
 const (
@@ -126,6 +132,9 @@ type TicketClaim struct {
 	// Rotation is the rotation a ModeRotate ticket opens (ADR-0070),
 	// marked running by the redemption.
 	Rotation uuid.UUID
+	// Confirmed: a reviewer confirmed the connection the ticket opens
+	// (ADR-0138).
+	Confirmed bool
 }
 
 // IssueTicket gives user, in session, a ticket for account@asset of org,
@@ -138,10 +147,10 @@ func (s *Service) IssueTicket(ctx context.Context, user iam.User, session, org u
 	return s.issueTicket(ctx, user, session, org, account, asset, mode, client, TicketTTL)
 }
 
-// IssueNativeTicket is IssueTicket for a native RDP client (ADR-0109): a
-// remote desktop only, valid NativeTicketTTL.
+// IssueNativeTicket is IssueTicket for a native client: a remote desktop
+// (ADR-0109), a shell or files (ADR-0130), valid NativeTicketTTL.
 func (s *Service) IssueNativeTicket(ctx context.Context, user iam.User, session, org uuid.UUID, account, asset, mode string, client netip.Addr) (Ticket, error) {
-	if !IsDesktop(mode) {
+	if !IsNativeMode(mode) {
 		return Ticket{}, ErrNotDesktop
 	}
 	return s.issueTicket(ctx, user, session, org, account, asset, mode, client, NativeTicketTTL)
@@ -201,6 +210,12 @@ func (s *Service) issueTicket(ctx context.Context, user iam.User, session, org u
 	if err := s.assetFrozen(ctx, org, user.ID, t.Account); err != nil {
 		return Ticket{}, err
 	}
+	confirmed := d.Confirm != nil
+	if confirmed && !preconfirmed(ctx) {
+		if err := s.confirmed(ctx, user, session, org, t.Account, protocol, client, d, canWait(ctx)); err != nil {
+			return Ticket{}, err
+		}
+	}
 	secret := make([]byte, 32)
 	if _, err := rand.Read(secret); err != nil {
 		return Ticket{}, err
@@ -214,8 +229,8 @@ func (s *Service) issueTicket(ctx context.Context, user iam.User, session, org u
 			return err
 		}
 		_, err := tx.Exec(ctx, `INSERT INTO terminal_tickets (token_hash, org_id, session_id, user_id, account_id, client_address,
-				mode, created_at, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-			digest[:], org, session, user.ID, t.Account, addr(client), mode, now, t.ExpiresAt)
+				mode, created_at, expires_at, confirmed) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			digest[:], org, session, user.ID, t.Account, addr(client), mode, now, t.ExpiresAt, confirmed)
 		return err
 	})
 	if err != nil {
@@ -242,8 +257,8 @@ func (s *Service) RedeemTicket(ctx context.Context, token string) (TicketClaim, 
 		var run, rotation *uuid.UUID
 		if err := tx.QueryRow(ctx, `UPDATE terminal_tickets SET used_at = $3
 			WHERE org_id = $1 AND token_hash = $2 AND used_at IS NULL AND expires_at > $3
-			RETURNING session_id, user_id, account_id, client_address, mode, adhoc_run_id, rotation_id`, org, digest[:], s.now()).
-			Scan(&c.Session, &c.User, &c.Account, &client, &c.Mode, &run, &rotation); err != nil {
+			RETURNING session_id, user_id, account_id, client_address, mode, adhoc_run_id, rotation_id, confirmed`, org, digest[:], s.now()).
+			Scan(&c.Session, &c.User, &c.Account, &client, &c.Mode, &run, &rotation, &c.Confirmed); err != nil {
 			return err
 		}
 		if rotation != nil {

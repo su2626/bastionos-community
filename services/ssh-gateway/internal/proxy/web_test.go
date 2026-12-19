@@ -516,3 +516,39 @@ func TestWebExecStuckTarget(t *testing.T) {
 		t.Fatalf("end %q", r)
 	}
 }
+
+// TestWebTerminalBroadcast: lines typed while the console says the
+// terminal is in a broadcast name it (ADR-0148); a bad group is ignored.
+func TestWebTerminalBroadcast(t *testing.T) {
+	_, opt := withRecorder(t)
+	gr := grantFor(t, targetServer(t, signer(t)))
+	url, cp := startWeb(t, gr, opt)
+	c, err := dialWeb(t, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.send(webMessage{Type: "start", Ticket: "ticket-ok", Cols: 100, Rows: 30})
+	var shown strings.Builder
+	if m := c.next(&shown); m.Type != "ready" {
+		t.Fatalf("ready: %+v", m)
+	}
+	const group = "0193d1a8-5c3e-7b6a-9f00-2b3c4d5e6f70"
+	c.send(webMessage{Type: "broadcast", Group: group})
+	c.typeText("echo one\r\n")
+	c.waitShown(&shown, "echo one\r\n")
+	c.send(webMessage{Type: "broadcast", Group: "not-a-group"})
+	c.typeText("echo two\r\n")
+	c.waitShown(&shown, "echo two\r\n")
+	c.send(webMessage{Type: "broadcast"})
+	c.typeText("echo three\r\n")
+	c.waitShown(&shown, "echo three\r\n")
+	_ = c.ws.Close(websocket.StatusNormalClosure, "")
+	waitEnd(t, cp)
+	var got []string
+	for _, it := range cp.Commanded() {
+		got = append(got, it.Command+":"+it.Broadcast)
+	}
+	if want := "echo one:" + group + "|echo two:" + group + "|echo three:"; strings.Join(got, "|") != want {
+		t.Fatalf("commands\n got %s\nwant %s", strings.Join(got, "|"), want)
+	}
+}

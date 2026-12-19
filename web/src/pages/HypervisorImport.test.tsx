@@ -85,7 +85,8 @@ describe('hypervisor import', () => {
     ]);
     const user = userEvent.setup();
     renderApp('/admin/assets');
-    await user.click(await screen.findByRole('button', { name: 'importer depuis Proxmox ou VMware' }));
+    await user.click(await screen.findByRole('button', { name: /^plus/ }));
+    await user.click(screen.getByRole('menuitem', { name: 'importer depuis Proxmox ou VMware' }));
     const form = screen.getByRole('form', { name: 'connexion à l’hyperviseur' });
     await user.type(within(form).getByLabelText('adresse'), 'https://pve.example.com:8006');
     await user.type(within(form).getByLabelText('ID du jeton API'), 'bastionos@pve!import');
@@ -124,8 +125,10 @@ describe('hypervisor import', () => {
 
   it('is offered only to those who may change assets', async () => {
     server(['assets:read']);
+    const user = userEvent.setup();
     renderApp('/admin/assets');
-    expect(await screen.findByRole('heading', { name: /assets/i })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'importer depuis Proxmox ou VMware' })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: /^plus/ }));
+    expect(screen.getByRole('menuitem', { name: 'exporter CSV' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'importer depuis Proxmox ou VMware' })).not.toBeInTheDocument();
   });
 });

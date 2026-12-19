@@ -4,9 +4,10 @@
 import { Link } from 'react-router';
 import { SystemStatus } from '../components/SystemStatus';
 import { UpdateInline } from '../components/UpdateNotice';
-import { ErrorLine, Gauge, Meter } from '../components/ui';
+import { ToDo } from '../components/ToDo';
+import { ErrorLine, Meter } from '../components/ui';
 import { useDateFormat, useT } from '../lib/i18n';
-import { describeEvent } from '../lib/audit';
+import { useEventWords } from '../lib/auditText';
 import { useAssets, useAuditEvents, usePlatforms, useSummary } from '../lib/inventory';
 import { useSession } from '../lib/session';
 import { skinOf } from '../lib/themes';
@@ -27,6 +28,7 @@ function ConsoleDashboard() {
   const assets = useAssets(orgId, { status: 'active' }, 500);
   const canAudit = permissions.has('audit:read') || permissions.has('installation:audit:read');
   const events = useAuditEvents(orgId, 8, undefined, canAudit);
+  const words = useEventWords();
 
   const s = summary.data;
   const byPlatform = new Map<string, number>();
@@ -39,26 +41,13 @@ function ConsoleDashboard() {
     <>
       <div className="head">
         <h1>{t('dash.title')}</h1>
-        <span className="d">{org?.display_name}</span>
+        <span className="d">
+          {org?.display_name}
+          {s && ` · ${t('dash.inventory', { assets: fmt.number(s.assets_active), accounts: fmt.number(s.accounts_active), privileged: fmt.number(s.accounts_privileged) })}`}
+        </span>
       </div>
       {summary.isError && <ErrorLine error={summary.error} />}
-      <div className="gauges">
-        <Gauge
-          k={t('dash.assets')}
-          v={s ? fmt.number(s.assets_active) : '·'}
-          s={s ? t('dash.disabled', { n: s.assets_disabled }) : ''}
-          to="/admin/assets"
-        />
-        <Gauge
-          k={t('dash.noAccount')}
-          v={s ? fmt.number(s.assets_without_account) : '·'}
-          s={t('dash.noAccountHint')}
-          {...(s && s.assets_without_account > 0 ? { tone: 'hi' as const } : {})}
-        />
-        <Gauge k={t('dash.accounts')} v={s ? fmt.number(s.accounts_active) : '·'} s={s ? t('dash.privileged', { n: s.accounts_privileged }) : ''} />
-        <Gauge k={t('dash.noSecret')} v={s ? fmt.number(s.accounts_without_secret) : '·'} s={t('dash.noSecretHint')} />
-        <Gauge k={t('dash.nodes')} v={s ? fmt.number(s.nodes) : '·'} s={t('dash.nodesHint')} />
-      </div>
+      <ToDo />
       <div className="panes">
         <section className="pn">
           <div className="sec">
@@ -86,12 +75,12 @@ function ConsoleDashboard() {
           {events.isError && <ErrorLine error={events.error} />}
           {events.data?.items.length === 0 && <p className="d">{t('dash.noEvents')}</p>}
           {events.data?.items.map((ev) => {
-            const d = describeEvent(ev);
+            const d = words(ev);
             return (
               <div className="ev" key={ev.envelope.id}>
                 <span className="d">{fmt.time(ev.envelope.time)}</span>
-                <span className={`st ${d.tone}`}>{d.tag}</span>
-                <span>{d.text}</span>
+                <span className={d.tone || undefined} title={d.schema}>{d.what}</span>
+                <span className="d">{[d.actor, d.detail].filter(Boolean).join(' · ')}</span>
               </div>
             );
           })}

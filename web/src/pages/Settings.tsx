@@ -18,6 +18,7 @@ import {
 import { webauthnSupported } from '../lib/webauthn';
 import { useSession, useUpdatePreferences, type Preferences } from '../lib/session';
 import { TERMINAL_THEMES, UI_THEMES } from '../lib/themes';
+import { ApiTokensSection } from './SettingsApiTokens';
 import { InstallationSection } from './SettingsInstallation';
 import { RadiusSection } from './SettingsRadius';
 
@@ -193,11 +194,12 @@ function SecuritySection() {
   );
 }
 
-const SECTIONS = ['appearance', 'security', 'installation', 'radius'] as const;
+const SECTIONS = ['appearance', 'security', 'tokens', 'installation', 'radius'] as const;
 type Section = (typeof SECTIONS)[number];
 
 /**
- * Settings: appearance (themes, language), security (second factor) and,
+ * Settings: appearance (themes, language), security (second factor), API
+ * tokens (ADR-0141) and,
  * for those who see panic mode, the installation's settings (ADR-0047);
  * for those who see the users, RADIUS as the second factor (ADR-0102).
  */
@@ -245,6 +247,10 @@ export function SettingsPage() {
         ) : section === 'radius' ? (
           <section className="settings-body">
             <RadiusSection />
+          </section>
+        ) : section === 'tokens' ? (
+          <section className="settings-body">
+            <ApiTokensSection />
           </section>
         ) : section === 'security' ? (
           <section className="settings-body">

@@ -19,6 +19,7 @@ import (
 
 	"github.com/su2626/bastionos/libs/go/license"
 	"github.com/su2626/bastionos/libs/go/platform/app"
+	"github.com/su2626/bastionos/libs/go/platform/version"
 	"github.com/su2626/bastionos/services/controlplane/internal/licensing"
 )
 
@@ -28,13 +29,16 @@ import (
 // air-gapped host before the license is imported.
 var LicenseCommand = app.Command{
 	Name:    "license",
-	Summary: "license: \"license inspect\" (offline verification), \"license show\" and \"license release fetch|verify\" (bastionos upgrade --edition), \"license dev\" in development builds",
+	Summary: "license: \"license inspect\" (offline verification), \"license show\", \"license usage export\" (usage report of an installation without Internet access) and \"license release fetch|verify\" (bastionos upgrade --edition), \"license dev\" in development builds",
 	Run: func(ctx context.Context, env app.CommandEnv, args []string) int {
 		if len(args) > 0 && args[0] == "show" {
 			return runLicenseShow(ctx, env, args[1:])
 		}
 		if len(args) > 0 && args[0] == "import" {
 			return runLicenseImport(ctx, env, os.Stdin, args[1:])
+		}
+		if len(args) > 0 && args[0] == "usage" {
+			return runLicenseUsage(ctx, env, args[1:])
 		}
 		if len(args) > 0 && args[0] == "release" {
 			return runRelease(ctx, env, args[1:])
@@ -188,6 +192,32 @@ func runLicenseShow(ctx context.Context, env app.CommandEnv, args []string) int 
 	}
 	return writeJSON(env.Stdout, licenseShown{InstallationID: st.InstallationID.String(), Status: st.Status, Tier: string(st.Tier),
 		Modules: shownModules(st), License: string(doc)})
+}
+
+// runLicenseUsage prints the usage report the installation would send the
+// Control Center (ADR-0133), for an installation without Internet access:
+// `bastionos usage export` writes it to a file that the customer uploads
+// in the portal. It needs the database only.
+func runLicenseUsage(ctx context.Context, env app.CommandEnv, args []string) int {
+	if len(args) != 1 || args[0] != "export" {
+		fmt.Fprintln(env.Stderr, "usage: controlplane license usage export")
+		return 2
+	}
+	db, ok := openAdminDB(ctx, env)
+	if !ok {
+		return 1
+	}
+	defer db.Close()
+	rep, err := licensing.New(db).UsageReport(ctx, version.Get(Name).Version)
+	if err != nil {
+		env.Logger.Error("usage report", "error", err.Error())
+		return 1
+	}
+	if rep == nil {
+		fmt.Fprintln(env.Stderr, "license usage: no Enterprise license is imported: there is nothing to report")
+		return 1
+	}
+	return writeJSON(env.Stdout, rep)
 }
 
 const licenseImportUsage = "usage: controlplane license import [FILE]"

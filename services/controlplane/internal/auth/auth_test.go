@@ -520,7 +520,7 @@ func TestLoginRacingDisable(t *testing.T) {
 	if _, err := f.iam.SetUserStatus(ctx, f.alice.ID, iam.StatusDisabled); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.svc.openSession(ctx, f.alice, cred.changedAt, "", client, false, "local", nil, nil, ""); !errors.Is(err, errUserDisabled) {
+	if _, _, err := f.svc.openSession(ctx, f.alice, cred.changedAt, "", client, false, "local", nil, nil, "", nil); !errors.Is(err, errUserDisabled) {
 		t.Fatalf("session opened for a disabled user: %v", err)
 	}
 	if _, err := f.iam.SetUserStatus(ctx, f.alice.ID, iam.StatusActive); err != nil {

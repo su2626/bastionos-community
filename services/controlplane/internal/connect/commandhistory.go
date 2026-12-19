@@ -62,6 +62,8 @@ type CommandFilter struct {
 	Decision string    // DecisionAccepted, DecisionDenied, DecisionAlert or ""
 	From     time.Time // started at or after, zero for no bound
 	Until    time.Time // started before, zero for no bound
+	// Broadcast keeps the commands of one broadcast (ADR-0148), nil any.
+	Broadcast *uuid.UUID
 	// Ascending lists the oldest first.
 	Ascending bool
 	// Within, when not nil, keeps the commands of the connections of these
@@ -148,7 +150,7 @@ type CommandHistory struct {
 
 const historyColumns = `cm.id, cm.connection_id, cm.channel, cm.source, cm.command, cm.redacted, cm.truncated, cm.exit_status,
 	cm.started_at, cm.ended_at, cm.recorded_at, cm.policy_id, cm.policy_name, cm.policy_version, cm.policy_action,
-	coalesce(cm.typed_by, '{}'), cm.review_id, ` + reviewStatusSQL + `,
+	coalesce(cm.typed_by, '{}'), cm.review_id, ` + reviewStatusSQL + `, cm.broadcast,
 	ARRAY(SELECT coalesce(t.username, g.guest_name || ' (guest)', '') FROM unnest(cm.typed_by) WITH ORDINALITY x(id, n)
 	  LEFT JOIN users t ON t.id = x.id
 	  LEFT JOIN connection_shares g ON g.org_id = cm.org_id AND g.id = x.id AND g.user_id IS NULL ORDER BY x.n),
@@ -200,6 +202,9 @@ func historyWhere(org uuid.UUID, f CommandFilter) (string, []any) {
 	case DecisionAlert:
 		where += " AND cm.policy_action = 'alert'"
 	}
+	if f.Broadcast != nil {
+		where += " AND cm.broadcast = " + arg(*f.Broadcast)
+	}
 	if !f.From.IsZero() {
 		where += " AND cm.started_at >= " + arg(f.From)
 	}
@@ -226,7 +231,7 @@ func scanRecord(row pgx.CollectableRow) (CommandRecord, error) {
 	var pversion *int
 	var typists []string
 	err := row.Scan(&r.ID, &r.Connection, &r.Channel, &r.Source, &r.Command.Command, &r.Redacted, &r.Truncated, &r.ExitStatus,
-		&r.StartedAt, &r.EndedAt, &r.RecordedAt, &pid, &pname, &pversion, &paction, &r.TypedBy, &r.ReviewID, &r.ReviewStatus, &typists,
+		&r.StartedAt, &r.EndedAt, &r.RecordedAt, &pid, &pname, &pversion, &paction, &r.TypedBy, &r.ReviewID, &r.ReviewStatus, &r.Broadcast, &typists,
 		&r.User, &r.Username, &r.UserDisplay, &r.Asset, &r.AssetName, &r.AssetAddress, &r.Account, &r.AccountName, &r.Protocol)
 	if err == nil && pid != nil && pname != nil && pversion != nil && paction != nil {
 		r.Policy = &PolicyRef{ID: *pid, Name: *pname, Version: *pversion, Action: *paction}
@@ -315,6 +320,9 @@ func (s *Service) ExportCommands(ctx context.Context, org uuid.UUID, f CommandFi
 			if v != "" {
 				data[k] = v
 			}
+		}
+		if f.Broadcast != nil {
+			data["broadcast"] = f.Broadcast.String()
 		}
 		if !f.From.IsZero() {
 			data["from"] = f.From.UTC().Format(time.RFC3339)

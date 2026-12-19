@@ -60,7 +60,15 @@ const (
 // rotatePush sets the new secret of g.Rotation.Push through g's account.
 func (s *Server) rotatePush(rctx context.Context, g Grant, log *slog.Logger, ready func()) (outcome, reason string, unreachable error) {
 	p := g.Rotation.Push
-	if !pushUsername.MatchString(p.Username) || p.Username == g.Username || !rotatable(p.CredentialType) {
+	windows := g.Rotation.Method == rotationMethodWindows
+	valid := pushUsername.MatchString(p.Username) && rotatable(p.CredentialType)
+	if windows {
+		// A local account, and a password: keys on Windows are not
+		// rotated (ADR-0139).
+		valid = winUsername.MatchString(p.Username) && p.CredentialType == "password"
+	}
+	// Windows names ignore case; Unix names do not.
+	if !valid || p.Username == g.Username || (windows && strings.EqualFold(p.Username, g.Username)) {
 		return rotationFailed, reasonPushUsername, nil
 	}
 	// The privileged account's credential unwraps once: its password is
@@ -108,6 +116,12 @@ func (s *Server) rotatePush(rctx context.Context, g Grant, log *slog.Logger, rea
 		return rotationFailed, "control_plane_refused", nil
 	}
 	ready()
+	if windows {
+		check := verifyGrant(g, seen)
+		check.Username = p.Username
+		outcome, reason := s.pushWindows(rctx, t.Client, check, nextPassword, p.Create, jauth, log)
+		return outcome, reason, nil
+	}
 
 	sh, ok := adminShell(rctx, t.Client, g.Username, adminPassword)
 	if !ok {

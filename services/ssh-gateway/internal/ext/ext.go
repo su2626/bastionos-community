@@ -32,8 +32,8 @@ type Extensions struct {
 	// Community.
 	Build string
 	// Replicas is true for a build that runs several instances of the
-	// gateway (ADR-0114). False: one instance serves, the one holding the
-	// gateway's lease.
+	// gateway (ADR-0114). How many serve is the control plane's answer to
+	// the gateway's lease, whatever the build (ADR-0143).
 	Replicas bool
 	// Setup runs once the SSH listener's server is built, before anything
 	// is served. It registers what the build adds. Nil: nothing.

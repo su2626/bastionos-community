@@ -90,6 +90,10 @@ type Command struct {
 	// without one was refused). ReviewStatus is its status as read back.
 	ReviewID     *uuid.UUID
 	ReviewStatus string
+	// Broadcast is the broadcast the web terminal was in when the line was
+	// entered (ADR-0148): the keys went to other terminals too, each
+	// checked there. Nil otherwise.
+	Broadcast *uuid.UUID
 }
 
 // MaxTypedBy is the most invitees a command names.
@@ -130,7 +134,8 @@ func (c Command) valid() bool {
 		c.ReviewID != nil && (*c.ReviewID == uuid.Nil || c.Policy == nil || c.Policy.Action != cmdpolicy.ActionReview || c.Source != SourceExec && c.Source != SourceTerminal),
 		c.Policy != nil && c.ReviewID == nil && (c.Policy.Action == cmdpolicy.ActionDeny || c.Policy.Action == cmdpolicy.ActionReview) && c.ExitStatus != nil,
 		len(c.TypedBy) > MaxTypedBy, len(c.TypedBy) > 0 && c.Source != SourceTerminal,
-		slices.Contains(c.TypedBy, uuid.Nil):
+		slices.Contains(c.TypedBy, uuid.Nil),
+		c.Broadcast != nil && (*c.Broadcast == uuid.Nil || c.Source != SourceTerminal):
 		return false
 	case c.ExitStatus != nil && (c.Source != SourceExec || *c.ExitStatus < 0 || *c.ExitStatus > 255 || c.EndedAt.Before(c.StartedAt)):
 		return false
@@ -221,8 +226,8 @@ func (s *Service) recordCommands(ctx context.Context, tx pgx.Tx, r commandReport
 			pid, pname, pversion, paction = &c.Policy.ID, &c.Policy.Name, &c.Policy.Version, &c.Policy.Action
 		}
 		err := tx.QueryRow(ctx, `INSERT INTO commands (id, org_id, connection_id, channel, source, command, redacted, truncated,
-				exit_status, started_at, ended_at, recorded_at, policy_id, policy_name, policy_version, policy_action, typed_by, review_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+				exit_status, started_at, ended_at, recorded_at, policy_id, policy_name, policy_version, policy_action, typed_by, review_id, broadcast)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
 			ON CONFLICT (id) DO UPDATE SET exit_status = EXCLUDED.exit_status, ended_at = EXCLUDED.ended_at
 			WHERE commands.exit_status IS NULL AND EXCLUDED.exit_status IS NOT NULL
 				AND commands.org_id = EXCLUDED.org_id AND commands.connection_id = EXCLUDED.connection_id
@@ -230,7 +235,7 @@ func (s *Service) recordCommands(ctx context.Context, tx pgx.Tx, r commandReport
 				AND EXCLUDED.ended_at >= commands.started_at
 			RETURNING xmax = 0`,
 			c.ID, org, id, c.Channel, c.Source, c.Command, c.Redacted, c.Truncated, c.ExitStatus, c.StartedAt, c.EndedAt,
-			s.now(), pid, pname, pversion, paction, nullIDs(c.TypedBy), c.ReviewID).Scan(&inserted)
+			s.now(), pid, pname, pversion, paction, nullIDs(c.TypedBy), c.ReviewID, c.Broadcast).Scan(&inserted)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue // already recorded
 		}
@@ -257,6 +262,9 @@ func (s *Service) recordCommands(ctx context.Context, tx pgx.Tx, r commandReport
 				ids[i] = u.String()
 			}
 			data["typed_by"] = ids
+		}
+		if c.Broadcast != nil {
+			data["broadcast"] = c.Broadcast.String()
 		}
 		outcome := audit.Success
 		if c.Policy != nil {
@@ -302,7 +310,7 @@ func (s *Service) Commands(ctx context.Context, org, id uuid.UUID, page iam.Page
 		}
 		rows, err := tx.Query(ctx, `SELECT cm.id, cm.connection_id, cm.channel, cm.source, cm.command, cm.redacted, cm.truncated, cm.exit_status,
 				cm.started_at, cm.ended_at, cm.recorded_at, cm.policy_id, cm.policy_name, cm.policy_version, cm.policy_action,
-				coalesce(cm.typed_by, '{}'), cm.review_id, `+reviewStatusSQL+`
+				coalesce(cm.typed_by, '{}'), cm.review_id, `+reviewStatusSQL+`, cm.broadcast
 			FROM commands cm WHERE cm.org_id = $1 AND cm.connection_id = $2 AND cm.id > $3 ORDER BY cm.id LIMIT $4`, org, id, page.After, limit+1)
 		if err != nil {
 			return err
@@ -313,7 +321,7 @@ func (s *Service) Commands(ctx context.Context, org, id uuid.UUID, page iam.Page
 			var pname, paction *string
 			var pversion *int
 			err := row.Scan(&c.ID, &c.Connection, &c.Channel, &c.Source, &c.Command, &c.Redacted, &c.Truncated, &c.ExitStatus,
-				&c.StartedAt, &c.EndedAt, &c.RecordedAt, &pid, &pname, &pversion, &paction, &c.TypedBy, &c.ReviewID, &c.ReviewStatus)
+				&c.StartedAt, &c.EndedAt, &c.RecordedAt, &pid, &pname, &pversion, &paction, &c.TypedBy, &c.ReviewID, &c.ReviewStatus, &c.Broadcast)
 			if err == nil && pid != nil && pname != nil && pversion != nil && paction != nil {
 				c.Policy = &PolicyRef{ID: *pid, Name: *pname, Version: *pversion, Action: *paction}
 			}

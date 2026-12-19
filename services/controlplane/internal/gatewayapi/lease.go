@@ -14,14 +14,18 @@ import (
 	"github.com/su2626/bastionos/services/controlplane/internal/leases"
 )
 
-// LeasePath is where a Community gateway takes, renews and releases its
-// instance lease (ADR-0114).
+// LeasePath is where a gateway takes, renews and releases its instance
+// lease (ADR-0114, ADR-0143).
 const LeasePath = Prefix + "/lease"
 
 // CodeSingleInstance means that another instance of the gateway holds the lease.
 const CodeSingleInstance = "SINGLE_INSTANCE"
 
-// Leases holds the instance leases (leases.Store).
+// CodeStandby means that another instance of the gateway is active and
+// this one is to wait on standby (ADR-0143).
+const CodeStandby = "STANDBY"
+
+// Leases holds the instance leases (leases.Policy).
 type Leases interface {
 	Take(ctx context.Context, kind, holder string) error
 	Release(ctx context.Context, kind, holder string) error
@@ -43,7 +47,7 @@ func (h *Handler) lease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.Leases == nil {
-		// The Enterprise build runs replicas (ADR-0114).
+		// No database: nothing to keep.
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -63,8 +67,10 @@ func (h *Handler) lease(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, lease.ErrStandby):
+		fail(w, http.StatusConflict, CodeStandby, lease.ErrStandby.Error())
 	case errors.Is(err, lease.ErrHeld):
-		h.Log.Warn("a second gateway instance refused: Community runs one instance of each service", "kind", kind, "holder", holder)
+		h.Log.Warn("a second gateway instance refused: one instance of each service serves (Community, Enterprise Basic, or a lapsed license)", "kind", kind, "holder", holder)
 		fail(w, http.StatusConflict, CodeSingleInstance, lease.ErrHeld.Error())
 	case errors.Is(err, leases.ErrInvalid):
 		fail(w, http.StatusBadRequest, CodeBadRequest, "")

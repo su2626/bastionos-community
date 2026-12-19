@@ -9,7 +9,8 @@ Local passwords for the installation administrator, for deployments
 without a directory, and for the break-glass account. Users of identity
 providers (OIDC, SAML, LDAP: EP-IAM-04/05/09) never have a local
 password. The second factor (TOTP, EP-IAM-03) is described in
-[MFA](MFA.md); API tokens come with EP-IAM-07.
+[MFA](MFA.md); API tokens for automation in [API-TOKENS](API-TOKENS.md)
+(ADR-0141).
 
 ## 2. API
 
@@ -37,7 +38,7 @@ session's token in `X-CSRF-Token` (`403 CSRF_FAILED`).
 | Rate limit | 20 failed sign-in attempts a minute per client address and replica (`BASTION_LOGIN_ATTEMPTS_PER_MINUTE`); an IPv6 client is counted by its /64, the audit keeps the full address; a successful sign-in, second factor or single sign-on is not counted |
 | Session | 32 random bytes in the cookie, SHA-256 in the database; idle 30 min (`BASTION_SESSION_IDLE_TIMEOUT`), absolute 12 h (`BASTION_SESSION_MAX_LIFETIME`) |
 | Revocation | Logout; password change (all sessions); disabling the user (all sessions, not revived by re-enabling). A password change and disabling the user also revoke the user's database connection tokens and delete their unredeemed terminal tickets, in every organization |
-| Client address | Peer address, or the right-most `X-Forwarded-For` hop not in `BASTION_TRUSTED_PROXIES` (Helm `controlplane.trustedProxies`) |
+| Client address | Peer address, or the right-most `X-Forwarded-For` hop not in `BASTION_TRUSTED_PROXIES` (Helm `controlplane.trustedProxies`): CIDRs, addresses or host names. Compose trusts only the stack's own services by name (`web`, `tls`, `relay-entry`); a reverse proxy of the operator is added in `.env`, e.g. `BASTION_TRUSTED_PROXIES=192.0.2.10` |
 
 Browsers keep `Secure` cookies only over HTTPS or on `localhost`: the
 Compose stack, bound to `127.0.0.1` by default, works as is; any other
@@ -73,7 +74,7 @@ set` warning; restrict who can run it to the operators of the database.
 | CSRF (T2) | SameSite=Strict and a session-bound CSRF token |
 | Cookie injection from a sibling subdomain | `__Host-` prefix: host-only, Secure, Path=/ |
 | Memory exhaustion through logins | Bounded hashing concurrency, bounded wait, 1 MiB body cap |
-| Spoofed client address | `X-Forwarded-For` honoured only from trusted proxies |
+| Spoofed client address | `X-Forwarded-For` honoured only from trusted proxies; no private range is trusted by default |
 | Lockout used for denial of service | No lockout; the slowdown delays an answer by 5 s at most |
 
 ## 6. Acceptance criteria and tests

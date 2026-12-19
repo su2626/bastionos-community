@@ -25,6 +25,7 @@ import {
 import { useNewDatabaseToken } from '../lib/databases';
 import { useRdpFile } from '../lib/desktop';
 import { useDebounced } from '../lib/debounce';
+import { useLaunch, useLauncherChoice } from '../lib/launcher';
 import { useDateFormat, useT } from '../lib/i18n';
 import { useSession } from '../lib/session';
 import { notMember } from '../lib/targets';
@@ -107,7 +108,7 @@ function Folders({ data, value, onChange }: { data: MyAccess; value: string; onC
 }
 
 /** One way of opening, as a button: a link to a new tab, a page here, or a token asked for here. */
-function OpenButton({ o, label, onOpen, onToken, onRdpFile, busy }: { o: Opening; label: string; onOpen: () => void; onToken: () => void; onRdpFile: () => void; busy: boolean }) {
+function OpenButton({ o, label, onOpen, onToken, onRdpFile, onLaunch, busy }: { o: Opening; label: string; onOpen: () => void; onToken: () => void; onRdpFile: () => void; onLaunch: () => void; busy: boolean }) {
   const t = useT();
   const cls = `btn${o.primary ? ' pri' : ''}`;
   if (o.href)
@@ -123,7 +124,7 @@ function OpenButton({ o, label, onOpen, onToken, onRdpFile, busy }: { o: Opening
       </Link>
     );
   return (
-    <button type="button" className={cls} aria-label={label} disabled={busy} onClick={o.rdpFile ? onRdpFile : onToken}>
+    <button type="button" className={cls} aria-label={label} disabled={busy} onClick={o.launch ? onLaunch : o.rdpFile ? onRdpFile : onToken}>
       {t(o.label)}
     </button>
   );
@@ -135,14 +136,14 @@ interface Stores {
   accounts: ReturnType<typeof useLastAccounts>;
 }
 
-function Row({ asset, folder, t, issue, rdp, stores }: { asset: AccessAsset; folder: string; t: T; issue: ReturnType<typeof useNewDatabaseToken>; rdp: ReturnType<typeof useRdpFile>; stores: Stores }) {
+function Row({ asset, folder, t, issue, rdp, launch, launcher, stores }: { asset: AccessAsset; folder: string; t: T; issue: ReturnType<typeof useNewDatabaseToken>; rdp: ReturnType<typeof useRdpFile>; launch: ReturnType<typeof useLaunch>; launcher: boolean; stores: Stores }) {
   const { last, remember } = stores.accounts;
   const { add } = stores.recent;
   const { favs } = stores;
   const accounts = accountsOf(asset);
   const [chosen, setChosen] = useState(() => defaultAccountOf(asset, last[asset.id])?.id ?? '');
   const account = accounts.find((c) => c.id === chosen) ?? accounts[0];
-  const ways = account ? openings(asset, account.id) : [];
+  const ways = account ? openings(asset, account.id, launcher) : [];
   const protocols = asset.access.map((p) => p.protocol.toUpperCase()).join(' · ');
   const ends = account ? endsSoon(asset, account.id) : undefined;
   const df = useDateFormat();
@@ -192,7 +193,7 @@ function Row({ asset, folder, t, issue, rdp, stores }: { asset: AccessAsset; fol
             <OpenButton
               key={o.id}
               o={o}
-              busy={o.rdpFile ? rdp.isPending : issue.isPending}
+              busy={o.launch ? launch.isPending : o.rdpFile ? rdp.isPending : issue.isPending}
               label={t('work.openFor', { what: t(o.label), asset: asset.name, account: account?.username ?? '' })}
               onOpen={() => {
                 if (!account) return;
@@ -210,6 +211,13 @@ function Row({ asset, folder, t, issue, rdp, stores }: { asset: AccessAsset; fol
                 remember(asset.id, account.id);
                 issue.reset();
                 rdp.mutate({ asset: asset.name, account: account.username, mode: o.protocol });
+              }}
+              onLaunch={() => {
+                if (!account || !o.launch) return;
+                remember(asset.id, account.id);
+                issue.reset();
+                rdp.reset();
+                launch.mutate({ asset: asset.name, account: account.username, kind: o.launch });
               }}
             />
           ))
@@ -275,6 +283,8 @@ function Access({ org }: { org: string }) {
   const access = useMyAccess(org, { q, platforms, node, offset });
   const issue = useNewDatabaseToken(org);
   const rdp = useRdpFile(org);
+  const launch = useLaunch(org);
+  const launcher = useLauncherChoice();
   const fmt = useDateFormat();
   const stores: Stores = { recent: useRecentOpenings(org), favs: useFavoriteAssets(org), accounts: useLastAccounts(org) };
   const data = access.data;
@@ -310,6 +320,18 @@ function Access({ org }: { org: string }) {
         </p>
       ) : (
         rdp.isError && <ErrorLine error={rdp.error} />
+      )}
+      {launch.data ? (
+        <p className="d work-hint" role="status">
+          {t(launcher.inClient ? 'work.launcher.openingIn' : 'work.launcher.opening', { asset: launch.data.asset_name })}
+        </p>
+      ) : (
+        launch.isError && <ErrorLine error={launch.error} />
+      )}
+      {!launcher.inClient && (
+        <label className="d work-hint">
+          <input type="checkbox" checked={launcher.chosen} onChange={(e) => { launcher.set(e.target.checked); }} /> {t('work.launcher.choice')}
+        </label>
       )}
       {empty ? (
         <p className="d work-hint">{t('work.empty')}</p>
@@ -356,7 +378,7 @@ function Access({ org }: { org: string }) {
               ) : (
                 <ul className="work-list" aria-busy={access.isFetching}>
                   {data.items.map((a) => (
-                    <Row key={a.id} asset={a} folder={folder(a)} t={t} issue={issue} rdp={rdp} stores={stores} />
+                    <Row key={a.id} asset={a} folder={folder(a)} t={t} issue={issue} rdp={rdp} launch={launch} launcher={launcher.enabled} stores={stores} />
                   ))}
                 </ul>
               )}

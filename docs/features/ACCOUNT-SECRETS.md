@@ -31,7 +31,12 @@ never in PostgreSQL, logs, audit events or API responses.
 | `PUT /orgs/{orgId}/accounts/{accountId}/secret`: store or replace | `secrets:write` (`org_admin`), or `installation:organizations:write` |
 | `DELETE /orgs/{orgId}/accounts/{accountId}/secret`: remove | same |
 
-No endpoint returns a secret. `org_auditor` sees `has_secret` only.
+No endpoint returns a secret in clear. The one exception is the export
+of the accounts with their secrets (`POST /orgs/{orgId}/account-exports`,
+`secrets:export`, [ADR-0132](../adr/0132-encrypted-account-export.md)):
+a CSV encrypted with the caller's passphrase (OpenPGP), audited before any
+secret is read, from a console session only and with a code of the
+caller's authenticator app each time. `org_auditor` sees `has_secret` only.
 The web console sets, replaces and destroys secrets from the asset
 details ([WEB-CONSOLE](WEB-CONSOLE.md) §4).
 Refusals never echo submitted values. Without OpenBao machine
@@ -100,7 +105,8 @@ allowed. The audit event of a delivery is the session's.
 The shipped control plane policy (`controlplane openbao policy`) grants
 `create/read/update/delete` on `<kv>/data/orgs/*`, `read/list/delete` on
 `<kv>/metadata/orgs/*` and `update` on `<kv>/destroy/orgs/*`; `read` is
-used only with response wrapping. Gateways never read KV: their policy is
+used with response wrapping, and in clear only by the encrypted export of
+ADR-0132. Gateways never read KV: their policy is
 `update` on `sys/wrapping/lookup` and `sys/wrapping/unwrap`, and the
 control plane's policy cannot unwrap.
 
