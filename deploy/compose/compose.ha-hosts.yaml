@@ -56,6 +56,9 @@ services:
       <<: [*ha-database, *ha-s3]
       BASTION_NODE: ${BASTION_NODE:?set BASTION_NODE to this host's name}
       BASTION_HA_KEEPALIVED_DIR: /var/lib/bastionos/ha
+      # The virtual IP and its hosts, written here by the control plane,
+      # are never targets (ADR-0152).
+      BASTION_TARGET_DENY_FILE: /var/lib/bastionos/ha/target-deny
     secrets: [postgres_ca]
     volumes:
       - ha-vip:/var/lib/bastionos/ha
@@ -79,11 +82,17 @@ services:
     environment:
       <<: *ha-s3
       BASTION_NODE: ${BASTION_NODE:?set BASTION_NODE to this host's name}
+      BASTION_TARGET_DENY_FILE: /etc/bastionos-ha/target-deny
+    volumes:
+      - ha-vip:/etc/bastionos-ha:ro
 
   db-gateway:
     environment:
       <<: *ha-s3
       BASTION_NODE: ${BASTION_NODE:?set BASTION_NODE to this host's name}
+      BASTION_TARGET_DENY_FILE: /etc/bastionos-ha/target-deny
+    volumes:
+      - ha-vip:/etc/bastionos-ha:ro
 
   postgres:
     profiles: [bundled-postgres-disabled]

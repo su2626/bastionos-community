@@ -10,6 +10,68 @@ How to cut a version: [docs/deployment/RELEASING.md](docs/deployment/RELEASING.m
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-20
+
+Security fixes found by the audit and the penetration test of 1.6.0,
+mostly in high availability, and the installer behind an HTTP proxy.
+Upgrade with `sudo bastionos upgrade 1.6.1` (one database migration,
+0103, and a new OpenBao join token created by the upgrade).
+
+### Security
+- High availability (ADR-0150): the shared files a joining host gets no
+  longer hold the root token of OpenBao nor the key of the internal CA.
+  They were stored in OpenBao where the control plane reads, which made
+  its token worth root of OpenBao. A joined host now bootstraps with a
+  join token limited to its services' AppRoles; the next `bastionos
+  apply` on the first host replaces the stored files and destroys their
+  older versions.
+- High availability: setting or clearing the virtual IP and forgetting a
+  host now ask for a second-factor code, as joining a host does, and are
+  closed to API tokens. The virtual IP must be a host address of the
+  network its prefix names, with every listed host in that network: it
+  can no longer be the network or broadcast address, nor a loopback,
+  link-local, multicast or reserved one.
+- High availability: the keepalived and HAProxy containers accept only the
+  lines the control plane writes (ADR-0151). A configuration with another
+  line (a script, `notify`, `include`, `program`, external check, Lua) is
+  refused and the last one keeps running, so a control plane can no longer
+  run commands as root on the host.
+- High availability: the other hosts of the installation, the witness and
+  the virtual IP are refused as targets, like the gateway's own host
+  (ADR-0152). `BASTION_TARGET_DENY_FILE` names a file of addresses to
+  refuse, read again as it changes.
+- High availability: the join command the console shows fetches the
+  installer of the installation's version, not the installer's `main`
+  branch, and no longer holds the token. `install.sh join` asks for it on
+  the terminal (or reads `BASTION_JOIN_TOKEN`) and never puts it on a
+  command line, where any user of the host could read it (ADR-0144).
+
+### Fixed
+- Security: an asset could name a premium module, the HTTPS front, the
+  portal's entry or a retention job, and the database gateway opened the
+  connection to it. The gateways now refuse every service the stack can
+  run, while it runs (`BASTION_TARGET_DENY_IF_PRESENT`, ADR-0119).
+- Security: an external member could sign in to the central console
+  directly, set up their authenticator app there and make an API token,
+  instead of coming in through their external access portal. Once their
+  organization has a portal, an external member who is an inside member
+  of no organization comes in through it only: refused from inside (console,
+  single sign-on, SSH gateway, API tokens, sessions already open), and
+  sets up their authenticator app through the portal (ADR-0043,
+  migration 0103).
+- High availability with the premium modules (Enterprise Standard and
+  Ultimate): `bastionos ha init` stopped the stack, the modules and their
+  database job looking for a "postgres" host that a highly available
+  installation does not run. Their databases are now on the shared
+  PostgreSQL, over TLS (`compose.ha-hosts-modules.yaml`, added by
+  `bastionos` when the modules run, and now in the deployment bundle:
+  a check in CI keeps every Compose file of `bastionos` in it).
+- Installer and `bastionos`: behind an HTTP proxy, the signature check of
+  the images failed (cosign's container had no proxy), so the install,
+  `bastionos upgrade` and `bastionos apply` stopped. cosign now goes out
+  through the proxy of the shell, or else the Docker daemon's, on the
+  host's network and with the host's certificate authorities.
+
 ## [1.6.0] - 2026-12-18
 
 High availability installed from the console, API tokens, sign-in rules,

@@ -35,7 +35,7 @@ function server(available = true, bundled = false) {
       body: {
         join: { id: joinId, node: 'c', role: 'witness', status: 'token', created_at: at, expires_at: later },
         token: 'bosj_x',
-        command: 'curl -fsSL https://example/install.sh | sudo bash -s -- join https://bastion.example bosj_x',
+        command: 'curl -fsSL https://example/install.sh | sudo bash -s -- join https://bastion.example',
       },
     })),
   ]);
@@ -87,11 +87,15 @@ describe('virtual IP and failover (ADR-0145)', () => {
     const addr = within(form).getAllByLabelText('Adresse de la machine');
     fireEvent.change(addr[0] as HTMLElement, { target: { value: '192.0.2.11' } });
     fireEvent.change(addr[1] as HTMLElement, { target: { value: '192.0.2.12' } });
+    // The address is announced on the network: a second factor confirms it.
+    expect(save).toBeDisabled();
+    fireEvent.change(within(form).getByLabelText('Code de votre application d’authentification'), { target: { value: '123456' } });
     fireEvent.click(save);
     await waitFor(() => { expect(calls.some((c) => c.method === 'PUT')).toBe(true); });
     expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({
       address: '192.0.2.10/24', router_id: 51,
       hosts: [{ node: 'a', interface: 'eth0', address: '192.0.2.11' }, { node: 'b', interface: 'eth0', address: '192.0.2.12' }],
+      code: '123456',
     });
   });
 
@@ -100,7 +104,9 @@ describe('virtual IP and failover (ADR-0145)', () => {
     renderApp('/admin/high-availability');
     const card = (await screen.findByRole('heading', { name: 'IP virtuelle' })).closest('div') as HTMLElement;
     expect(within(card).getByText('192.0.2.10/24')).toBeInTheDocument();
-    expect(within(card).getByRole('button', { name: 'Ne plus gérer' })).toBeInTheDocument();
+    expect(within(card).getByRole('button', { name: 'Ne plus gérer' })).toBeDisabled();
+    fireEvent.change(within(card).getByLabelText('Code de votre application d’authentification'), { target: { value: '123456' } });
+    expect(within(card).getByRole('button', { name: 'Ne plus gérer' })).toBeEnabled();
     expect(within(card).queryByRole('button', { name: /Enregistrer/ })).toBeNull();
   });
 
@@ -139,7 +145,10 @@ describe('high availability (ADR-0144)', () => {
     expect(within(form).queryByLabelText('Rôle')).toBeNull();
     fireEvent.change(within(form).getAllByLabelText('Code de votre application d’authentification')[0] as HTMLElement, { target: { value: '654321' } });
     fireEvent.click(within(form).getByRole('button', { name: /Créer la commande/ }));
-    expect(await screen.findByText(/sudo bash -s -- join https:\/\/bastion.example bosj_x/)).toBeInTheDocument();
+    expect(await screen.findByText(/sudo bash -s -- join https:\/\/bastion.example$/)).toBeInTheDocument();
+    // The token is apart, pasted when the command asks: never in the command line.
+    expect(screen.getByText('bosj_x')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Copier le jeton/ })).toBeInTheDocument();
     expect(calls.find((c) => c.path === '/installation/ha/join-tokens')?.body).toEqual({ node: 'c', role: 'full', code: '654321' });
   });
 

@@ -29,7 +29,7 @@ other on 2379, 2380, 8200 and 8201; A and B also on 5432, 8008, 8888 and
    now. Run it again with the same arguments if it stopped halfway.
 2. In the console, Administration > High availability > Add a host: B as
    a full host, then W as the witness. Paste each command on its machine
-   (`install.sh join URL TOKEN`), compare the six-digit code, accept, then
+   (`install.sh join URL`, which asks for the token), compare the six-digit code, accept, then
    `sudo bastionos join-finish` there. B starts on standby, its PostgreSQL
    as a synchronous replica.
 3. Set the virtual IP on the page (section 3 below), listing A and B.
@@ -130,7 +130,8 @@ database is the bundled PostgreSQL).
 ## 2. Second host (B)
 
 From the console (ADR-0144): Installation > High availability > Add a
-host, then paste the command it shows on B (`install.sh join`), compare
+host, then paste the command it shows on B (`install.sh join`) and the
+token when it asks for it, compare
 the six-digit code on both sides and Accept. B installs the same version,
 receives A's `.env` and `.secrets/` (stored in OpenBao by each
 `bastionos apply` on A) and starts on standby. Or by hand:

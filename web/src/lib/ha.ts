@@ -60,7 +60,8 @@ export function useRefuseJoin() {
 export function useRemoveNode() {
   const invalidate = useInvalidate();
   return useMutation({
-    mutationFn: (name: string) => api<null>('DELETE', `/installation/ha/nodes/${encodeURIComponent(name)}`),
+    mutationFn: ({ name, code }: { name: string; code: string }) =>
+      api<null>('DELETE', `/installation/ha/nodes/${encodeURIComponent(name)}`, { code }),
     onSettled: invalidate,
   });
 }
@@ -70,7 +71,7 @@ export function useRemoveNode() {
 export function useSetVip() {
   const invalidate = useInvalidate();
   return useMutation({
-    mutationFn: (body: HAVip) => api<HAVip>('PUT', '/installation/ha/vip', body),
+    mutationFn: (body: Schemas['HAVipChange']) => api<HAVip>('PUT', '/installation/ha/vip', body),
     onSettled: invalidate,
   });
 }
@@ -78,7 +79,7 @@ export function useSetVip() {
 export function useClearVip() {
   const invalidate = useInvalidate();
   return useMutation({
-    mutationFn: () => api<null>('DELETE', '/installation/ha/vip'),
+    mutationFn: (code: string) => api<null>('DELETE', '/installation/ha/vip', { code }),
     onSettled: invalidate,
   });
 }

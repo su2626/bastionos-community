@@ -50,6 +50,10 @@ secrets:
     file: ./.secrets/valkey_password
   openbao_dev_root_token:
     file: ./.secrets/openbao_dev_root_token
+  # What a host that joins a high-availability installation gets of
+  # OpenBao in place of the root token (ADR-0150).
+  openbao_join_token:
+    file: ./.secrets/openbao_join_token
   # Unseals the bundled OpenBao at each start (test stack only, ADR-0051).
   openbao_unseal_key:
     file: ./.secrets/openbao_unseal_key
@@ -175,6 +179,13 @@ services:
       <<: [*database-env, *openbao-env, *internal-tls-env, *s3-env]
       BASTION_LOG_LEVEL: ${BASTION_LOG_LEVEL:-info}
       BASTION_DEPENDENCIES: valkey=valkey:6379,nats=nats:4222
+      # The hypervisors read for an import go through the target guard
+      # (ADR-0121): never a service of the stack (ADR-0119).
+      # The services of the stack that may not run in this installation
+      # (premium modules, the HTTPS front, the portal's entry, the
+      # retention jobs, the HA pieces): refused while they run, holding
+      # nothing back when they do not (ADR-0119, amended 2026-12-19).
+      BASTION_TARGET_DENY_IF_PRESENT: ${BASTION_TARGET_DENY_IF_PRESENT:-controlplane,controlplane-2,openbao,seaweedfs,seaweedfs-sync,nats,postgres,valkey,etcd,web,tls,guacd,guacd-2,web-browser,ssh-gateway,ssh-gateway-2,db-gateway,db-gateway-2,audit-retention,recording-retention,haproxy,keepalived,premium-db,access-workflow,secrets-autopilot,infrastructure-discovery,compliance-center,operations-ha,security-intelligence,relay-entry,access-relay,loki}
       # Where native SSH clients reach the gateway, shown in the console.
       BASTION_SSH_PUBLIC_HOST: ${BASTION_SSH_PUBLIC_HOST:-}
       BASTION_SSH_PUBLIC_PORT: ${BASTION_SSH_PORT:-2222}
@@ -345,6 +356,11 @@ services:
       # NATS); these are the ones it is not. Add IP addresses, CIDRs or
       # host names of your own, comma-separated.
       BASTION_TARGET_DENY: ${BASTION_TARGET_DENY:-postgres,valkey,web,ssh-gateway,db-gateway,web-browser}
+      # The services of the stack that may not run in this installation
+      # (premium modules, the HTTPS front, the portal's entry, the
+      # retention jobs, the HA pieces): refused while they run, holding
+      # nothing back when they do not (ADR-0119, amended 2026-12-19).
+      BASTION_TARGET_DENY_IF_PRESENT: ${BASTION_TARGET_DENY_IF_PRESENT:-controlplane,controlplane-2,openbao,seaweedfs,seaweedfs-sync,nats,postgres,valkey,etcd,web,tls,guacd,guacd-2,web-browser,ssh-gateway,ssh-gateway-2,db-gateway,db-gateway-2,audit-retention,recording-retention,haproxy,keepalived,premium-db,access-workflow,secrets-autopilot,infrastructure-discovery,compliance-center,operations-ha,security-intelligence,relay-entry,access-relay,loki}
       # The gateway's own addresses and the Docker host (ADR-0119).
       BASTION_TARGET_DENY_HOST: ${BASTION_TARGET_DENY_HOST:-true}
       BASTION_OPENBAO_AUTH_ROLE: bastionos-ssh-gateway
@@ -502,6 +518,11 @@ services:
       # NATS); these are the ones it is not. Add IP addresses, CIDRs or
       # host names of your own, comma-separated.
       BASTION_TARGET_DENY: ${BASTION_TARGET_DENY:-postgres,valkey,web,ssh-gateway,db-gateway}
+      # The services of the stack that may not run in this installation
+      # (premium modules, the HTTPS front, the portal's entry, the
+      # retention jobs, the HA pieces): refused while they run, holding
+      # nothing back when they do not (ADR-0119, amended 2026-12-19).
+      BASTION_TARGET_DENY_IF_PRESENT: ${BASTION_TARGET_DENY_IF_PRESENT:-controlplane,controlplane-2,openbao,seaweedfs,seaweedfs-sync,nats,postgres,valkey,etcd,web,tls,guacd,guacd-2,web-browser,ssh-gateway,ssh-gateway-2,db-gateway,db-gateway-2,audit-retention,recording-retention,haproxy,keepalived,premium-db,access-workflow,secrets-autopilot,infrastructure-discovery,compliance-center,operations-ha,security-intelligence,relay-entry,access-relay,loki}
       # The gateway's own addresses and the Docker host (ADR-0119).
       BASTION_TARGET_DENY_HOST: ${BASTION_TARGET_DENY_HOST:-true}
       BASTION_OPENBAO_AUTH_ROLE: bastionos-db-gateway
@@ -670,7 +691,7 @@ services:
     cap_add: [CHOWN, FOWNER, DAC_OVERRIDE]
     restart: "no"
     entrypoint: ["/bin/sh", "/bootstrap/bootstrap.sh"]
-    secrets: [openbao_dev_root_token]
+    secrets: [openbao_dev_root_token, openbao_join_token]
     volumes:
       - ./openbao/bootstrap.sh:/bootstrap/bootstrap.sh:ro
       - ../openbao/policies:/policies:ro

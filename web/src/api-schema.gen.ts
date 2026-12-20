@@ -1841,9 +1841,10 @@ export interface paths {
         post?: never;
         /**
          * Forget a host
-         * @description Needs `installation:ha:manage`. Removes the host's record; a host
-         *     that is still running records itself again. Stop or uninstall the
-         *     host first. Audited (`admin.change`, `ha_node` `remove`).
+         * @description Needs `installation:ha:manage` and a current second-factor code.
+         *     Removes the host's record; a host that is still running records
+         *     itself again. Stop or uninstall the host first. Audited
+         *     (`admin.change`, `ha_node` `remove`).
          */
         delete: operations["removeHANode"];
         options?: never;
@@ -1861,19 +1862,22 @@ export interface paths {
         get?: never;
         /**
          * Set the virtual IP the full hosts share
-         * @description Needs `installation:ha:manage` (ADR-0145). Each listed host's
-         *     control plane writes the keepalived configuration of its machine
-         *     (VRRP in unicast between the listed addresses); the keepalived
-         *     container of `compose.ha-hosts.yaml` applies it within seconds. The
-         *     virtual IP follows the host whose control plane is ready. Audited
-         *     (`admin.change`, `ha_vip` `set`).
+         * @description Needs `installation:ha:manage` and a current second-factor code
+         *     (ADR-0145). Each listed host's control plane writes the keepalived
+         *     configuration of its machine (VRRP in unicast between the listed
+         *     addresses); the keepalived container of `compose.ha-hosts.yaml`
+         *     applies it within seconds. The virtual IP follows the host whose
+         *     control plane is ready. The address is a unicast host address of
+         *     the network its prefix names, and every listed host's address lies
+         *     in that network. Audited (`admin.change`, `ha_vip` `set`).
          */
         put: operations["setHAVip"];
         post?: never;
         /**
          * Stop managing the virtual IP
-         * @description Needs `installation:ha:manage`. The keepalived containers stop
-         *     holding the address. Audited (`admin.change`, `ha_vip` `clear`).
+         * @description Needs `installation:ha:manage` and a current second-factor code.
+         *     The keepalived containers stop holding the address. Audited
+         *     (`admin.change`, `ha_vip` `clear`).
          */
         delete: operations["clearHAVip"];
         options?: never;
@@ -7451,6 +7455,15 @@ export interface components {
             router_id: number;
             hosts: components["schemas"]["HAVipHost"][];
         };
+        /** @description The virtual IP to set, confirmed by a second-factor code. */
+        HAVipChange: {
+            /** @description The virtual IP with its prefix, e.g. 192.0.2.10/24. */
+            address: string;
+            /** @description VRRP virtual router ID, unique on the network segment. */
+            router_id: number;
+            hosts: components["schemas"]["HAVipHost"][];
+            code: string;
+        };
         HACheck: {
             /** @enum {string} */
             name: "hosts" | "versions" | "active" | "shared_files" | "vip" | "witness";
@@ -7483,7 +7496,7 @@ export interface components {
             join: components["schemas"]["HAJoin"];
             /** @description `bosj_` and 43 characters; shown once. */
             token: string;
-            /** @description The command to paste on the new host. */
+            /** @description The command to paste on the new host: the installer of this version, which asks for the token (never on the command line). */
             command: string;
         };
         HAJoinRequest: {
@@ -14886,7 +14899,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MFACode"];
+            };
+        };
         responses: {
             /** @description Forgotten. */
             204: {
@@ -14895,9 +14912,11 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
         };
     };
     setHAVip: {
@@ -14909,7 +14928,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["HAVip"];
+                "application/json": components["schemas"]["HAVipChange"];
             };
         };
         responses: {
@@ -14935,7 +14954,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MFACode"];
+            };
+        };
         responses: {
             /** @description Cleared. */
             204: {
@@ -14944,9 +14967,11 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
         };
     };
     testHAFailover: {

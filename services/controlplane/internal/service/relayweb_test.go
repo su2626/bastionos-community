@@ -112,11 +112,37 @@ func TestRelayWebAccess(t *testing.T) {
 	// Through no active relay, nothing is answered.
 	expect(t, signIn(uuid.NewString(), "bob"), http.StatusForbidden, "RELAY_REFUSED")
 	expect(t, signIn("unknown", "bob"), http.StatusForbidden, "RELAY_REFUSED")
-	// An inside account, an external member without a second factor and an
-	// installation administrator are answered like a wrong password.
-	for _, name := range []string{"alice", "carol", "root"} {
+	// An inside account and an installation administrator are answered
+	// like a wrong password.
+	for _, name := range []string{"alice", "root"} {
 		expect(t, signIn(paris.String(), name), http.StatusUnauthorized, "INVALID_CREDENTIALS")
 	}
+	// carol, external in acme only, has a portal: she comes in through it
+	// only (ADR-0043, amended 2026-12-19), and sets up her authenticator
+	// app there.
+	expect(t, a.do(nil, http.MethodPost, "/api/v1/auth/login", `{"username":"carol","password":"password of carol"}`, nil),
+		http.StatusUnauthorized, "INVALID_CREDENTIALS")
+	rec = signIn(paris.String(), "carol")
+	expect(t, rec, http.StatusOK, "")
+	if got := decode[sessionBody](t, rec).MFAState; got != "enroll" {
+		t.Fatalf("carol's mfa state %q, want enroll", got)
+	}
+	c := &session{a: a, cookie: rec.Result().Cookies()[0], csrf: decode[sessionBody](t, rec).CSRF}
+	expect(t, through(paris.String(), c, http.MethodGet, base+"/my-targets", ""), http.StatusForbidden, "MFA_REQUIRED")
+	rec = through(paris.String(), c, http.MethodPost, "/api/v1/me/mfa/totp", "")
+	expect(t, rec, http.StatusCreated, "")
+	carolSecret := decode[struct {
+		Secret string `json:"secret"`
+	}](t, rec).Secret
+	rec = through(paris.String(), c, http.MethodPost, "/api/v1/me/mfa/totp/confirm", `{"code":"`+step(t, carolSecret, 0)+`"}`)
+	expect(t, rec, http.StatusOK, "")
+	c.rotate(t, rec, decode[struct {
+		Session sessionBody `json:"session"`
+	}](t, rec).Session.CSRF)
+	expect(t, through(paris.String(), c, http.MethodGet, base+"/my-targets", ""), http.StatusOK, "")
+	// Her session never serves from inside, and an inside session of
+	// hers ends once her organization has a portal.
+	expect(t, c.do(http.MethodGet, "/api/v1/auth/session", ""), http.StatusUnauthorized, "")
 	// No single sign-on from outside yet.
 	if body := through(paris.String(), nil, http.MethodGet, "/api/v1/auth/sso/providers", "").Body.String(); body != `{"items":[]}`+"\n" {
 		t.Fatalf("providers: %q", body)

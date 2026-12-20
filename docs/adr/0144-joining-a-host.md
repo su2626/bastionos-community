@@ -75,6 +75,15 @@ service but the `bastionos` command reads them all.
    starts the stack. Only full hosts join for now: a witness is refused
    (`400`) until the step that installs the replicated services.
 
+   Amended 19/12 (security review, G5): the console's command fetches the
+   installer of the version the installation runs
+   (`bastionos-community/v<version>/deploy/install/install.sh`; a build
+   without a release version keeps `bastionos-install/main`), and no
+   longer holds the token: `install.sh join https://<console>` asks for
+   it on the terminal (or reads `BASTION_JOIN_TOKEN`), and sends it to
+   curl on stdin, so it never shows in the process list. The token as an
+   argument is still taken, for the consoles of 1.6.0.
+
 ## Consequences
 
 - The control plane can read every shared secret of the installation. It

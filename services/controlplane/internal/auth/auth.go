@@ -364,6 +364,16 @@ func (s *Service) login(ctx context.Context, username, password string, c Client
 		if reason != "" {
 			return fail(reason, "user_id", user.ID, "relay_id", c.Relay)
 		}
+	} else {
+		// From inside, an external member who has a portal is answered
+		// like a wrong password too: they come in through their portal.
+		only, err := s.PortalOnly(ctx, user.ID)
+		if err != nil {
+			return "", Principal{}, err
+		}
+		if only {
+			return fail(PortalOnly, "user_id", user.ID)
+		}
 	}
 	// A user a directory owns proves their password to it, never to a
 	// local hash: disabled or removed there, they cannot log in here.
@@ -418,10 +428,13 @@ func (s *Service) loginOpened(ctx context.Context, user iam.User, cred credentia
 	if err != nil {
 		return "", Principal{}, err
 	}
-	// From outside, a password alone is not enough: the user needs a
-	// second factor (ADR-0043).
-	if c.Relay != uuid.Nil && state != MFAVerify {
-		return fail(relayNoSecondFactor, "user_id", user.ID, "relay_id", c.Relay)
+	// From outside, a password alone is not enough: the user proves a
+	// second factor, or sets one up first, through the portal
+	// (ADR-0043, amended 2026-12-19).
+	if c.Relay != uuid.Nil {
+		if state, err = relayState(state); err != nil {
+			return fail(relayNoSecondFactor, "user_id", user.ID, "relay_id", c.Relay)
+		}
 	}
 	rule, err := s.signInRule(ctx, user, method, nil, c)
 	if err != nil {
@@ -460,6 +473,14 @@ func (s *Service) OpenExternal(ctx context.Context, user iam.User, method string
 		if reason != "" {
 			return "", Principal{}, s.Refused(ctx, method, reason, &user, "", extra, c)
 		}
+	} else {
+		only, err := s.PortalOnly(ctx, user.ID)
+		if err != nil {
+			return "", Principal{}, err
+		}
+		if only {
+			return "", Principal{}, s.Refused(ctx, method, PortalOnly, &user, "", extra, c)
+		}
 	}
 	now := s.now()
 	state, mfaAt := MFAComplete, &now
@@ -476,9 +497,11 @@ func (s *Service) OpenExternal(ctx context.Context, user iam.User, method string
 			return "", Principal{}, err
 		}
 		// From outside, without the provider's second factor, the user
-		// needs their own.
-		if c.Relay != uuid.Nil && state != MFAVerify {
-			return "", Principal{}, s.Refused(ctx, method, relayNoSecondFactor, &user, "", extra, c)
+		// needs their own, or sets it up first.
+		if c.Relay != uuid.Nil {
+			if state, err = relayState(state); err != nil {
+				return "", Principal{}, s.Refused(ctx, method, relayNoSecondFactor, &user, "", extra, c)
+			}
 		}
 	}
 	factor := ""
@@ -984,11 +1007,12 @@ func (s *Service) AuthenticateSession(ctx context.Context, id uuid.UUID) (Princi
 func (s *Service) principal(ctx context.Context, cond string, arg any) (Principal, error) {
 	now := s.now()
 	var p Principal
-	var hasTOTP bool
+	var hasTOTP, portalOnly bool
 	err := s.db.InSystem(ctx, func(tx pgx.Tx) error {
 		var lastSeen time.Time
 		err := tx.QueryRow(ctx, `SELECT s.id, s.user_id, s.csrf_token, s.created_at, s.idle_expires_at, s.expires_at, s.last_seen_at,
 				s.mfa_at, EXISTS (SELECT 1 FROM user_totp t WHERE t.user_id = s.user_id AND t.confirmed_at IS NOT NULL), s.relay_id,
+				CASE WHEN s.relay_id IS NULL THEN bastionos_user_portal_only(s.user_id) ELSE false END,
 				COALESCE(s.second_factor, ''), s.sign_in_review_id,
 				CASE WHEN r.status = 'pending' AND r.expires_at <= $2 THEN 'expired' ELSE COALESCE(r.status, '') END
 			FROM sessions s JOIN users u ON u.id = s.user_id AND u.status = 'active'
@@ -996,10 +1020,16 @@ func (s *Service) principal(ctx context.Context, cond string, arg any) (Principa
 			WHERE `+cond+` AND s.revoked_at IS NULL AND s.expires_at > $2 AND s.idle_expires_at > $2`, // #nosec G202 -- cond is one of the constant conditions of this file, its value bound as $1
 			arg, now).
 			Scan(&p.Session.ID, &p.Session.UserID, &p.Session.CSRFToken, &p.Session.CreatedAt,
-				&p.Session.IdleExpiresAt, &p.Session.ExpiresAt, &lastSeen, &p.Session.MFAAt, &hasTOTP, &p.Session.RelayID, &p.Session.SecondFactor,
+				&p.Session.IdleExpiresAt, &p.Session.ExpiresAt, &lastSeen, &p.Session.MFAAt, &hasTOTP, &p.Session.RelayID, &portalOnly, &p.Session.SecondFactor,
 				&p.Session.SignInReview, &p.Session.reviewStatus)
 		if err != nil {
 			return err
+		}
+		// A session opened inside by an external member who has a portal
+		// (opened before the portal, or before they were marked external)
+		// ends (ADR-0043, amended 2026-12-19).
+		if portalOnly {
+			return pgx.ErrNoRows
 		}
 		if now.Sub(lastSeen) < s.refreshInterval() {
 			return nil
@@ -1021,6 +1051,13 @@ func (s *Service) principal(ctx context.Context, cond string, arg any) (Principa
 	// opened without a second factor requires one at once.
 	if p.MFA, err = s.mfaState(ctx, p.User.ID, p.Session, &hasTOTP); err != nil {
 		return Principal{}, err
+	}
+	// Through a portal, a session without a checked second factor is
+	// complete only once its user proved one (ADR-0043).
+	if p.Session.RelayID != nil && p.Session.MFAAt == nil {
+		if p.MFA, err = relayState(p.MFA); err != nil {
+			return Principal{}, ErrUnauthenticated
+		}
 	}
 	p.MFA = approvalState(p.MFA, p.Session)
 	return p, nil

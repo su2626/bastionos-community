@@ -28,6 +28,7 @@ COPY deploy/compose/compose.yaml \
      deploy/compose/compose.enterprise.yaml \
      deploy/compose/compose.enterprise-modules.yaml \
      deploy/compose/compose.ha-hosts.yaml \
+     deploy/compose/compose.ha-hosts-modules.yaml \
      deploy/compose/compose.ha-bundled.yaml \
      deploy/compose/compose.ha-bundled-tls.yaml \
      deploy/compose/compose.ha-witness.yaml \

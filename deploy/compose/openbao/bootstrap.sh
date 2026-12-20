@@ -11,8 +11,17 @@
 set -eu
 
 export BAO_ADDR="${BAO_ADDR:-http://openbao:8200}"
-token="$(cat /run/secrets/openbao_dev_root_token)"
 out=/identities
+# A host that joined a high-availability installation holds no root token
+# (ADR-0150): its OpenBao is a member of a cluster that is set up already,
+# and it only fetches its services' AppRole credentials, with the join
+# token the first host made.
+if [ "${BASTION_OPENBAO_JOIN_ONLY:-}" = yes ]; then
+  token="$(cat /run/secrets/openbao_join_token 2>/dev/null || true)"
+  [ -n "$token" ] || { echo "openbao bootstrap: no .secrets/openbao_join_token on this host" >&2; exit 1; }
+else
+  token="$(cat /run/secrets/openbao_dev_root_token)"
+fi
 
 # A new OpenBao is initialized once. It is unsealed by its static key
 # (openbao.hcl), so the recovery key is not kept. The generated root token
@@ -48,6 +57,48 @@ if bao status -format=json 2>/dev/null | grep -q '"initialized": *false'; then
 fi
 export BAO_TOKEN="$token"
 
+# identities writes the AppRole credentials of each component to /identities.
+identities() {
+  for c in controlplane ssh-gateway db-gateway; do
+    mkdir -p "$out/$c"
+    bao read -field=role_id "auth/approle/role/bastionos-$c/role-id" > "$out/$c/role_id"
+    # A secret ID that still works is kept: a new one at each `up` would pile
+    # up in the persistent storage.
+    if [ ! -s "$out/$c/secret_id" ] || ! bao write -format=json "auth/approle/role/bastionos-$c/secret-id/lookup" \
+        secret_id=@"$out/$c/secret_id" 2>/dev/null | grep -q '"data"'; then
+      bao write -f -field=secret_id "auth/approle/role/bastionos-$c/secret-id" > "$out/$c/secret_id"
+    fi
+    chown -R 65532:65532 "$out/$c"
+    chmod 0500 "$out/$c"
+    chmod 0400 "$out/$c/role_id" "$out/$c/secret_id"
+  done
+}
+
+if [ "${BASTION_OPENBAO_JOIN_ONLY:-}" = yes ]; then
+  # Kept alive by every host that starts (period below).
+  if ! bao token renew >/dev/null 2>&1; then
+    # The join token expired (no host started for 32 days) or was
+    # revoked. Credentials made before still sign in (their secret IDs do
+    # not expire): this host starts with them, even while the first host
+    # is down. Only new ones need the token back.
+    ok=yes
+    for c in controlplane ssh-gateway db-gateway; do
+      [ -s "$out/$c/role_id" ] && [ -s "$out/$c/secret_id" ] &&
+        BAO_TOKEN= bao write -format=json auth/approle/login role_id=@"$out/$c/role_id" \
+          secret_id=@"$out/$c/secret_id" 2>/dev/null | grep -q '"client_token"' || { ok=; break; }
+    done
+    if [ -n "$ok" ]; then
+      echo "openbao bootstrap: the join token is refused (expired or revoked); this host's AppRole credentials still work and are kept. Run 'sudo bastionos apply' on the first host to renew the token" >&2
+      exit 0
+    fi
+    echo "openbao bootstrap: the join token is refused (expired or revoked): run 'sudo bastionos apply' on the first host, then 'sudo bastionos apply' here" >&2
+    exit 1
+  fi
+  identities
+  echo "openbao bootstrap: AppRoles of this host ready (cluster member)"
+  exit 0
+fi
+
 mounted() { bao "$1" list -format=json | grep -q "\"$2/\""; }
 
 mounted secrets bastionos-kv || bao secrets enable -path=bastionos-kv -version=2 kv >/dev/null
@@ -79,16 +130,33 @@ for c in controlplane ssh-gateway db-gateway; do
   bao policy write "bastionos-$c" "/policies/$c.hcl" >/dev/null
   bao write "auth/approle/role/bastionos-$c" token_policies="bastionos-$c" \
     token_no_default_policy=true token_ttl=1h token_max_ttl=24h secret_id_ttl=0 >/dev/null
-  mkdir -p "$out/$c"
-  bao read -field=role_id "auth/approle/role/bastionos-$c/role-id" > "$out/$c/role_id"
-  # A secret ID that still works is kept: a new one at each `up` would pile
-  # up in the persistent storage.
-  if [ ! -s "$out/$c/secret_id" ] || ! bao write -format=json "auth/approle/role/bastionos-$c/secret-id/lookup" \
-      secret_id=@"$out/$c/secret_id" 2>/dev/null | grep -q '"data"'; then
-    bao write -f -field=secret_id "auth/approle/role/bastionos-$c/secret-id" > "$out/$c/secret_id"
-  fi
-  chown -R 65532:65532 "$out/$c"
-  chmod 0500 "$out/$c"
-  chmod 0400 "$out/$c/role_id" "$out/$c/secret_id"
 done
+identities
+
+# The join token (ADR-0150): what a host that joins from the console needs
+# of OpenBao, and nothing more. It travels in the shared files in place of
+# the root token, which never leaves this host. Periodic: each start of a
+# host of the installation renews it, and each start of this one makes it
+# again if it expired. A joined host whose token expired keeps the AppRole
+# credentials it already has (secret IDs without expiry).
+if [ -s /run/secrets/openbao_join_token ]; then
+  bao policy write bastionos-join - >/dev/null <<'HCL'
+path "auth/approle/role/bastionos-controlplane/role-id" { capabilities = ["read"] }
+path "auth/approle/role/bastionos-ssh-gateway/role-id" { capabilities = ["read"] }
+path "auth/approle/role/bastionos-db-gateway/role-id" { capabilities = ["read"] }
+path "auth/approle/role/bastionos-controlplane/secret-id" { capabilities = ["update"] }
+path "auth/approle/role/bastionos-ssh-gateway/secret-id" { capabilities = ["update"] }
+path "auth/approle/role/bastionos-db-gateway/secret-id" { capabilities = ["update"] }
+path "auth/approle/role/bastionos-controlplane/secret-id/lookup" { capabilities = ["update"] }
+path "auth/approle/role/bastionos-ssh-gateway/secret-id/lookup" { capabilities = ["update"] }
+path "auth/approle/role/bastionos-db-gateway/secret-id/lookup" { capabilities = ["update"] }
+path "auth/token/renew-self" { capabilities = ["update"] }
+HCL
+  join="$(cat /run/secrets/openbao_join_token)"
+  if ! BAO_TOKEN="$join" bao token renew >/dev/null 2>&1; then
+    bao token create -id="$join" -policy=bastionos-join -orphan -no-default-policy -period=768h >/dev/null 2>&1 ||
+      { echo "openbao bootstrap: creating the join token failed" >&2; exit 1; }
+  fi
+  unset join
+fi
 echo "openbao bootstrap: mounts, policies and AppRoles ready"

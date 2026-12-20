@@ -64,6 +64,12 @@ func equalFoldASCII(a, b string) bool {
 	return true
 }
 
+// PortalOnlyChecker is what API tokens need of the session service
+// (auth.Service): whether a user works through a portal only.
+type PortalOnlyChecker interface {
+	PortalOnly(ctx context.Context, user uuid.UUID) (bool, error)
+}
+
 // authenticateToken authenticates a request made with an API token. It
 // reports whether the request may continue; otherwise it has written the
 // problem.
@@ -83,6 +89,21 @@ func (s *Server) authenticateToken(w http.ResponseWriter, r *http.Request, secre
 		s.Log.Error("API token lookup failed", "error", err.Error())
 		WriteProblem(w, newProblem(http.StatusServiceUnavailable, "UNAVAILABLE", "Temporarily unavailable", ""))
 		return r, false
+	}
+	// An external member who has a portal works through it only, and a
+	// portal serves no API token (ADR-0043, amended 2026-12-19): their
+	// tokens are refused.
+	if po, ok := s.Auth.(PortalOnlyChecker); ok {
+		only, err := po.PortalOnly(ctx, user.ID)
+		if err != nil {
+			s.Log.Error("API token lookup failed", "error", err.Error())
+			WriteProblem(w, newProblem(http.StatusServiceUnavailable, "UNAVAILABLE", "Temporarily unavailable", ""))
+			return r, false
+		}
+		if only {
+			WriteProblem(w, newProblem(http.StatusUnauthorized, "UNAUTHENTICATED", "Not authenticated", "The API token is unknown, expired or revoked."))
+			return r, false
+		}
 	}
 	// The sign-in rules (ADR-0137) hold for every call made with a token,
 	// as for a sign-in of the console: a rule that denies, or that would

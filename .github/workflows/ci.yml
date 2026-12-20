@@ -407,6 +407,8 @@ jobs:
           scripts/ci/retry.sh go install github.com/yannh/kubeconform/cmd/kubeconform@${KUBECONFORM_VERSION}
       - name: installer versions (bastionos upgrade with no version)
         run: ./scripts/installer-version-test.sh
+      - name: installer bundle (every Compose file of bastionos)
+        run: ./scripts/installer-bundle-test.sh
       - name: license and headers (ADR-0118)
         run: |
           ./scripts/license-headers.sh --check

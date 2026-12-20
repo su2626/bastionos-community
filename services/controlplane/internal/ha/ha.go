@@ -9,6 +9,7 @@ package ha
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -173,8 +174,15 @@ var ifaceName = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,15}$`)
 // Validate reports what is wrong with v, nil when it may be kept.
 func (v VIP) Validate() error {
 	pfx, err := netip.ParsePrefix(v.Address)
-	if err != nil || !pfx.Addr().Is4() || pfx.Bits() < 8 {
-		return fmt.Errorf("address must be an IPv4 address with its prefix, e.g. 192.0.2.10/24")
+	if err != nil || !pfx.Addr().Is4() || pfx.Bits() < 8 || pfx.Bits() > 30 {
+		return fmt.Errorf("address must be an IPv4 address with its prefix (/8 to /30), e.g. 192.0.2.10/24")
+	}
+	// The hosts announce the address on their network (gratuitous ARP):
+	// a unicast address of the network, never its own address or its
+	// broadcast one, nor an address of the loopback, link-local,
+	// multicast or reserved ranges.
+	if a := pfx.Addr(); !unicastHost(a) || a == pfx.Masked().Addr() || a == broadcast(pfx) {
+		return fmt.Errorf("address %s is not a host address of its network %s", a, pfx.Masked())
 	}
 	if v.RouterID < 1 || v.RouterID > 255 {
 		return fmt.Errorf("router_id must lie between 1 and 255")
@@ -197,9 +205,28 @@ func (v VIP) Validate() error {
 		if err != nil || !a.Is4() || addrs[a] {
 			return fmt.Errorf("address %q of host %s is invalid, taken twice or the virtual IP itself", h.Address, h.Node)
 		}
+		// keepalived moves the address between hosts of one network.
+		if !pfx.Contains(a) {
+			return fmt.Errorf("address %s of host %s is outside the virtual IP's network %s", a, h.Node, pfx.Masked())
+		}
 		addrs[a] = true
 	}
 	return nil
+}
+
+// unicastHost reports whether a may name a host of a network.
+func unicastHost(a netip.Addr) bool {
+	reserved := netip.MustParsePrefix("240.0.0.0/4")
+	this := netip.MustParsePrefix("0.0.0.0/8")
+	return a.IsGlobalUnicast() && !reserved.Contains(a) && !this.Contains(a)
+}
+
+// broadcast is the last address of the IPv4 network p.
+func broadcast(p netip.Prefix) netip.Addr {
+	b := p.Masked().Addr().As4()
+	host := uint32(1)<<(32-p.Bits()) - 1
+	binary.BigEndian.PutUint32(b[:], binary.BigEndian.Uint32(b[:])|host)
+	return netip.AddrFrom4(b)
 }
 
 // CheckName names a check of the installation.

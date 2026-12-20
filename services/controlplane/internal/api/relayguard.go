@@ -29,24 +29,29 @@ import (
 // relayOperations are the operations open through a relay, by their
 // operation ID in lower case (the embedded contract capitalizes them).
 var relayOperations = map[string]bool{
-	"getsystemhealth":      true,
-	"login":                true,
-	"logout":               true,
-	"listloginproviders":   true, // the relay's organization's, opened through relays
-	"startsinglesignon":    true,
-	"finishsinglesignon":   true,
-	"getsession":           true,
-	"verifysecondfactor":   true,
-	"getmymfa":             true,
-	"getmypreferences":     true,
-	"updatemypreferences":  true,
-	"listorganizations":    true, // the relay's organization only
-	"getmypermissions":     true,
-	"listplatforms":        true,
-	"listmytargets":        true,
-	"listmyaccess":         true, // the web terminal's protocols only
-	"createterminalticket": true,
-	"listmyconnections":    true,
+	"getsystemhealth":    true,
+	"login":              true,
+	"logout":             true,
+	"listloginproviders": true, // the relay's organization's, opened through relays
+	"startsinglesignon":  true,
+	"finishsinglesignon": true,
+	"getsession":         true,
+	"verifysecondfactor": true,
+	"getmymfa":           true,
+	// An external member without a second factor sets up an
+	// authenticator app through the portal (ADR-0043, amended
+	// 2026-12-19): they never come in from inside.
+	"begintotpenrollment":   true,
+	"confirmtotpenrollment": true,
+	"getmypreferences":      true,
+	"updatemypreferences":   true,
+	"listorganizations":     true, // the relay's organization only
+	"getmypermissions":      true,
+	"listplatforms":         true,
+	"listmytargets":         true,
+	"listmyaccess":          true, // the web terminal's protocols only
+	"createterminalticket":  true,
+	"listmyconnections":     true,
 }
 
 // relayMarked reports whether the request carries the relay entry's

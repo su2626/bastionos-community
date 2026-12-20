@@ -1,6 +1,6 @@
 # ADR-0119: Addresses that are never targets
 
-- Status: Accepted (2026-12-04)
+- Status: Accepted (2026-12-04); amended 2026-12-10 and 2026-12-19
 - Date: 2026-12-04
 - Builds on: [ADR-0005](0005-gateway-authorization.md)
   (gateways connect to the asset's address only),
@@ -85,6 +85,21 @@ router is a target; the Compose file turns it on and lists `web`,
 `postgres` and `valkey`. The host's other addresses (its LAN address)
 stay reachable: a firewall rule (Docker's `DOCKER-USER` chain) keeps the
 gateways' containers away from the host's services.
+
+`BASTION_TARGET_DENY_IF_PRESENT` (amended 2026-12-19, after the pentest
+of the 1.6.0 stack) lists the services of the stack that may not run in
+an installation: the premium modules and their database job, the HTTPS
+front, the portal's entry, the retention jobs, the HA pieces (HAProxy,
+keepalived, etcd, the second replicas). Before, an asset could name a
+premium module and the database gateway opened the TCP connection to it.
+Each name is refused by name, and by the addresses it resolves to while
+the service runs. It is resolved as an absolute name (`access-workflow.`),
+so that no search domain of the host lends it a customer's address, and a
+name that does not resolve, or a resolver that does not answer, holds no
+connection back: a service that does not run has no address to refuse.
+The names are resolved together, each with its own deadline. The Compose
+file lists every service it can run, for both gateways and for the
+control plane (hypervisor import).
 
 `BASTION_TARGET_ALLOW_LOOPBACK=true` allows targets on the gateway's
 loopback (and no longer refuses the stack's services found there), for

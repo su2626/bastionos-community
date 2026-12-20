@@ -1,0 +1,61 @@
+# BastionOS - the premium modules of a highly available installation
+# (ADR-0143, ADR-0146): their databases are on the shared PostgreSQL, next
+# to the core's, over TLS, instead of the bundled "postgres" service, which
+# such an installation does not run on its Compose network. `bastionos`
+# adds this file after compose.ha-hosts.yaml when the modules run, and
+# writes the two variables below from BASTION_HA_DATABASE_URL:
+#   BASTION_HA_DATABASE_BASE    postgres://bastionos@a:5432,b:5432
+#   BASTION_HA_DATABASE_PARAMS  sslmode=verify-full&sslrootcert=...
+# Each module takes its own database at that address, and the modules run
+# on every full host: their work is shared through the database (locks
+# and SKIP LOCKED), as with several replicas.
+
+services:
+  # Creates the modules' databases once, on the primary.
+  premium-db:
+    secrets: [postgres_password, postgres_ca]
+    environment:
+      BASTION_HA_DATABASE_URL: ${BASTION_HA_DATABASE_URL:?set BASTION_HA_DATABASE_URL to the shared PostgreSQL}
+    command: !override
+      - >-
+        set -e;
+        export PGPASSWORD="$$(cat /run/secrets/postgres_password)";
+        for db in access_workflow secrets_autopilot infrastructure_discovery compliance_center operations_ha security_intelligence; do
+        if ! psql "$$BASTION_HA_DATABASE_URL" -tAc "SELECT 1 FROM pg_database WHERE datname = '$$db'" | grep -q 1;
+        then psql "$$BASTION_HA_DATABASE_URL" -c "CREATE DATABASE $$db"; fi;
+        done
+    # After the core's migrations, which wait for the database when it is
+    # bundled (compose.ha-bundled.yaml).
+    depends_on: !override
+      migrate: {condition: service_completed_successfully}
+
+  access-workflow:
+    environment:
+      BASTION_DATABASE_ALLOW_PLAINTEXT: "false"
+      BASTION_DATABASE_URL: ${BASTION_HA_DATABASE_BASE:?run bastionos apply}/access_workflow?${BASTION_HA_DATABASE_PARAMS:-}
+    secrets: [postgres_ca]
+  secrets-autopilot:
+    environment:
+      BASTION_DATABASE_ALLOW_PLAINTEXT: "false"
+      BASTION_DATABASE_URL: ${BASTION_HA_DATABASE_BASE:?run bastionos apply}/secrets_autopilot?${BASTION_HA_DATABASE_PARAMS:-}
+    secrets: [postgres_ca]
+  infrastructure-discovery:
+    environment:
+      BASTION_DATABASE_ALLOW_PLAINTEXT: "false"
+      BASTION_DATABASE_URL: ${BASTION_HA_DATABASE_BASE:?run bastionos apply}/infrastructure_discovery?${BASTION_HA_DATABASE_PARAMS:-}
+    secrets: [postgres_ca]
+  compliance-center:
+    environment:
+      BASTION_DATABASE_ALLOW_PLAINTEXT: "false"
+      BASTION_DATABASE_URL: ${BASTION_HA_DATABASE_BASE:?run bastionos apply}/compliance_center?${BASTION_HA_DATABASE_PARAMS:-}
+    secrets: [postgres_ca]
+  operations-ha:
+    environment:
+      BASTION_DATABASE_ALLOW_PLAINTEXT: "false"
+      BASTION_DATABASE_URL: ${BASTION_HA_DATABASE_BASE:?run bastionos apply}/operations_ha?${BASTION_HA_DATABASE_PARAMS:-}
+    secrets: [postgres_ca]
+  security-intelligence:
+    environment:
+      BASTION_DATABASE_ALLOW_PLAINTEXT: "false"
+      BASTION_DATABASE_URL: ${BASTION_HA_DATABASE_BASE:?run bastionos apply}/security_intelligence?${BASTION_HA_DATABASE_PARAMS:-}
+    secrets: [postgres_ca]

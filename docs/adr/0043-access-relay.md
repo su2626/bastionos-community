@@ -195,6 +195,28 @@ its place, and set its rules (2026-11-18):
       adds beside the API, such as SCIM) is refused (`RELAY_REFUSED`)
       before it reaches that handler (amended 2026-12-04 after the
       penetration test of the relay, F1).
+- **External members who have a portal come in through it only**
+  (amended 2026-12-19, after the pentest of the 1.6.0 stack, A4-1: an
+  external member signed in to the central console directly, set up
+  their authenticator app there and made an API token).
+  - A user who is an external member of an organization that has a
+    portal (declared, whatever its status), and an inside member of no
+    organization, works through the portal only
+    (`bastionos_user_portal_only`, migration 0103). From inside, their
+    sign-in (password, directory, single sign-on, the SSH gateway) is
+    answered like a wrong password and audited with the reason
+    `external_portal_only`; their sessions opened inside (before the
+    portal, or before they were marked external) end at the next
+    request; their API tokens are refused.
+  - A user who is also an inside member of another organization keeps
+    working from inside: an insider, not someone the portal shields the
+    central BastionOS from.
+  - Without a second factor, an external member sets one up through the
+    portal: the sign-in opens a session that reaches only the
+    authenticator app's set-up (`enroll`), even where the installation
+    does not require a second factor. A session through a portal is never
+    complete without one. The SSH gateway still sends them to the console
+    for it.
 - **Several of each.** Each entry replica dials each relay. A relay
   spreads users' connections over the links it holds. Several relays
   behind one name are each dialled.
@@ -222,7 +244,10 @@ its place, and set its rules (2026-11-18):
   - HSTS on the public name (the entry sends it).
   - SSH is not concerned: clients pin the gateway's host key.
 - External users with a local or directory password need a second
-  factor: without one they are not let in through a relay.
+  factor: without one they set it up through the portal first (amended
+  2026-12-19). Whoever holds such a user's password before they set up
+  their app can set it up from the Internet, as from inside before: give
+  them their first password by another channel and let it expire soon.
 - The database gateway is not reached through a relay at first.
 - Delivery in steps, each its own change: external members and marked
   sessions; relay, entry and SSH; web access and the Relays page.

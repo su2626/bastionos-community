@@ -27,7 +27,24 @@ const (
 	RelayAdministrator  = "installation administrator"
 	RelayFrozen         = "frozen"
 	relayNoSecondFactor = "no second factor"
+	// PortalOnly: an external member whose organization has a portal,
+	// and a member of no organization from inside, signing in from
+	// inside (ADR-0043, amended 2026-12-19).
+	PortalOnly = "external portal only"
 )
+
+// PortalOnly reports whether user works through an external access portal
+// only: an external member of an organization that has a portal, and an
+// inside member of none. Such a user is refused from inside: at sign-in
+// (console, single sign-on, SSH gateway), by every session opened inside,
+// and by their API tokens.
+func (s *Service) PortalOnly(ctx context.Context, user uuid.UUID) (bool, error) {
+	var only bool
+	err := s.db.InSystem(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, "SELECT bastionos_user_portal_only($1)", user).Scan(&only)
+	})
+	return only, err
+}
 
 // RelayOrg returns the organization of relay while the relay and its
 // organization are active, uuid.Nil otherwise.
@@ -92,4 +109,23 @@ func relayData(data map[string]any, c Client) map[string]any {
 		data["relay_id"] = c.Relay.String()
 	}
 	return data
+}
+
+// errRelayState: a state a session opened through a portal never has.
+var errRelayState = errors.New("no second factor through a portal")
+
+// relayState is the second-factor state of a sign-in, or of a session,
+// through a portal (ADR-0043, amended 2026-12-19): an external member
+// proves a second factor (verify) or, without one yet, sets up an
+// authenticator app through the portal (enroll), even where the
+// installation does not require one; a session whose second factor was
+// checked keeps its state. Never complete without a second factor.
+func relayState(state string) (string, error) {
+	switch state {
+	case MFAVerify, MFAEnroll, MFAEnrollKey, MFAApproval:
+		return state, nil
+	case MFAComplete:
+		return MFAEnroll, nil
+	}
+	return "", errRelayState
 }

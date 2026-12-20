@@ -8,9 +8,10 @@
 #   curl -fsSL https://raw.githubusercontent.com/su2626/bastionos-install/main/install.sh | sudo bash -s 1.0.0
 #
 #   bash install.sh [VERSION (default: the latest version, BASTION_LATEST)] [--dir /var/dck/bastionos (asked if not given)] [--yes] [--no-backup]
-#   bash install.sh join https://bastion.example.com bosj_... [--dir DIR]
+#   bash install.sh join https://bastion.example.com [--dir DIR]
 #                   (a new host of a highly available installation, ADR-0144:
-#                    the command and its token come from the console)
+#                    the command and its token come from the console; the
+#                    token is asked for, or read from BASTION_JOIN_TOKEN)
 #                   [--registry ghcr.io/su2626/bastionos]
 #                   [--bundle bastionos-airgap-1.4.0-linux-amd64.tar
 #                    (--pubkey release.pub | --unsigned)]
@@ -35,15 +36,19 @@ set -euo pipefail
 # The latest version: installed when none is named. Moved at each release
 # (docs/deployment/RELEASING.md). "main" installs the latest build of the
 # main branch, for tests only.
-BASTION_LATEST=1.6.0
+BASTION_LATEST=1.6.1
 
 main() {
   local version= dir=${BASTION_INSTALL_DIR:-} registry=ghcr.io/su2626/bastionos bundle= pubkey= unsigned= yes= nobackup=
   local join_url= join_token=
   if [ "${1:-}" = join ]; then
-    [ $# -ge 3 ] || die "join https://<console-address> bosj_..."
-    join_url=${2%/} join_token=$3
-    shift 3
+    [ $# -ge 2 ] || die "join https://<console-address>"
+    join_url=${2%/}
+    shift 2
+    # The token is asked for (or read from BASTION_JOIN_TOKEN): on the
+    # command line, any user of the host would see it in the process list.
+    # Still taken there from the consoles of 1.6.0.
+    case ${1:-} in bosj_*) join_token=$1; shift ;; esac
   fi
   while [ $# -gt 0 ]; do
     case $1 in
@@ -88,6 +93,13 @@ main() {
     [ ! -s "$dir/deploy/compose/.env" ] || die "$(t "BastionOS is already installed in $dir: a joining host starts empty" "BastionOS est déjà installé dans $dir : une machine qui rejoint part de zéro")"
     umask 077
     mkdir -p "$dir"
+    [ -n "$join_token" ] || join_token=${BASTION_JOIN_TOKEN:-}
+    if [ -z "$join_token" ]; then
+      { : </dev/tty; } 2>/dev/null || die "$(t "join: no terminal to ask for the token: set BASTION_JOIN_TOKEN" "join : pas de terminal pour demander le jeton : définissez BASTION_JOIN_TOKEN")"
+      printf '%s' "$(t "Join token from the console (bosj_..., not shown): " "Jeton d'appairage de la console (bosj_..., masqué) : ")" >/dev/tty
+      IFS= read -rs join_token </dev/tty || true
+      printf '\n' >/dev/tty
+    fi
     JOIN_DIR=$(mktemp -d "$dir/.join.XXXXXX")
     ha_join "$join_url" "$join_token" "$JOIN_DIR"
     version=$JOIN_VERSION
@@ -195,8 +207,11 @@ ha_join() {
   openssl pkey -in "$work/host.pem" -pubout -outform DER | tail -c 32 >"$work/host.pub"
   pub=$(b64url <"$work/host.pub")
   code=$(pairing_code "$token" "$pub")
-  status=$(curl -sS --proto =https -o "$work/join.json" -w '%{http_code}' -H 'Content-Type: application/json' \
-    --data-binary "{\"token\":\"$token\",\"public_key\":\"$pub\"}" "$url/api/v1/ha/join") ||
+  # The token goes in on stdin (printf is a builtin), never in curl's
+  # arguments.
+  status=$(printf '{"token":"%s","public_key":"%s"}' "$token" "$pub" |
+    curl -sS --proto =https -o "$work/join.json" -w '%{http_code}' -H 'Content-Type: application/json' \
+    --data-binary @- "$url/api/v1/ha/join") ||
     die "$(t "join: cannot reach $url" "join : impossible de joindre $url")"
   case $status in
     202) ;;
@@ -217,8 +232,9 @@ ha_join() {
   say ""
   # 15 minutes for the acceptance, a poll every 5 seconds.
   for i in $(seq 180); do
-    status=$(curl -sS --proto =https -o "$work/bundle.json" -w '%{http_code}' -H 'Content-Type: application/json' \
-      --data-binary "{\"token\":\"$token\"}" "$url/api/v1/ha/join/$id/bundle") || status=000
+    status=$(printf '{"token":"%s"}' "$token" |
+      curl -sS --proto =https -o "$work/bundle.json" -w '%{http_code}' -H 'Content-Type: application/json' \
+      --data-binary @- "$url/api/v1/ha/join/$id/bundle") || status=000
     case $status in
       200) break ;;
       202|000|429|5*) sleep 5 ;;
@@ -366,6 +382,29 @@ signer_identity() {
   esac
   printf '^https://github[.]com/su2626/%s/[.]github/workflows/ci[.]yml@refs/%s$' "$repo" "$ref"
 }
+# cosign_net: how cosign's container reaches the registry and the Sigstore
+# services (TUF, Rekor) when this host goes out through an HTTP proxy: the
+# proxy of this shell, or else the Docker daemon's (the one that pulled the
+# images). On the host's network, so that a proxy on 127.0.0.1 answers, and
+# with the host's certificate authorities, so that a proxy that inspects
+# TLS is trusted as it is by the host. Sets COSIGN_NET; empty without a
+# proxy.
+cosign_net() {
+  local hs=${HTTPS_PROXY:-${https_proxy:-}} h=${HTTP_PROXY:-${http_proxy:-}} n=${NO_PROXY:-${no_proxy:-}} ca
+  COSIGN_NET=()
+  if [ -z "$hs$h" ]; then
+    hs=$(docker info -f '{{.HTTPSProxy}}' 2>/dev/null) || hs=
+    h=$(docker info -f '{{.HTTPProxy}}' 2>/dev/null) || h=
+    n=$(docker info -f '{{.NoProxy}}' 2>/dev/null) || n=
+    # docker info masks a proxy's credentials: unusable from here.
+    case "$hs$h" in *xxxxx*) hs= h= ;; esac
+  fi
+  [ -n "$hs$h" ] || return 0
+  COSIGN_NET=(--network host -e "HTTPS_PROXY=${hs:-$h}" -e "HTTP_PROXY=${h:-$hs}" -e "NO_PROXY=$n")
+  for ca in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt; do
+    if [ -s "$ca" ]; then COSIGN_NET+=(-v "$ca:/etc/ssl/certs/ca-certificates.crt:ro"); break; fi
+  done
+}
 verify_image() {
   local img=$1 ver=${2:-} name ref out tag=
   name=${img%@*}
@@ -382,7 +421,8 @@ verify_image() {
   local as
   as="$(id -u):$(id -g)"
   if docker info -f '{{json .SecurityOptions}}' 2>/dev/null | grep -q rootless; then as=0:0; fi
-  if ! out=$(docker run --rm --user "$as" --tmpfs /tmp -e HOME=/tmp -e DOCKER_CONFIG=/docker -v "$DOCKER_CONFIG:/docker:ro" "$COSIGN_IMAGE" verify \
+  cosign_net
+  if ! out=$(docker run --rm --user "$as" --tmpfs /tmp -e HOME=/tmp -e DOCKER_CONFIG=/docker -v "$DOCKER_CONFIG:/docker:ro" ${COSIGN_NET[@]+"${COSIGN_NET[@]}"} "$COSIGN_IMAGE" verify \
       --certificate-oidc-issuer "$SIGNER_ISSUER" --certificate-identity-regexp "$(signer_identity "$name" "$tag")" \
       -o text "$ref" 2>&1); then
     say "$out"

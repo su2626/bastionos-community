@@ -256,6 +256,29 @@ signer_identity() {
   esac
   printf '^https://github[.]com/su2626/%s/[.]github/workflows/ci[.]yml@refs/%s$' "$repo" "$ref"
 }
+# cosign_net: how cosign's container reaches the registry and the Sigstore
+# services (TUF, Rekor) when this host goes out through an HTTP proxy: the
+# proxy of this shell, or else the Docker daemon's (the one that pulled the
+# images). On the host's network, so that a proxy on 127.0.0.1 answers, and
+# with the host's certificate authorities, so that a proxy that inspects
+# TLS is trusted as it is by the host. Sets COSIGN_NET; empty without a
+# proxy.
+cosign_net() {
+  local hs=${HTTPS_PROXY:-${https_proxy:-}} h=${HTTP_PROXY:-${http_proxy:-}} n=${NO_PROXY:-${no_proxy:-}} ca
+  COSIGN_NET=()
+  if [ -z "$hs$h" ]; then
+    hs=$(docker info -f '{{.HTTPSProxy}}' 2>/dev/null) || hs=
+    h=$(docker info -f '{{.HTTPProxy}}' 2>/dev/null) || h=
+    n=$(docker info -f '{{.NoProxy}}' 2>/dev/null) || n=
+    # docker info masks a proxy's credentials: unusable from here.
+    case "$hs$h" in *xxxxx*) hs= h= ;; esac
+  fi
+  [ -n "$hs$h" ] || return 0
+  COSIGN_NET=(--network host -e "HTTPS_PROXY=${hs:-$h}" -e "HTTP_PROXY=${h:-$hs}" -e "NO_PROXY=$n")
+  for ca in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt; do
+    if [ -s "$ca" ]; then COSIGN_NET+=(-v "$ca:/etc/ssl/certs/ca-certificates.crt:ro"); break; fi
+  done
+}
 verify_image() {
   local img=$1 ver=${2:-} name ref out tag=
   name=${img%@*}
@@ -272,7 +295,8 @@ verify_image() {
   local as
   as="$(id -u):$(id -g)"
   if docker info -f '{{json .SecurityOptions}}' 2>/dev/null | grep -q rootless; then as=0:0; fi
-  if ! out=$(docker run --rm --user "$as" --tmpfs /tmp -e HOME=/tmp -e DOCKER_CONFIG=/docker -v "$DOCKER_CONFIG:/docker:ro" "$COSIGN_IMAGE" verify \
+  cosign_net
+  if ! out=$(docker run --rm --user "$as" --tmpfs /tmp -e HOME=/tmp -e DOCKER_CONFIG=/docker -v "$DOCKER_CONFIG:/docker:ro" ${COSIGN_NET[@]+"${COSIGN_NET[@]}"} "$COSIGN_IMAGE" verify \
       --certificate-oidc-issuer "$SIGNER_ISSUER" --certificate-identity-regexp "$(signer_identity "$name" "$tag")" \
       -o text "$ref" 2>&1); then
     say "$out"
@@ -381,12 +405,31 @@ installed_compose_files() {
   # docs/deployment/HA-TWO-HOSTS.md): last, it replaces the bundled
   # PostgreSQL and SeaweedFS by the shared ones.
   [ "$(envget BASTION_HA_HOSTS)" != yes ] || printf ':compose.ha-hosts.yaml'
+  # The premium modules' databases on the same shared PostgreSQL.
+  if [ "$(envget BASTION_HA_HOSTS)" = yes ]; then
+    case :$(compose_files "$(envget BASTION_INSTALL_OPENBAO)" "$(envget BASTION_INSTALL_PREMIUM)" "$(envget BASTION_INSTALL_DEMOS)" "$(envget BASTION_TLS_MODE)" "$(edition)" "$m"): in
+      *:compose.premium.yaml:*) printf ':compose.ha-hosts-modules.yaml' ;;
+    esac
+  fi
   # Everything included (ADR-0146): the replicated services, after it.
   [ "$(envget BASTION_HA_BUNDLED)" != yes ] || printf ':compose.ha-bundled.yaml'
   # Its HTTPS front, unless an existing reverse proxy serves the console.
   if [ "$(envget BASTION_HA_BUNDLED)" = yes ]; then
     case $(envget BASTION_TLS_MODE) in ''|proxy) ;; *) printf ':compose.ha-bundled-tls.yaml' ;; esac
   fi
+}
+# ha_database_env: the shared PostgreSQL's address without its database
+# (BASTION_HA_DATABASE_BASE, postgres://user@hosts) and its parameters
+# (BASTION_HA_DATABASE_PARAMS), from BASTION_HA_DATABASE_URL: each premium
+# module reaches its own database there (compose.ha-hosts-modules.yaml).
+ha_database_env() {
+  local url
+  [ "$(envget BASTION_HA_HOSTS)" = yes ] || return 0
+  url=$(envget BASTION_HA_DATABASE_URL)
+  [ -n "$url" ] || return 0
+  case $url in *'?'*) envset BASTION_HA_DATABASE_PARAMS "${url#*\?}"; url=${url%%\?*} ;; *) envset BASTION_HA_DATABASE_PARAMS "" ;; esac
+  case $url in *://*/*) url=${url%/*} ;; esac
+  envset BASTION_HA_DATABASE_BASE "$url"
 }
 # The full hosts' addresses (ADR-0147), from the hosts of ha init less the
 # witness: a host made by an earlier version has none in its .env.
@@ -948,6 +991,7 @@ cmd_apply() {
   # The premium modules of the Enterprise archive (ADR-0117).
   enterprise_modules_env
   ha_bundled_env
+  ha_database_env
   envset COMPOSE_FILE "$(installed_compose_files)"
   # Installed before the update check (ADR-0107): an air-gapped host
   # never makes the outbound call.
@@ -961,10 +1005,13 @@ cmd_apply() {
 
 # ha_publish: on a host of several (BASTION_HA_HOSTS=yes, Enterprise), the
 # shared files (.env and .secrets/) are stored in OpenBao for the hosts
-# that join from the console (ADR-0144). Each apply updates them.
+# that join from the console (ADR-0144). Each apply updates them. The root
+# token of OpenBao and the key of the internal CA stay on this host
+# (ADR-0150): a joining host gets the join token and certificates made.
 ha_publish() {
   [ "$(envget BASTION_HA_HOSTS)" = yes ] && [ "$(edition)" = enterprise ] || return 0
-  if tar -C "$COMPOSE_DIR" -cf - .env .secrets 2>/dev/null |
+  if tar -C "$COMPOSE_DIR" --exclude=.secrets/openbao_dev_root_token --exclude=.secrets/internal-tls/ca.key \
+      --exclude=.secrets/internal-tls/ca.srl -cf - .env .secrets 2>/dev/null |
     compose exec -T controlplane service ha publish --version "$(envget BASTION_VERSION)" >/dev/null 2>&1; then
     say "$(t "shared files published: other hosts can join from the console" "fichiers partagés publiés : d'autres machines peuvent rejoindre depuis la console")"
   else
@@ -1090,6 +1137,7 @@ cmd_upgrade() {
   fi
   # Overlays the installer chose stay chosen.
   ha_bundled_env
+  ha_database_env
   envset COMPOSE_FILE "$(installed_compose_files)"
   # New secrets of the new version; the others are kept.
   "$BASTION_HOME/scripts/dev-secrets.sh" >/dev/null
@@ -1321,6 +1369,7 @@ change_edition() {
   envset BASTION_EDITION "$to"
   [ "$to" != enterprise ] || enterprise_env
   enterprise_modules_env
+  ha_database_env
   envset COMPOSE_FILE "$(installed_compose_files)"
   step "$(t "Starting" "Démarrage")"
   if compose_loud up -d --no-build --remove-orphans --wait --wait-timeout "${BASTION_INSTALL_WAIT:-600}" && wait_healthy; then

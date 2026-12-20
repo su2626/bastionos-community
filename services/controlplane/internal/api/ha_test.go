@@ -84,6 +84,24 @@ func TestHACommunity(t *testing.T) {
 	if p, ok := w.(haProblem); !ok || p.Status != http.StatusForbidden {
 		t.Fatalf("bundled witness: %#v", w)
 	}
+	// The changes that a second factor confirms (audit of 19/12, G2)
+	// refuse a caller without the right, before any code is read.
+	vip := &apigen.HAVipChange{Address: "192.0.2.10/24", RouterId: 51, Hosts: []apigen.HAVipHost{{Node: "a", Interface: "eth0", Address: "192.0.2.11"}}, Code: "123456"}
+	if v, err := s.SetHAVip(ctx, apigen.SetHAVipRequestObject{Body: vip}); err != nil {
+		t.Fatal(err)
+	} else if p, ok := v.(haProblem); !ok || p.Status != http.StatusForbidden {
+		t.Fatalf("set vip: %#v", v)
+	}
+	if v, err := s.ClearHAVip(ctx, apigen.ClearHAVipRequestObject{Body: &apigen.MFACode{Code: "123456"}}); err != nil {
+		t.Fatal(err)
+	} else if p, ok := v.(haProblem); !ok || p.Status != http.StatusForbidden {
+		t.Fatalf("clear vip: %#v", v)
+	}
+	if v, err := s.RemoveHANode(ctx, apigen.RemoveHANodeRequestObject{Node: "a", Body: &apigen.MFACode{Code: "123456"}}); err != nil {
+		t.Fatal(err)
+	} else if p, ok := v.(haProblem); !ok || p.Status != http.StatusForbidden {
+		t.Fatalf("remove node: %#v", v)
+	}
 }
 
 func TestTrimPad(t *testing.T) {

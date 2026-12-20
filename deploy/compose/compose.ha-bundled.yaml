@@ -119,7 +119,7 @@ services:
       BAO_CACERT: /run/secrets/internal_ca
       # A joining host's OpenBao joins the cluster, never starts one.
       BASTION_OPENBAO_JOIN_ONLY: ${BASTION_HA_JOINED:-no}
-    secrets: [openbao_dev_root_token, internal_ca]
+    secrets: [openbao_dev_root_token, openbao_join_token, internal_ca]
 
   # This host's SeaweedFS; its filer is published on the host's address
   # for the other host's synchronization (mutual TLS, signed tokens).
@@ -162,6 +162,7 @@ services:
       # (name=address) through its OpenBao.
       BASTION_HA_BUNDLED: "yes"
       BASTION_HA_WITNESS: ${BASTION_HA_WITNESS:-}
+      BASTION_HA_NODES: ${BASTION_HA_NODES:-}
       # The ports the load balancer takes on the virtual IP (ADR-0147):
       # name=port, as this host publishes them. The console's 443 and 80
       # join them in compose.ha-bundled-tls.yaml (not with an existing
@@ -196,6 +197,8 @@ services:
       BASTION_GATEWAY_INSTANCE: ${BASTION_NODE}-ssh-gateway
       BASTION_GATEWAY_PEER_ADDR: ":8444"
       BASTION_GATEWAY_PEER_URL: https://${BASTION_HA_ADDRESS}:8444
+      # The hosts, the witness among them, are never targets (ADR-0152).
+      BASTION_HA_NODES: ${BASTION_HA_NODES:-}
     secrets: [internal_ca]
     ports: !override
       - "${BASTION_HA_ADDRESS}:${BASTION_SSH_PORT:-2222}:2222"
@@ -207,6 +210,8 @@ services:
     environment:
       <<: [*bundled-openbao, *bundled-s3]
       BASTION_PROXY_PROTOCOL_FROM: ${BASTION_HA_FULL_ADDRESSES:?set BASTION_HA_FULL_ADDRESSES to the full hosts' addresses}
+      # The hosts, the witness among them, are never targets (ADR-0152).
+      BASTION_HA_NODES: ${BASTION_HA_NODES:-}
     secrets: [internal_ca]
     ports: !override
       - "${BASTION_HA_ADDRESS}:${BASTION_PG_PORT:-15432}:15432"

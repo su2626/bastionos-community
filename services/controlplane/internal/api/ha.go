@@ -173,13 +173,14 @@ func toAPIHAVip(v ha.VIP) apigen.HAVip {
 	return out
 }
 
-// SetHAVip implements PUT /installation/ha/vip (ADR-0145).
+// SetHAVip implements PUT /installation/ha/vip (ADR-0145). The address
+// is announced on the network by the hosts: a second factor confirms it,
+// as joining a host does.
 func (s *Server) SetHAVip(ctx context.Context, req apigen.SetHAVipRequestObject) (apigen.SetHAVipResponseObject, error) {
-	p, prob, err := s.haCaller(ctx)
-	if prob != nil || err != nil {
-		return haOrErr[apigen.SetHAVipResponseObject](prob, err)
-	}
 	if s.HA == nil {
+		if _, prob, err := s.haCaller(ctx); prob != nil || err != nil {
+			return haOrErr[apigen.SetHAVipResponseObject](prob, err)
+		}
 		return haNotFound, nil
 	}
 	v := ha.VIP{Address: req.Body.Address, RouterID: req.Body.RouterId}
@@ -187,30 +188,35 @@ func (s *Server) SetHAVip(ctx context.Context, req apigen.SetHAVipRequestObject)
 		v.Hosts = append(v.Hosts, ha.VIPHost{Node: h.Node, Interface: h.Interface, Address: h.Address})
 	}
 	if err := v.Validate(); err != nil {
+		if _, prob, err := s.haCaller(ctx); prob != nil || err != nil {
+			return haOrErr[apigen.SetHAVipResponseObject](prob, err)
+		}
 		return haProblem(newProblem(http.StatusBadRequest, "VALIDATION_FAILED", "Invalid request", err.Error())), nil
 	}
-	switch err := s.HA.SetVIP(ctx, s.haActor(ctx, p, "", ha.Actor{}), v); {
+	by, prob, err := s.haConfirm(ctx, req.Body.Code)
+	if prob != nil || err != nil {
+		return haOrErr[apigen.SetHAVipResponseObject](prob, err)
+	}
+	switch err := s.HA.SetVIP(ctx, by, v); {
 	case errors.Is(err, ha.ErrUnknownNode):
 		return haProblem(newProblem(http.StatusBadRequest, "VALIDATION_FAILED", "Invalid request",
 			"Every host listed must be a full host of the installation.")), nil
 	case err != nil:
 		return nil, err
 	}
-	s.Log.InfoContext(ctx, "high-availability virtual IP set", "address", v.Address, "by", p.User.ID)
+	s.Log.InfoContext(ctx, "high-availability virtual IP set", "address", v.Address, "by", by.User.ID)
 	return apigen.SetHAVip200JSONResponse(toAPIHAVip(v)), nil
 }
 
-// ClearHAVip implements DELETE /installation/ha/vip. It stays open when
-// the license closes, so that the address can always be let go.
-func (s *Server) ClearHAVip(ctx context.Context, _ apigen.ClearHAVipRequestObject) (apigen.ClearHAVipResponseObject, error) {
-	p, prob, err := s.haCaller(ctx)
+// ClearHAVip implements DELETE /installation/ha/vip, with a second
+// factor. It stays open when the license closes, so that the address can
+// always be let go.
+func (s *Server) ClearHAVip(ctx context.Context, req apigen.ClearHAVipRequestObject) (apigen.ClearHAVipResponseObject, error) {
+	by, prob, err := s.haConfirm(ctx, req.Body.Code)
 	if prob != nil || err != nil {
 		return haOrErr[apigen.ClearHAVipResponseObject](prob, err)
 	}
-	if s.HA == nil {
-		return haNotFound, nil
-	}
-	switch err := s.HA.ClearVIP(ctx, s.haActor(ctx, p, "", ha.Actor{})); {
+	switch err := s.HA.ClearVIP(ctx, by); {
 	case errors.Is(err, ha.ErrNotFound):
 		return haNotFound, nil
 	case err != nil:
@@ -346,16 +352,20 @@ func (s *Server) RefuseHAJoin(ctx context.Context, req apigen.RefuseHAJoinReques
 	return apigen.RefuseHAJoin204Response{}, nil
 }
 
-// RemoveHANode implements DELETE /installation/ha/nodes/{node}.
+// RemoveHANode implements DELETE /installation/ha/nodes/{node}, with a
+// second factor.
 func (s *Server) RemoveHANode(ctx context.Context, req apigen.RemoveHANodeRequestObject) (apigen.RemoveHANodeResponseObject, error) {
-	p, prob, err := s.haCaller(ctx)
+	if !ha.ValidNode(req.Node) {
+		if _, prob, err := s.haCaller(ctx); prob != nil || err != nil {
+			return haOrErr[apigen.RemoveHANodeResponseObject](prob, err)
+		}
+		return haNotFound, nil
+	}
+	by, prob, err := s.haConfirm(ctx, req.Body.Code)
 	if prob != nil || err != nil {
 		return haOrErr[apigen.RemoveHANodeResponseObject](prob, err)
 	}
-	if s.HA == nil || !ha.ValidNode(req.Node) {
-		return haNotFound, nil
-	}
-	switch err := s.HA.RemoveNode(ctx, s.haActor(ctx, p, "", ha.Actor{}), req.Node); {
+	switch err := s.HA.RemoveNode(ctx, by, req.Node); {
 	case errors.Is(err, ha.ErrNotFound):
 		return haNotFound, nil
 	case err != nil:

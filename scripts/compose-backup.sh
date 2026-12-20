@@ -91,7 +91,12 @@ done
 
 # OpenBao: a raft snapshot, taken with the stack's root token, which is
 # passed through the environment, never on a command line.
-if running openbao; then
+if running openbao && grep -qx 'BASTION_HA_JOINED=yes' "$root/deploy/compose/.env" 2>/dev/null; then
+  # A host that joined a high-availability installation holds no root
+  # token (ADR-0150): its OpenBao is a member of the cluster, whose
+  # snapshot the first host's backup takes.
+  log "OpenBao: member of the cluster, snapshot taken by the first host's backup"
+elif running openbao; then
   log "OpenBao: raft snapshot"
   BAO_TOKEN=$(cat "$secrets/openbao_dev_root_token")
   export BAO_TOKEN

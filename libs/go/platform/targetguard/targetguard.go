@@ -130,6 +130,7 @@ type Guard struct {
 	names    map[string]string // refused host name, lower case -> what it is
 	prefixes []deniedPrefix
 	hosts    []deniedHost
+	file     *denyFile
 
 	mu sync.Mutex
 }
@@ -147,6 +148,13 @@ type deniedHost struct {
 	// exist. tried: the last attempt.
 	known bool
 	tried time.Time
+	// optional: a service that may not run in this installation (a
+	// premium module, the TLS front, the portal's entry, DenyIfPresent).
+	// Its name is resolved as an absolute name, so that no search domain
+	// of the host lends it a customer's address, and a failed resolution
+	// never holds other connections back: a service that does not run
+	// has no address to refuse.
+	optional bool
 }
 
 // refresh is how long the addresses of the denied host names are kept.
@@ -201,6 +209,32 @@ func (g *Guard) Deny(entry, what string) error {
 	}
 	g.names[host] = what
 	g.hosts = append(g.hosts, deniedHost{name: host, what: what})
+	return nil
+}
+
+// DenyIfPresent adds a service of the stack that may not run in this
+// installation, by host name: it is refused by name, and by the addresses
+// the name resolves to (as an absolute name) while it runs. Unlike a name
+// given to Deny, a name that does not resolve holds no connection back.
+// An IP address or a CIDR is given to Deny.
+func (g *Guard) DenyIfPresent(entry, what string) error {
+	entry = strings.TrimSpace(entry)
+	host := hostOf(entry)
+	if host == "" {
+		return g.Deny(entry, what)
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return g.Deny(entry, what)
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if g.names == nil {
+		g.names = map[string]string{}
+	}
+	if _, ok := g.names[host]; ok {
+		return nil
+	}
+	g.names[host] = what
+	g.hosts = append(g.hosts, deniedHost{name: host, what: what, optional: true, known: true})
 	return nil
 }
 
@@ -265,6 +299,11 @@ const (
 func (g *Guard) resolve() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	type answer struct {
+		ips []netip.Addr
+		err error
+	}
+	var due []int
 	for i := range g.hosts {
 		h := &g.hosts[i]
 		wait := refresh
@@ -274,10 +313,33 @@ func (g *Guard) resolve() {
 		if !h.tried.IsZero() && time.Since(h.tried) < wait {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), lookupTimeout)
-		ips, err := g.lookup(ctx, h.name)
-		cancel()
-		h.tried = time.Now()
+		due = append(due, i)
+	}
+	// The names are resolved together: each lookup has its own deadline,
+	// and a resolver that does not answer costs one deadline, not one per
+	// name.
+	answers := make([]answer, len(due))
+	var wg sync.WaitGroup
+	for k, i := range due {
+		name := g.hosts[i].name
+		if g.hosts[i].optional {
+			name += "."
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), lookupTimeout)
+			defer cancel()
+			ips, err := g.lookup(ctx, name)
+			answers[k] = answer{ips, err}
+		}()
+	}
+	wg.Wait()
+	now := time.Now()
+	for k, i := range due {
+		h := &g.hosts[i]
+		ips, err := answers[k].ips, answers[k].err
+		h.tried = now
 		var dns *net.DNSError
 		switch {
 		case err == nil && len(ips) > 0:
@@ -285,7 +347,7 @@ func (g *Guard) resolve() {
 				ips[j] = ips[j].WithZone("").Unmap()
 			}
 			h.ips, h.known = ips, true
-		case err == nil, errors.As(err, &dns) && dns.IsNotFound:
+		case err == nil, errors.As(err, &dns) && dns.IsNotFound, h.optional:
 			// No such name here: nothing to refuse by address. Addresses
 			// seen before are kept.
 			h.known = true
@@ -326,6 +388,9 @@ func (g *Guard) CheckIP(ip netip.Addr) error {
 		if p.prefix.Contains(ip) {
 			return &DeniedError{Address: ip.String(), Why: p.what}
 		}
+	}
+	if err := g.checkFile(ip); err != nil {
+		return err
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -441,6 +506,14 @@ type Settings struct {
 	// Host lists the gateway's own addresses and its container host
 	// (BASTION_TARGET_DENY_HOST, hostAddresses), refused as targets.
 	Host []netip.Addr
+	// IfPresent lists the services of the stack that may not run here
+	// (BASTION_TARGET_DENY_IF_PRESENT): premium modules, the TLS front,
+	// the portal's entry. See DenyIfPresent.
+	IfPresent []string
+	// DenyFile is BASTION_TARGET_DENY_FILE: a file of addresses to refuse
+	// that the control plane keeps (the high availability hosts and their
+	// virtual IP, ADR-0152), read again as it changes.
+	DenyFile string
 }
 
 // New builds a guard from settings. It logs what it refuses, and warns
@@ -464,9 +537,17 @@ func New(s Settings, log *slog.Logger) (*Guard, error) {
 			return nil, fmt.Errorf("BASTION_TARGET_DENY: %w", err)
 		}
 	}
+	for _, d := range s.IfPresent {
+		if err := g.DenyIfPresent(d, "a BastionOS service ("+hostOf(strings.TrimSpace(d))+")"); err != nil {
+			return nil, fmt.Errorf("BASTION_TARGET_DENY_IF_PRESENT: %w", err)
+		}
+	}
+	if s.DenyFile != "" {
+		g.DenyFile(s.DenyFile)
+	}
 	if log != nil {
 		log.Info("target address guard: loopback, unspecified, link-local and multicast addresses are refused as targets, and these destinations",
-			"denied", g.Denied())
+			"denied", g.Denied(), "deny_file", s.DenyFile)
 		if g.AllowLoopback {
 			log.Warn("BASTION_TARGET_ALLOW_LOOPBACK is set: targets on the gateway's loopback are allowed. For tests and development only, never in production")
 		}
@@ -508,6 +589,15 @@ var internalKeys = []struct{ key, what string }{
 //     the gateways of its default routes (on a Docker bridge, the host
 //     that runs the stack). Off where a gateway shares the host's network
 //     and its router is a target;
+//   - BASTION_TARGET_DENY_IF_PRESENT: the services of the stack that may
+//     not run in this installation (premium modules, the TLS front, the
+//     portal's entry, the retention jobs), by host name: refused while
+//     they run, and holding nothing back when they do not (DenyIfPresent);
+//   - BASTION_HA_NODES, BASTION_HA_WITNESS (name=address, "everything
+//     included"): the high availability hosts are refused;
+//   - BASTION_TARGET_DENY_FILE: a file of IP addresses and CIDRs to
+//     refuse, read again as it changes; in high availability the control
+//     plane writes the virtual IP and its hosts there (ADR-0152);
 //   - BASTION_TARGET_ALLOW_LOOPBACK (false): allow targets on the
 //     gateway's loopback. For tests and development only.
 func Setup(cfg interface {
@@ -516,7 +606,8 @@ func Setup(cfg interface {
 	Bool(key string, def bool) bool
 	Fail(format string, args ...any)
 }, log *slog.Logger) *Guard {
-	s := Settings{Internal: map[string][]string{}, Deny: cfg.List("TARGET_DENY"), AllowLoopback: cfg.Bool("TARGET_ALLOW_LOOPBACK", false)}
+	s := Settings{Internal: map[string][]string{}, Deny: cfg.List("TARGET_DENY"), IfPresent: cfg.List("TARGET_DENY_IF_PRESENT"), AllowLoopback: cfg.Bool("TARGET_ALLOW_LOOPBACK", false),
+		DenyFile: cfg.String("TARGET_DENY_FILE", "")}
 	for _, k := range internalKeys {
 		if v := cfg.String(k.key, ""); v != "" {
 			s.Internal[k.what] = append(s.Internal[k.what], v)
@@ -524,6 +615,14 @@ func Setup(cfg interface {
 	}
 	if cfg.Bool("TARGET_DENY_HOST", false) {
 		s.Host = hostAddresses()
+	}
+	// The hosts of "everything included" (name=address, the witness
+	// among them, ADR-0146): none is a target (ADR-0152).
+	for _, item := range append(cfg.List("HA_NODES"), cfg.String("HA_WITNESS", "")) {
+		if name, addr, ok := strings.Cut(item, "="); ok && addr != "" {
+			what := "a BastionOS high availability host (" + name + ")"
+			s.Internal[what] = append(s.Internal[what], addr)
+		}
 	}
 	for _, item := range cfg.List("DEPENDENCIES") {
 		if name, addr, ok := strings.Cut(item, "="); ok && addr != "" {
@@ -534,7 +633,7 @@ func Setup(cfg interface {
 	g, err := New(s, log)
 	if err != nil {
 		cfg.Fail("%s", err.Error())
-		g, _ = New(Settings{Internal: s.Internal}, nil)
+		g, _ = New(Settings{Internal: s.Internal, DenyFile: s.DenyFile}, nil)
 	}
 	Install(g)
 	return g

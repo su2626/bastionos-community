@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -306,14 +307,16 @@ func TestUnresolvedDeniedHostFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	down := true
-	var lookups int
+	// The names are resolved together (one goroutine each).
+	var down atomic.Bool
+	down.Store(true)
+	var lookups atomic.Int32
 	g.Lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
-		lookups++
+		lookups.Add(1)
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if down {
+		if down.Load() {
 			return nil, &net.DNSError{Err: "server misbehaving", Name: host, IsTemporary: true}
 		}
 		return []netip.Addr{netip.MustParseAddr(map[string]string{"openbao": "10.77.0.2", "valkey": "10.77.0.3"}[host])}, nil
@@ -340,18 +343,18 @@ func TestUnresolvedDeniedHostFailsClosed(t *testing.T) {
 	}
 	// The resolver answers again: the names are resolved at the next
 	// dial, each with its own deadline, whatever the caller's context.
-	down = false
+	down.Store(false)
 	g.mu.Lock()
 	for i := range g.hosts {
 		g.hosts[i].tried = time.Now().Add(-2 * retry)
 	}
 	g.mu.Unlock()
-	before := lookups
+	before := lookups.Load()
 	if _, err := g.DialContext(cancelled, "tcp", "10.9.9.9:"+port); err == nil {
 		t.Fatal("dial with a cancelled context succeeded")
 	}
-	if lookups != before+2 {
-		t.Fatalf("lookups: %d, want %d", lookups, before+2)
+	if n := lookups.Load(); n != before+2 {
+		t.Fatalf("lookups: %d, want %d", n, before+2)
 	}
 	for _, a := range []string{"10.77.0.2", "10.77.0.3"} {
 		if err := g.Check(a); !errors.Is(err, ErrDenied) || !strings.Contains(err.Error(), "BastionOS") {
@@ -362,7 +365,7 @@ func TestUnresolvedDeniedHostFailsClosed(t *testing.T) {
 		t.Fatalf("a target is refused once the names resolved: %v", err)
 	}
 	// A later failure keeps the last good addresses.
-	down = true
+	down.Store(true)
 	g.mu.Lock()
 	for i := range g.hosts {
 		g.hosts[i].tried = time.Now().Add(-2 * refresh)

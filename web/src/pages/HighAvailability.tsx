@@ -52,6 +52,11 @@ function AddHost({ bundled }: { bundled: boolean }) {
         <pre className="box code ha-command">{issued.command}</pre>
         <p className="actions">
           <CopyButton text={issued.command} label={t('ha.copy')} />
+        </p>
+        <p className="d">{t('ha.token')}</p>
+        <pre className="box code ha-command">{issued.token}</pre>
+        <p className="actions">
+          <CopyButton text={issued.token} label={t('ha.copyToken')} />
           <button className="btn" type="button" onClick={() => { setIssued(null); }}>{t('ha.done')}</button>
         </p>
       </section>
@@ -119,6 +124,7 @@ type VipRow = { node: string; interface: string; address: string };
 function VipCard({ state }: { state: HAState }) {
   const t = useT();
   const clear = useClearVip();
+  const [code, setCode] = useState('');
   // A lapsed license keeps the address until it is let go.
   if (state.mode === 'single') {
     return state.vip ? (
@@ -126,8 +132,12 @@ function VipCard({ state }: { state: HAState }) {
         <h2 className="sec"><b>{t('ha.vip')}</b></h2>
         <p className="mono">{state.vip.address}</p>
         {clear.isError && <ErrorLine error={clear.error} />}
-        <DeleteButton label={t('ha.vip.clear')} confirm={t('ha.vip.clearConfirm', { address: state.vip.address })} busy={clear.isPending}
-          onDelete={() => { clear.mutate(); }} />
+        <p className="actions">
+          <CodeInput id="ha-vip-clear-code" value={code} onChange={setCode} />
+          <DeleteButton label={t('ha.vip.clear')} confirm={t('ha.vip.clearConfirm', { address: state.vip.address })}
+            busy={clear.isPending || !CODE.test(cleanCode(code))}
+            onDelete={() => { clear.mutate(cleanCode(code), { onSuccess: () => { setCode(''); } }); }} />
+        </p>
       </section>
     ) : null;
   }
@@ -145,6 +155,8 @@ function VipForm({ state }: { state: HAState }) {
     rows: full.map((node) => state.vip?.hosts.find((h) => h.node === node) ?? { node, interface: 'eth0', address: '' }),
   });
   const [form, setForm] = useState(initial);
+  const [code, setCode] = useState('');
+  const codeOk = CODE.test(cleanCode(code));
   const router = Number(form.router);
   const rows = form.rows.filter((r) => r.address !== '');
   const ok = CIDR.test(form.address) && Number.isInteger(router) && router >= 1 && router <= 255 && rows.length >= 1
@@ -154,7 +166,7 @@ function VipForm({ state }: { state: HAState }) {
   };
   const submit = (e: SyntheticEvent) => {
     e.preventDefault();
-    set.mutate({ address: form.address, router_id: router, hosts: rows });
+    set.mutate({ address: form.address, router_id: router, hosts: rows, code: cleanCode(code) }, { onSuccess: () => { setCode(''); } });
   };
   return (
     <form className="ha-part" onSubmit={submit}>
@@ -183,13 +195,18 @@ function VipForm({ state }: { state: HAState }) {
           ))}
         </tbody>
       </table>
+      <div className="form">
+        <label htmlFor="ha-vip-code" className="d">{t('ha.code')}</label>
+        <CodeInput id="ha-vip-code" value={code} onChange={setCode} />
+      </div>
       {set.isError && <ErrorLine error={set.error} />}
       {clear.isError && <ErrorLine error={clear.error} />}
       <p className="actions">
-        <button className="btn pri" type="submit" disabled={!ok || set.isPending}>{t('ha.vip.save')} ↵</button>
+        <button className="btn pri" type="submit" disabled={!ok || !codeOk || set.isPending}>{t('ha.vip.save')} ↵</button>
         {state.vip && (
-          <DeleteButton label={t('ha.vip.clear')} confirm={t('ha.vip.clearConfirm', { address: state.vip.address })} busy={clear.isPending}
-            onDelete={() => { clear.mutate(); }} />
+          <DeleteButton label={t('ha.vip.clear')} confirm={t('ha.vip.clearConfirm', { address: state.vip.address })}
+            busy={clear.isPending || !codeOk}
+            onDelete={() => { clear.mutate(cleanCode(code), { onSuccess: () => { setCode(''); } }); }} />
         )}
       </p>
     </form>
@@ -230,12 +247,27 @@ function Failover({ state }: { state: HAState }) {
   );
 }
 
+/** Forgets a silent host, confirmed by a second-factor code. */
+function ForgetNode({ name }: { name: string }) {
+  const t = useT();
+  const remove = useRemoveNode();
+  const [code, setCode] = useState('');
+  return (
+    <span className="actions">
+      {remove.isError && <ErrorLine error={remove.error} />}
+      <CodeInput id={`ha-forget-${name}`} value={code} onChange={setCode} />
+      <DeleteButton label={t('ha.forget')} confirm={t('ha.forgetConfirm', { node: name })}
+        busy={remove.isPending || !CODE.test(cleanCode(code))}
+        onDelete={() => { remove.mutate({ name, code: cleanCode(code) }, { onSuccess: () => { setCode(''); } }); }} />
+    </span>
+  );
+}
+
 /** The hosts of the installation and joining a new one (ADR-0144). */
 export function HighAvailabilityPage() {
   const t = useT();
   const fmt = useDateFormat();
   const q = useHA();
-  const remove = useRemoveNode();
   return (
     <>
       <div className="head">
@@ -275,10 +307,7 @@ export function HighAvailabilityPage() {
                       <td>{n.version || '—'}</td>
                       <td>{fmt.dateTime(n.last_seen_at)}</td>
                       <td>
-                        {n.state === 'silent' && (
-                          <DeleteButton label={t('ha.forget')} confirm={t('ha.forgetConfirm', { node: n.name })} busy={remove.isPending}
-                            onDelete={() => { remove.mutate(n.name); }} />
-                        )}
+                        {n.state === 'silent' && <ForgetNode name={n.name} />}
                       </td>
                     </tr>
                   ))}

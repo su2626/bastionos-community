@@ -14,7 +14,7 @@ mkdir -p "$dir"
 # already does (PT3-SECRETS-01). Docker reads secret files as root.
 chmod 700 "$dir"
 
-for name in postgres_password valkey_password openbao_dev_root_token openbao_unseal_key s3_access_key s3_secret_key mfa_seed_key discovery_seal_key; do
+for name in postgres_password valkey_password openbao_dev_root_token openbao_join_token openbao_unseal_key s3_access_key s3_secret_key mfa_seed_key discovery_seal_key; do
   file="$dir/$name"
   if [ ! -s "$file" ]; then
     # 32 random bytes, hex encoded (64 characters).
@@ -59,7 +59,9 @@ if [ ! -s "$tls/ca.pem" ] || [ ! -s "$tls/ca.key" ] || [ ! -s "$tls/entry.pem" ]
     echo "created $tls/$name.pem (development internal certificate, spiffe://bastionos/$id)"
   done
   chmod 644 "$tls/ca.pem"
-  chmod 600 "$tls/ca.key" # never mounted into a container
+  # A host that joined a high-availability installation holds no CA key
+  # (ADR-0150): its certificates came made.
+  [ ! -f "$tls/ca.key" ] || chmod 600 "$tls/ca.key" # never mounted into a container
 fi
 
 # Development certificate of the public name users reach through an

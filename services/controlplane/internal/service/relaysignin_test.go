@@ -138,9 +138,14 @@ func TestRelaySignIn(t *testing.T) {
 	// without a second factor and an installation administrator (even
 	// external in the organization, with a second factor) are answered like
 	// a wrong password.
-	for _, name := range []string{"alice", "carol", "dave", "root", "zed"} {
+	for _, name := range []string{"alice", "dave", "root", "zed"} {
 		expect(t, login(name, relay.String()), http.StatusUnauthorized, "INVALID_CREDENTIALS")
 	}
+	// carol, an external member without a second factor, sets one up in
+	// the console through the portal first (ADR-0043, amended
+	// 2026-12-19); she never signs in from inside.
+	expect(t, login("carol", relay.String()), http.StatusForbidden, "MFA_ENROLL_REQUIRED")
+	expect(t, login("carol", ""), http.StatusUnauthorized, "INVALID_CREDENTIALS")
 	// bob comes in, with his code.
 	rec = login("bob", relay.String())
 	expect(t, rec, http.StatusOK, "")
@@ -202,10 +207,11 @@ func TestRelaySignIn(t *testing.T) {
 	a.mux.ServeHTTP(console, req)
 	expect(t, console, http.StatusUnauthorized, "")
 
-	// An inside session is refused through a relay (carol, from inside,
+	// An inside session is refused through a relay (erin, from inside,
 	// needs no second factor while only administrators must have one).
 	a.auth.SetRequireUserMFA(false)
-	rec = gw.post("/login", gatewayapi.LoginRequest{Username: "carol", Password: "password of carol", ClientAddress: "192.0.2.10"})
+	a.user(acme.ID, "erin", "")
+	rec = gw.post("/login", gatewayapi.LoginRequest{Username: "erin", Password: "password of erin", ClientAddress: "192.0.2.10"})
 	expect(t, rec, http.StatusOK, "")
 	inside := decode[gatewayapi.SessionResponse](t, rec).Session
 	expect(t, connectAs(inside, relay.String(), "web-01", ""), http.StatusUnauthorized, "UNAUTHENTICATED")
