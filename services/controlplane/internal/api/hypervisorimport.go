@@ -114,6 +114,12 @@ func (s *Server) PreviewHypervisorImport(ctx context.Context, req apigen.Preview
 		}
 		out.Machines = append(out.Machines, am)
 	}
+	if len(machines) == 0 && s.Log != nil {
+		// The hypervisor answered with no machine: often a token that cannot
+		// see them (Proxmox Privilege Separation) rather than an empty
+		// inventory. The UI shows the caller a hint; log it for the operator.
+		s.Log.InfoContext(ctx, "hypervisor import read no machines", "kind", kind, "host", host)
+	}
 	if err := s.Inventory.HypervisorRead(ctx, req.OrgId, kind, host, len(machines), ""); err != nil {
 		return nil, err
 	}

@@ -9,7 +9,7 @@ import { Clock } from '../components/Clock';
 import { currentTheme, logoFor, PRODUCT, THEME_SURFACES, luminance, useBranding } from '../lib/brand';
 import { CodeForm, KeyError, RecoveryCodes, TOTPSetup } from '../components/MFA';
 import { ApiError } from '../lib/http';
-import { useT, type Lang } from '../lib/i18n';
+import { LANGS, useT, type Lang } from '../lib/i18n';
 import { useAddSecurityKey, useMFAStatus, useSecurityKeySignIn, useVerifySecondFactor } from '../lib/mfa';
 import { webauthnSupported } from '../lib/webauthn';
 import { useLogin, useLogout, useSessionQuery, type SessionInfo } from '../lib/session';
@@ -23,9 +23,15 @@ const LOGO = `┏┓ ┏┓ ┏┓ ━┳━ ┳ ┏┓ ┏┓┓  ┏┓ ┏┓
 function errorKey(e: unknown) {
   if (e instanceof ApiError) {
     if (e.code === 'INVALID_CREDENTIALS') return 'login.invalid' as const;
-    if (e.code === 'RATE_LIMITED') return 'login.rateLimited' as const;
+    if (e.code === 'RATE_LIMITED') return minutesLeft(e) > 1 ? ('login.rateLimitedMinutes' as const) : ('login.rateLimited' as const);
   }
   return 'login.unavailable' as const;
+}
+
+/** The wait of a username held after its failures, as the server says it ("Retry in 4 minutes."). */
+function minutesLeft(e: unknown): number {
+  const m = e instanceof ApiError ? /(\d+) minutes/.exec(e.detail ?? '') : null;
+  return m ? Number(m[1]) : 1;
 }
 
 /**
@@ -358,7 +364,7 @@ export function LoginPage({ lang, onLang }: { lang: Lang; onLang: (l: Lang) => v
               </label>
               {login.isError && (
                 <p role="alert" className="callout bad">
-                  {t(errorKey(login.error))}
+                  {t(errorKey(login.error), { n: minutesLeft(login.error) })}
                 </p>
               )}
               <div className="actions">
@@ -371,7 +377,7 @@ export function LoginPage({ lang, onLang }: { lang: Lang; onLang: (l: Lang) => v
           )}
           <div className="actions">
             <span className="d">lang</span>
-            {(['fr', 'en'] as const).map((l) => (
+            {LANGS.map((l) => (
               <button
                 key={l}
                 type="button"

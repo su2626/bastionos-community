@@ -263,6 +263,11 @@ controlplane:
     # Failed sign-in attempts a minute per client address and replica;
     # successful ones are not counted (ADR-0019).
     loginAttemptsPerMinute: 20
+    # From this many failed logins of a username (any address), its next
+    # attempts are refused for 1 minute, doubled by each further failure,
+    # at most loginBlockMax; 0 never refuses them (ADR-0019).
+    loginBlockAfter: 5
+    loginBlockMax: 15m
   # CIDRs of the reverse proxies (ingress controller pods) allowed to set
   # X-Forwarded-For. The client address feeds login rate limiting, sign-in
   # rules and logs; leave empty only if clients reach the control plane

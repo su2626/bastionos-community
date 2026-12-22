@@ -51,6 +51,28 @@ services:
     secrets: [postgres_password, postgres_ca]
     depends_on: !reset {}
 
+  # The control plane (UID 65532) writes keepalived.conf, haproxy.cfg and
+  # target-deny into the ha-vip volume. A fresh named volume is owned by
+  # root, and Docker only copies the image directory's ownership onto the
+  # volume root when that directory holds files; the control plane image's
+  # /var/lib/bastionos/ha is empty, so without this step the volume root
+  # stays root-owned and the (non-root) control plane cannot write to it.
+  # This short-lived root container sets the owner once, before the control
+  # plane starts (same idea as openbao-bootstrap). It re-runs on every `up`,
+  # so a volume left root-owned by an earlier release is repaired too.
+  ha-vip-init:
+    image: ${BASTION_REGISTRY:-bastionos}/keepalived:${BASTION_VERSION:-dev}
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-c", "chown 65532:65532 /mnt/ha-vip && chmod 0700 /mnt/ha-vip"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    restart: "no"
+    volumes:
+      - ha-vip:/mnt/ha-vip
+    depends_on: !reset {}
+
   controlplane:
     environment:
       <<: [*ha-database, *ha-s3]
@@ -64,6 +86,7 @@ services:
       - ha-vip:/var/lib/bastionos/ha
     # compose.external-openbao.yaml's, without the bundled SeaweedFS.
     depends_on: !override
+      ha-vip-init: {condition: service_completed_successfully}
       migrate: {condition: service_completed_successfully}
       valkey: {condition: service_healthy}
       nats: {condition: service_healthy}
@@ -111,7 +134,10 @@ services:
     cap_add: [NET_ADMIN, NET_RAW, NET_BROADCAST, DAC_OVERRIDE, SETUID, SETGID]
     security_opt: ["no-new-privileges:true"]
     read_only: true
-    tmpfs: [/run/keepalived, /tmp]
+    # keepalived writes across /run (not only /run/keepalived), so the whole
+    # of /run is a writable tmpfs; the entrypoint recreates its own
+    # subdirectory. With only /run/keepalived writable it exited at start.
+    tmpfs: [/run, /tmp]
     environment:
       BASTION_HA_KEEPALIVED_CONF: /etc/bastionos-ha/keepalived.conf
       BASTION_HA_CHECK_URL: ${BASTION_HA_CHECK_URL:-http://127.0.0.1:${BASTION_API_PORT:-8080}/readyz}

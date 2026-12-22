@@ -4,6 +4,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
@@ -47,7 +48,7 @@ var LicenseCommand = app.Command{
 	},
 }
 
-const licenseUsage = "usage: controlplane license inspect --registry FILE [--root BASE64URL] [--min-version N] [--at RFC3339] LICENSE_FILE"
+const licenseUsage = "usage: controlplane license inspect [--registry FILE] [--root BASE64URL] [--min-version N] [--at RFC3339] LICENSE_FILE"
 
 func runLicense(stdout, stderr io.Writer, args []string, now time.Time) int {
 	if len(args) > 0 && args[0] == "dev" {
@@ -59,14 +60,14 @@ func runLicense(stdout, stderr io.Writer, args []string, now time.Time) int {
 	}
 	fs := flag.NewFlagSet("license inspect", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	regPath := fs.String("registry", "", "trust registry file")
+	regPath := fs.String("registry", "", "trust registry file; by default the one in the license file")
 	rootFlag := fs.String("root", "", "root public key (base64url); by default the roots compiled into this release")
 	minVersion := fs.Uint64("min-version", 0, "lowest registry version accepted")
 	at := fs.String("at", "", "time of the check (RFC 3339); by default now")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
-	if *regPath == "" || fs.NArg() != 1 {
+	if fs.NArg() != 1 {
 		fmt.Fprintln(stderr, licenseUsage)
 		return 2
 	}
@@ -87,15 +88,26 @@ func runLicense(stdout, stderr io.Writer, args []string, now time.Time) int {
 		}
 		root = k
 	}
-	reg, err := license.ReadDocument(*regPath)
-	if err != nil {
-		fmt.Fprintf(stderr, "license inspect: registry: %v\n", err)
-		return 1
-	}
-	lic, err := license.ReadDocument(fs.Arg(0))
+	lic, err := license.ReadLicenseFile(fs.Arg(0))
 	if err != nil {
 		fmt.Fprintf(stderr, "license inspect: license: %v\n", err)
 		return 1
+	}
+	// The file from the customer portal carries its registry (control
+	// center ADR-0011); --registry, when given, is checked instead.
+	var reg []byte
+	if l, r, ok := license.SplitBundle(lic); ok {
+		lic, reg = l, r
+	}
+	if *regPath != "" {
+		if reg, err = license.ReadDocument(*regPath); err != nil {
+			fmt.Fprintf(stderr, "license inspect: registry: %v\n", err)
+			return 1
+		}
+	}
+	if reg == nil {
+		fmt.Fprintln(stderr, "license inspect: no registry: give --registry, or the file from the customer portal")
+		return 2
 	}
 	out, err := license.Inspect(reg, lic, root, *minVersion, now)
 	if err != nil {
@@ -223,8 +235,8 @@ func runLicenseUsage(ctx context.Context, env app.CommandEnv, args []string) int
 const licenseImportUsage = "usage: controlplane license import [FILE]"
 
 // runLicenseImport imports a license from FILE, or standard input, holding
-// the body of PUT /system/license: {"license": ..., "registry": ...}, the
-// registry optional. It is the console's import for an operator who has a
+// the file the customer portal delivers, {"license": ..., "registry": ...}
+// (control center ADR-0011, the registry optional), or a bare license. It is the console's import for an operator who has a
 // shell on the control plane and no session (an air-gapped installation, a
 // test cluster): the same verification, the same refusals, the same audit
 // event, with no user behind it. It needs the database only.
@@ -243,24 +255,24 @@ func runLicenseImport(ctx context.Context, env app.CommandEnv, stdin io.Reader, 
 		defer func() { _ = f.Close() }()
 		in = f
 	}
-	var body struct {
-		License  string  `json:"license"`
-		Registry *string `json:"registry"`
-	}
-	if err := json.NewDecoder(io.LimitReader(in, 1<<20)).Decode(&body); err != nil || body.License == "" {
-		fmt.Fprintln(env.Stderr, "license import: expected {\"license\": ..., \"registry\": ...} as from \"license dev\" or the customer portal")
+	// A bundle {"license": ..., "registry": ...} (the customer portal's
+	// file, "license dev") or a bare license with the stored registry.
+	raw, err := io.ReadAll(io.LimitReader(in, license.MaxBundleSize+1))
+	raw = bytes.TrimSpace(raw)
+	if err != nil || len(raw) > license.MaxBundleSize || len(raw) == 0 {
+		fmt.Fprintln(env.Stderr, "license import: expected the license file from the customer portal, or {\"license\": ..., \"registry\": ...} as from \"license dev\"")
 		return 2
 	}
-	var registry []byte
-	if body.Registry != nil {
-		registry = []byte(*body.Registry)
+	shown := string(raw)
+	if lic, _, ok := license.SplitBundle(raw); ok {
+		shown = string(lic)
 	}
 	db, ok := openAdminDB(ctx, env)
 	if !ok {
 		return 1
 	}
 	defer db.Close()
-	st, err := licensing.New(db).Import(ctx, uuid.Nil, []byte(body.License), registry)
+	st, err := licensing.New(db).Import(ctx, uuid.Nil, raw, nil)
 	var refused *licensing.RefusedError
 	if errors.As(err, &refused) {
 		fmt.Fprintf(env.Stderr, "license import: refused: %s\n", refused.Reason)
@@ -271,5 +283,5 @@ func runLicenseImport(ctx context.Context, env app.CommandEnv, stdin io.Reader, 
 		return 1
 	}
 	return writeJSON(env.Stdout, licenseShown{InstallationID: st.InstallationID.String(), Status: st.Status, Tier: string(st.Tier),
-		Modules: shownModules(st), License: body.License})
+		Modules: shownModules(st), License: shown})
 }

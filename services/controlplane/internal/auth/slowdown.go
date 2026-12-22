@@ -21,14 +21,27 @@ import (
 // without failure. Wrong second-factor codes are counted the same way, by
 // user (codeKey). It is per replica, like the address limit, and holds no
 // lock while it waits.
+//
+// From Config.BlockAfter failures of a username on, whatever the client
+// addresses (pentest of 2026-12-21, finding F1), each failure also
+// refuses the username's next attempts for a while: Config.BlockFor,
+// doubled by each further failure, at most Config.BlockForMax. A refused
+// attempt is answered at once, checks no password and counts nothing, so
+// that it cannot lengthen the wait: guessing a password, from as many
+// addresses as one likes, is held to about one try per BlockForMax. The
+// account itself is never locked: the wait ends by itself, and sign-in by
+// security key or single sign-on is not held. A password set after the
+// last failure (an administrator's reset, controlplane admin set-password)
+// ends the wait.
 const (
 	slowdownForget = time.Hour
 	slowdownKeys   = 100_000
 )
 
 type slowEntry struct {
-	n    int
-	last time.Time
+	n     int
+	last  time.Time
+	until time.Time // attempts refused before (block)
 }
 
 // slowdown counts recent failures per username. The zero value is ready.
@@ -72,6 +85,39 @@ func (d *slowdown) fail(key string, now time.Time, step, max time.Duration) time
 	e.n++
 	e.last = now
 	return min(time.Duration(e.n)*step, max)
+}
+
+// block refuses key's attempts for a while once it counts after failures
+// or more: base for the after-th, doubled by each further one, at most
+// max. after 0 never blocks.
+func (d *slowdown) block(key string, now time.Time, after int, base, max time.Duration) {
+	if after <= 0 || base <= 0 {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	e := d.m[key]
+	if e == nil || e.n < after {
+		return
+	}
+	// Doubled one failure at a time, so that it never overflows.
+	wait := min(base, max)
+	for k := e.n - after; k > 0 && wait < max; k-- {
+		wait = min(2*wait, max)
+	}
+	e.until = now.Add(wait)
+}
+
+// blocked returns how long key's attempts are still refused (block), 0
+// when they are not, and when the failure that refused them was.
+func (d *slowdown) blocked(key string, now time.Time) (time.Duration, time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	e := d.m[key]
+	if e == nil || !now.Before(e.until) {
+		return 0, time.Time{}
+	}
+	return e.until.Sub(now), e.last
 }
 
 // reset forgets the failures under key after a successful sign-in.

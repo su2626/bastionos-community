@@ -170,6 +170,7 @@ services:
       BASTION_HA_BALANCED_PORTS: ssh=${BASTION_SSH_PORT:-2222},rdp=${BASTION_RDP_PORT:-3389},postgresql=${BASTION_PG_PORT:-15432},mysql=${BASTION_MYSQL_PORT:-13306},redis=${BASTION_REDIS_PORT:-16379},mongodb=${BASTION_MONGODB_PORT:-17017},kubernetes=${BASTION_KUBERNETES_PORT:-16443},sqlserver=${BASTION_SQLSERVER_PORT:-11433},oracle=${BASTION_ORACLE_PORT:-12484},connector=${BASTION_CONNECTOR_PORT:-8022}
     secrets: [internal_ca]
     depends_on: !override
+      ha-vip-init: {condition: service_completed_successfully}
       migrate: {condition: service_completed_successfully}
       seaweedfs: {condition: service_healthy}
       openbao-bootstrap: {condition: service_completed_successfully}

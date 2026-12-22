@@ -115,18 +115,18 @@ The console has two layouts for the same pages, chosen with the theme
 - **Console** ("Mix 1", the five first themes): amber status line, rail of
   three-letter codes, IBM Plex Mono, inverse video, character meters.
 - **Classic** (`classic`, light, and `classic-dark`): the console's
-  colours (near black or warm paper, warm greys, amber) in a conventional
-  frame (product owner, 2026-11-24; graphite and steel blue until then).
-  An amber top bar (product, organization, search, link to the web
-  terminal, clock, name, sign out), a side menu by space and section
-  (§1.1), foldable to its icons, showing only what the caller may open, a
-  breadcrumb above each page, Barlow (`@fontsource/barlow`, OFL,
-  self-hosted; IBM Plex Sans until 2026-11-24) with IBM Plex Mono kept for
-  figures, terminals, commands, tags and codes. An operations tool rather
-  than a showcase (product owner, 2026-11-19): square corners, 1 px
-  rules, no shadows, panels with an upper-case title strip, figures in one
-  ruled band, dense tables (30 px rows), square status marks, amber main
-  buttons and the amber mark of the console layout for what is open.
+  identity in a conventional frame (product owner, 2026-12-21, v4; amber
+  top bar and Barlow from 2026-11-24, graphite and steel blue before).
+  IBM Plex Mono everywhere, as in the console. A thin amber status bar
+  (product, organization, search, link to the web terminal, theme, clock,
+  name, sign out), a side menu by space and section (§1.1): the spaces as
+  segments in reverse video, each page with its three-letter code and its
+  name, the open one filled in amber, foldable to the codes; it shows only
+  what the caller may open. A breadcrumb above each page, titles in spaced
+  capitals, square corners, 1 px rules, no shadows, panels with an
+  upper-case title strip, dense ruled tables whose head is underlined by a
+  full rule, the selected row in amber, segmented meters, amber main
+  buttons.
   The user portal and the console share the same frame. The web terminal
   takes the whole space below the top bar.
 

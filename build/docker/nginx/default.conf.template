@@ -8,6 +8,17 @@
 limit_req_zone $binary_remote_addr zone=websockets:10m rate=10r/s;
 limit_conn_zone $binary_remote_addr zone=websocket_conns:10m;
 
+# HSTS on every answer that reached the browser over HTTPS (pentest of
+# 2026-12-21, F2): the console's own TLS (Traefik, the tls service) or any
+# reverse proxy of the operator, which names the scheme in
+# X-Forwarded-Proto. An answer over plain HTTP carries none (browsers
+# would ignore it); a client that sends the header itself only affects
+# its own browser. add_header leaves out an empty value.
+map $http_x_forwarded_proto $hsts {
+    ~*^https "max-age=31536000";
+    default  "";
+}
+
 server {
     listen 8080;
     server_name _;
@@ -32,6 +43,7 @@ server {
 
     # Kept in step with the copies in /assets/ and / below.
     add_header X-Content-Type-Options "nosniff" always;
+    add_header Strict-Transport-Security $hsts always;
     add_header X-Frame-Options "DENY" always;
     add_header Referrer-Policy "no-referrer" always;
     add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
@@ -107,6 +119,7 @@ server {
     location /assets/ {
         add_header Cache-Control "public, max-age=31536000, immutable" always;
         add_header X-Content-Type-Options "nosniff" always;
+        add_header Strict-Transport-Security $hsts always;
         add_header X-Frame-Options "DENY" always;
         add_header Referrer-Policy "no-referrer" always;
         add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
@@ -117,6 +130,7 @@ server {
     location / {
         add_header Cache-Control "no-store" always;
         add_header X-Content-Type-Options "nosniff" always;
+        add_header Strict-Transport-Security $hsts always;
         add_header X-Frame-Options "DENY" always;
         add_header Referrer-Policy "no-referrer" always;
         add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;

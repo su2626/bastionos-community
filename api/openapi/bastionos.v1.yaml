@@ -10527,7 +10527,7 @@ components:
       description: Colour theme of the web terminal. `bastion` is the default.
     Locale:
       type: string
-      enum: [auto, fr, en]
+      enum: [auto, fr, en, de, it, es, pt]
       description: Language of the interface; `auto` (the default) follows the browser.
     Preferences:
       type: object

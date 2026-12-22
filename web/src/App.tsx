@@ -8,7 +8,7 @@ import { ErrorLine, Loading } from './components/ui';
 import { BrandingEffect } from './components/Brand';
 import { SessionProvider } from './components/SessionProvider';
 import { currentTheme } from './lib/brand';
-import { LangContext, resolveLang, type Lang } from './lib/i18n';
+import { LangContext, resolveLang, useLoadedLang, type Lang } from './lib/i18n';
 import { useSessionQuery } from './lib/session';
 import { AccessRequestsPage } from './pages/AccessRequests';
 import { CommandReviewsPage } from './pages/CommandReviews';
@@ -101,7 +101,8 @@ export function App() {
   const pref = session.data?.preferences.locale;
   // Signed in, the stored preference decides ('auto' follows the browser);
   // the sign-in page's own choice applies only before sign-in.
-  const lang: Lang = resolveLang(pref ?? chosen);
+  const wanted: Lang = resolveLang(pref ?? chosen);
+  const lang = useLoadedLang(wanted);
   const choose = (l: Lang) => {
     try {
       localStorage.setItem(LANG_KEY, l);
@@ -117,7 +118,7 @@ export function App() {
     <LangContext value={lang}>
       <BrandingEffect theme={session.data?.preferences.ui_theme ?? currentTheme()} />
       <Routes>
-        <Route path="/login" element={<LoginPage lang={lang} onLang={choose} />} />
+        <Route path="/login" element={<LoginPage lang={wanted} onLang={choose} />} />
         <Route path="/guest" element={<GuestPage />} />
         <Route element={<RequireSession />}>
           <Route element={<ConsoleLayout />}>

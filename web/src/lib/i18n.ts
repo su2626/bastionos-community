@@ -1,18 +1,65 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Lefeuvre IT Systems
 
-import { createContext, useContext } from 'react';
+import { createContext, useContext, useEffect, useState } from 'react';
 import { en, fr, type Key } from './messages';
 
-export type Lang = 'fr' | 'en';
+/** The interface languages, those of the website and the desktop client. */
+export const LANGS = ['fr', 'en', 'de', 'it', 'es', 'pt'] as const;
+export type Lang = (typeof LANGS)[number];
 
-const dicts: Record<Lang, Record<Key, string>> = { fr, en };
+type Dict = Record<Key, string>;
+
+// French and English ship with the page; the others load on first use.
+const dicts: Partial<Record<Lang, Dict>> = { fr, en };
+const loaders: Partial<Record<Lang, () => Promise<Dict>>> = {
+  de: () => import('./messages.de').then((m) => m.de),
+  it: () => import('./messages.it').then((m) => m.it),
+  es: () => import('./messages.es').then((m) => m.es),
+  pt: () => import('./messages.pt').then((m) => m.pt),
+};
+
+function isLang(v: string): v is Lang {
+  return (LANGS as readonly string[]).includes(v);
+}
 
 /** Resolves a locale preference ("auto" follows the browser). */
 export function resolveLang(pref: string | undefined): Lang {
-  if (pref === 'fr' || pref === 'en') return pref;
+  if (pref && isLang(pref)) return pref;
   const nav = typeof navigator !== 'undefined' ? navigator.language : 'fr';
-  return nav.toLowerCase().startsWith('en') ? 'en' : 'fr';
+  const base = nav.toLowerCase().slice(0, 2);
+  return isLang(base) ? base : 'fr';
+}
+
+/** Loads the strings of lang; resolves at once when they are there. */
+export async function loadLang(lang: Lang): Promise<void> {
+  if (dicts[lang]) return;
+  const load = loaders[lang];
+  if (load) dicts[lang] = await load();
+}
+
+/** Returns lang once its strings are loaded, English until then. */
+export function useLoadedLang(lang: Lang): Lang {
+  const [, setReady] = useState(0);
+  const ready = Boolean(dicts[lang]);
+  useEffect(() => {
+    if (ready) return;
+    let live = true;
+    void loadLang(lang).then(() => {
+      if (live) setReady((n) => n + 1);
+    });
+    return () => {
+      live = false;
+    };
+  }, [lang, ready]);
+  return ready ? lang : 'en';
+}
+
+const DATE_TAGS: Record<Lang, string> = { fr: 'fr-FR', en: 'en-GB', de: 'de-DE', it: 'it-IT', es: 'es-ES', pt: 'pt-PT' };
+
+/** The BCP 47 tag used to format dates and numbers in lang. */
+export function dateTag(lang: Lang): string {
+  return DATE_TAGS[lang];
 }
 
 /** The interface language; render <LangContext value={lang}> to set it. */
@@ -24,7 +71,7 @@ export type T = (key: Key, vars?: Record<string, string | number>) => string;
 export function useT(): T {
   const lang = useContext(LangContext);
   return (key, vars) => {
-    let s = dicts[lang][key];
+    let s = (dicts[lang] ?? en)[key];
     if (vars) for (const [k, v] of Object.entries(vars)) s = s.replaceAll(`{${k}}`, String(v));
     return s;
   };
@@ -37,7 +84,7 @@ export function useLang(): Lang {
 /** Formats a date and time in the current language. */
 export function useDateFormat() {
   const lang = useLang();
-  const tag = lang === 'fr' ? 'fr-FR' : 'en-GB';
+  const tag = dateTag(lang);
   return {
     dateTime: (iso: string) =>
       new Date(iso).toLocaleString(tag, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }),

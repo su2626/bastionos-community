@@ -12,6 +12,10 @@ set -eu
 conf=${BASTION_HA_KEEPALIVED_CONF:-/etc/bastionos-ha/keepalived.conf}
 pid=
 
+# /run is a fresh tmpfs (the root filesystem is read-only); recreate the
+# directory this script and keepalived write their runtime state into.
+mkdir -p /run/keepalived
+
 stop() {
   if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
     kill -TERM "$pid" 2>/dev/null || true
@@ -65,6 +69,11 @@ while :; do
       continue
     fi
     echo "bastionos-keepalived: starting"
+    # Clear any stale pid files before the launch: keepalived reads an empty
+    # or stale pid file as a live daemon and exits with "daemon is already
+    # running". No keepalived of ours runs when we reach here (the loop checks
+    # $pid), so clearing them is safe.
+    rm -f /run/keepalived/keepalived.pid /run/keepalived/vrrp.pid /run/keepalived/checkers.pid
     keepalived --dont-fork --log-console --no-syslog --use-file "$run" --pid /run/keepalived/keepalived.pid \
       --vrrp_pid /run/keepalived/vrrp.pid --checkers_pid /run/keepalived/checkers.pid &
     pid=$!

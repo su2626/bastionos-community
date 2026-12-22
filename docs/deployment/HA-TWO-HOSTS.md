@@ -17,7 +17,11 @@ storage you run elsewhere).
 Machines: A and B run BastionOS, W (the witness) only keeps the quorum
 (etcd and OpenBao, small VM). All three on one network, reaching each
 other on 2379, 2380, 8200 and 8201; A and B also on 5432, 8008, 8888 and
-18888. Same Docker and Compose as a normal installation.
+18888. Same Docker and Compose as a normal installation. Each
+`bastionos apply` of the three machines, the witness's included, closes
+these ports to the rest of the network with nftables (table
+`inet bastionos_ha`, kept at boot); `sudo bastionos ha firewall off`
+removes it on a machine and keeps it off.
 
 1. On A, an Enterprise installation (license imported, edition
    Enterprise), with the bundled OpenBao:

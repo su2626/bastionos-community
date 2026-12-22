@@ -158,7 +158,62 @@ IDs, and migrations find the schema up to date.
 Measured on the test stack: 48 to 52 s from the start of the restore to a ready
 control plane ([FAILURE-DRILLS](../quality/FAILURE-DRILLS.md)).
 
-### Not in the backup
+### Restore a high-availability installation (three machines)
+
+An everything-included installation (ADR-0146: two full hosts and a
+witness) is restored on the first host, the one `bastionos ha init` ran
+on; the two others then join it. Measured on three VMs (2026-12-21): about
+10 minutes from the wipe to both full hosts serving again, most of it the
+second host cloning PostgreSQL.
+
+`.env` and `.secrets/` are files of each host, not volumes: they survive
+`down -v`, so `bastionos ha init` is not run again and no `.env` is
+edited. On the first host `BASTION_HA_ETCD_JOIN` is empty, so its etcd
+starts a new one-member cluster; on the others it names the first host,
+so theirs join it.
+
+1. On the first host, a fresh backup (the passphrase file, or the terminal):
+
+   ```sh
+   sudo BASTION_BACKUP_PASSPHRASE_FILE=/path/to/passphrase bastionos backup
+   ```
+
+2. On each of the three machines, remove the stack and its volumes,
+   knowingly:
+
+   ```sh
+   cd /var/dck/bastionos/deploy/compose   # the installation directory
+   sudo docker compose down -v --remove-orphans
+   ```
+
+3. On the first host, start etcd **before** the restore, then restore.
+   The restore starts PostgreSQL alone, and Patroni elects no primary
+   without etcd: without this step it waits until it gives up.
+
+   ```sh
+   sudo docker compose up -d etcd      # wait until it is healthy (a few seconds)
+   sudo BASTION_BACKUP_PASSPHRASE_FILE=/path/to/passphrase bastionos restore /path/to/backup
+   ```
+
+4. On the other full host, then on the witness:
+
+   ```sh
+   sudo bastionos apply
+   ```
+
+   The full host clones PostgreSQL from the first and becomes its replica;
+   the witness's etcd and OpenBao join. `apply` sets the replication
+   firewall again on each.
+
+5. Check: `/readyz` of both full hosts is ready, `etcdctl member list`
+   shows the three machines, the second full host is a replica
+   (`select pg_is_in_recovery()` is true there), and the virtual IP
+   answers. The license is in the restored database: it is not imported
+   again.
+
+Until the second full host is back, `seaweedfs-sync` on the first restarts
+while it cannot reach its peer; it settles by itself.
+
 
 - Console sessions (Valkey): users sign in again.
 - Events in flight (NATS).

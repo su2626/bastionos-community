@@ -373,8 +373,8 @@ func TestLoginFailuresLookAlike(t *testing.T) {
 }
 
 // No number of wrong passwords locks an account (recette of 2026-12-10):
-// the right password still opens it at once, and an earlier version's lock
-// is ignored and cleared.
+// once the wait of the last failure is over (TestBlock), the right
+// password opens it, and an earlier version's lock is ignored and cleared.
 func TestNoLockout(t *testing.T) {
 	f := newFixture(t)
 	if f.svc.cfg.FailureDelay != 500*time.Millisecond || f.svc.cfg.FailureDelayMax != 5*time.Second {
@@ -384,6 +384,7 @@ func TestNoLockout(t *testing.T) {
 		if _, err := f.login(t, "alice", "wrong password!!"); !errors.Is(err, ErrInvalidCredentials) {
 			t.Fatalf("attempt %d: %v", i, err)
 		}
+		f.clock = f.clock.Add(f.svc.cfg.BlockForMax)
 	}
 	if _, err := f.login(t, "alice", alicePassword); err != nil {
 		t.Fatalf("right password after 100 failures: %v", err)
@@ -412,6 +413,7 @@ func TestNoLockout(t *testing.T) {
 
 func TestSlowdown(t *testing.T) {
 	f := newFixture(t)
+	f.svc.cfg.BlockAfter = 0 // the waits alone (TestBlock)
 	for range 12 {
 		_, _ = f.login(t, "alice", "wrong password!!")
 	}
@@ -437,6 +439,98 @@ func TestSlowdown(t *testing.T) {
 	_, _ = f.login(t, "nobody", "wrong password!!")
 	if len(f.slept) != 2 || f.slept[0] != f.svc.cfg.FailureDelay || f.slept[1] != f.svc.cfg.FailureDelay {
 		t.Fatalf("after success or an hour: %v", f.slept)
+	}
+}
+
+// From BlockAfter failures of a username on, whatever the client
+// addresses, its next attempts are refused for a while, the right password
+// too, without checking it (pentest of 2026-12-21, F1); the wait doubles
+// with each further failure up to BlockForMax and ends by itself.
+func TestBlock(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	cfg := f.svc.cfg
+	if cfg.BlockAfter != 5 || cfg.BlockFor != time.Minute || cfg.BlockForMax != 15*time.Minute {
+		t.Fatalf("defaults %d %v %v", cfg.BlockAfter, cfg.BlockFor, cfg.BlockForMax)
+	}
+	from := func(i int) Client { return Client{Address: fmt.Sprintf("198.51.100.%d", i), UserAgent: "test"} }
+	for i := range cfg.BlockAfter {
+		if _, _, err := f.svc.Login(ctx, "alice", "wrong password!!", from(i)); !errors.Is(err, ErrInvalidCredentials) {
+			t.Fatalf("failure %d: %v", i+1, err)
+		}
+	}
+	slept := len(f.slept)
+	if _, _, err := f.svc.Login(ctx, "alice", alicePassword, from(99)); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("right password while refused: %v", err)
+	}
+	if len(f.slept) != slept {
+		t.Fatal("a refused attempt waited")
+	}
+	// The username as typed: case and spaces do not get around it.
+	if _, _, err := f.svc.Login(ctx, " ALICE ", alicePassword, from(98)); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("other spelling: %v", err)
+	}
+	// Other usernames are not held.
+	if _, _, err := f.svc.Login(ctx, "bob", "wrong password!!", from(1)); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("other username: %v", err)
+	}
+	// Refused attempts do not lengthen the wait.
+	f.clock = f.clock.Add(cfg.BlockFor - time.Second)
+	_, _, err := f.svc.Login(ctx, "alice", "wrong password!!", from(2))
+	var w *WaitError
+	if !errors.Is(err, ErrRateLimited) || !errors.As(err, &w) || w.Wait != time.Second {
+		t.Fatalf("still refused, one second left: %v %+v", err, w)
+	}
+	f.clock = f.clock.Add(time.Second)
+	// Each further failure doubles the wait, up to BlockForMax.
+	for _, want := range []time.Duration{2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 15 * time.Minute, 15 * time.Minute} {
+		if _, _, err := f.svc.Login(ctx, "alice", "wrong password!!", from(3)); !errors.Is(err, ErrInvalidCredentials) {
+			t.Fatalf("failure after the wait: %v", err)
+		}
+		if d, _ := f.svc.slow.blocked(passwordKey("alice"), f.clock); d != want {
+			t.Fatalf("wait %v, want %v", d, want)
+		}
+		f.clock = f.clock.Add(want)
+	}
+	// However many failures, the wait stays BlockForMax (no overflow).
+	for range 40 {
+		_, _, _ = f.svc.Login(ctx, "alice", "wrong password!!", from(3))
+		if d, _ := f.svc.slow.blocked(passwordKey("alice"), f.clock); d != cfg.BlockForMax {
+			t.Fatalf("wait %v after many failures", d)
+		}
+		f.clock = f.clock.Add(cfg.BlockForMax)
+	}
+	// The right password, once the wait is over, opens and starts again.
+	if _, err := f.login(t, "alice", alicePassword); err != nil {
+		t.Fatalf("after the wait: %v", err)
+	}
+	if _, _, err := f.svc.Login(ctx, "alice", "wrong password!!", from(4)); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("after a success: %v", err)
+	}
+	// A password set since the last failure ends the wait.
+	for range cfg.BlockAfter {
+		_, _, _ = f.svc.Login(ctx, "alice", "wrong password!!", from(8))
+	}
+	f.clock = f.clock.Add(time.Second)
+	if err := f.svc.SetPassword(ctx, f.alice, "another good password"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.svc.Login(ctx, "alice", "another good password", from(9)); err != nil {
+		t.Fatalf("after a reset: %v", err)
+	}
+	// An unknown username is held the same way: the refusal tells nothing.
+	for range cfg.BlockAfter {
+		_, _, _ = f.svc.Login(ctx, "nobody", "wrong password!!", from(5))
+	}
+	if _, _, err := f.svc.Login(ctx, "nobody", "x", from(6)); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("unknown username: %v", err)
+	}
+	// 0 never refuses.
+	f.svc.cfg.BlockAfter = 0
+	for range 10 {
+		if _, _, err := f.svc.Login(ctx, "carol", "wrong password!!", from(7)); !errors.Is(err, ErrInvalidCredentials) {
+			t.Fatalf("BlockAfter 0: %v", err)
+		}
 	}
 }
 

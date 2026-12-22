@@ -439,6 +439,15 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 10000
+            },
+            "loginBlockAfter": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000
+            },
+            "loginBlockMax": {
+              "type": "string",
+              "pattern": "^[0-9]+(m|h)$"
             }
           }
         },

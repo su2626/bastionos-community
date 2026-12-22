@@ -90,7 +90,10 @@ case $mode in
   *) echo "BASTION_TLS_MODE: unknown mode $mode" >&2; exit 1 ;;
 esac
 
-# HSTS once the certificate is one browsers trust.
+# HSTS once the certificate is one browsers trust. The web service sets
+# it too on every answer that came over HTTPS (behind this service or a
+# reverse proxy of the operator); browsers ignore it over a certificate
+# they do not trust.
 hsts=
 [ "$mode" = selfsigned ] || hsts="      middlewares: [hsts]"
 

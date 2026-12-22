@@ -64,6 +64,19 @@ defined() { "${compose[@]}" config --services | grep -x "$1" >/dev/null; }
 # shellcheck source=scripts/backup-passphrase.sh
 . "$root/scripts/backup-passphrase.sh"
 
+# In a bundled high-availability installation PostgreSQL (Patroni) listens on
+# a unix socket under /tmp/bastionos-ha, not the default, and needs the login
+# password. pgx carries the right environment in both cases; the password
+# goes through the environment, never on a command line. (As for backups,
+# see compose-backup.sh.)
+pg_env=()
+if grep -qx 'BASTION_HA_BUNDLED=yes' "$root/deploy/compose/.env" 2>/dev/null; then
+  PGPASSWORD=$(cat "$secrets/postgres_password") || fail "cannot read the PostgreSQL password"
+  export PGPASSWORD
+  pg_env=(-e PGHOST=/tmp/bastionos-ha -e PGPASSWORD)
+fi
+pgx() { "${compose[@]}" exec -T ${pg_env[@]+"${pg_env[@]}"} postgres "$@"; }
+
 [ -d "$in" ] || fail "$in: not a directory"
 [ -s "$in/postgres.dump" ] || fail "$in: postgres.dump missing"
 # secrets.tar.gpg, encrypted with the backup's passphrase; a clear
@@ -185,7 +198,7 @@ fi
 objects=false; bao=false
 [ -s "$in/objects.tar" ] && defined seaweedfs && objects=true
 [ -s "$in/openbao.snap" ] && defined openbao && bao=true
-psql() { "${compose[@]}" exec -T postgres psql -U bastionos -d bastionos -v ON_ERROR_STOP=1 -q "$@"; }
+psql() { pgx psql -U bastionos -d bastionos -v ON_ERROR_STOP=1 -q "$@"; }
 status() { "${compose[@]}" exec -T openbao bao status -format=json 2>/dev/null || true; }
 
 # 3. Secrets: taken from the backup on a machine that has none (otherwise
@@ -254,7 +267,7 @@ if $roles; then
     { print }' "$check/existing" "$check/roles.sql" | psql -X
 fi
 log "PostgreSQL: restoring the dump"
-"${compose[@]}" exec -T postgres pg_restore -U bastionos -d bastionos --exit-on-error --no-owner <"$in/postgres.dump"
+pgx pg_restore -U bastionos -d bastionos --exit-on-error --no-owner <"$in/postgres.dump"
 # The premium modules' databases (ADR-0117), before any module starts and
 # migrates an empty one. A database that already holds tables is refused:
 # it is not empty data.
@@ -265,14 +278,14 @@ for f in "$in"/modules/*.dump; do
     *) fail "$in/modules/$db.dump: not a module database" ;;
   esac
   if [ "$(psql -tAc "select 1 from pg_database where datname = '$db'")" = 1 ]; then
-    [ "$("${compose[@]}" exec -T postgres psql -U bastionos -d "$db" -tAc \
+    [ "$(pgx psql -U bastionos -d "$db" -tAc \
       "select count(*) from information_schema.tables where table_schema not in ('pg_catalog', 'information_schema')")" = 0 ] ||
       fail "the module database $db already holds tables"
   else
     psql -c "CREATE DATABASE $db"
   fi
   log "PostgreSQL: restoring the module database $db"
-  "${compose[@]}" exec -T postgres pg_restore -U bastionos -d "$db" --exit-on-error --no-owner <"$f"
+  pgx pg_restore -U bastionos -d "$db" --exit-on-error --no-owner <"$f"
 done
 
 # 7. OpenBao: a new one is initialized (its root token lives only in this

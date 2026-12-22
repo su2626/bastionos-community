@@ -159,7 +159,7 @@ export const THEME_SURFACES: Partial<Record<UITheme, ThemeSurfaces>> = {
   slate: { skin: 'console', bg: '#0f1216', fg: '#d5dbe3', ink: '#06101f', hi: '#7fb2ff', surfaces: ['#0f1216', '#151a20', '#18202a'] },
   phosphor: { skin: 'console', bg: '#070b08', fg: '#bfe9c7', ink: '#03120a', hi: '#5fe08a', surfaces: ['#070b08', '#0d140f', '#0f1a12'] },
   paper: { skin: 'console', bg: '#f4f1e8', fg: '#1d1c18', ink: '#f4f1e8', hi: '#1d1c18', surfaces: ['#f4f1e8', '#ebe7db', '#e7e2d4'] },
-  classic: { skin: 'classic', bg: '#f1eee6', fg: '#1d1c18', ink: '#fbfaf6', hi: '#e8a53a', surfaces: ['#f1eee6', '#fbfaf6', '#f3eddf', '#efebe0', '#f6f3ec'] },
+  classic: { skin: 'classic', bg: '#f1eee6', fg: '#1d1c18', ink: '#fbfaf6', hi: '#e8a53a', surfaces: ['#f1eee6', '#fbfaf6', '#f3eddf', '#efebe0', '#e8e4d8'] },
   'classic-dark': { skin: 'classic', bg: '#0c0c0b', fg: '#dcd8cc', ink: '#121006', hi: '#e8a53a', surfaces: ['#0c0c0b', '#131311', '#1b1a17', '#191815', '#0f0f0d'] },
 };
 

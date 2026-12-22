@@ -8,6 +8,7 @@
 import * as D from './data';
 import * as E from './enterprise';
 import { findOperation, synth, uuid } from './synth';
+import { LANGS, type Lang } from '../lib/i18n';
 
 interface Req {
   method: string;
@@ -18,13 +19,14 @@ interface Req {
 }
 type Handler = (r: Req) => unknown;
 
-export const demoLang = (): 'fr' | 'en' => {
+export const demoLang = (): Lang => {
   try {
     const asked = new URLSearchParams(location.search).get('lang');
     // The website's language, kept for the next visits and reloads.
     if (asked) localStorage.setItem('bastionos.demo.lang', asked);
     const l = asked ?? localStorage.getItem('bastionos.demo.lang') ?? navigator.language;
-    return l.toLowerCase().startsWith('fr') ? 'fr' : 'en';
+    const base = l.toLowerCase().slice(0, 2);
+    return (LANGS as readonly string[]).includes(base) ? (base as Lang) : 'en';
   } catch {
     return 'en';
   }
@@ -76,10 +78,15 @@ function problem(status: number, code: string, title: string): Response {
 }
 
 const lang = demoLang();
-const banner =
-  lang === 'fr'
-    ? 'Démonstration : données fictives, tout se passe dans votre navigateur. Aucune connexion n’est réelle.'
-    : 'Demo: fictitious data, everything runs in your browser. No connection is real.';
+const BANNERS: Record<Lang, string> = {
+  fr: 'Démonstration : données fictives, tout se passe dans votre navigateur. Aucune connexion n’est réelle.',
+  en: 'Demo: fictitious data, everything runs in your browser. No connection is real.',
+  de: 'Demo: fiktive Daten, alles läuft in Ihrem Browser. Keine Verbindung ist echt.',
+  it: 'Demo: dati fittizi, tutto avviene nel vostro browser. Nessuna connessione è reale.',
+  es: 'Demostración: datos ficticios, todo ocurre en su navegador. Ninguna conexión es real.',
+  pt: 'Demonstração: dados fictícios, tudo acontece no seu navegador. Nenhuma ligação é real.',
+};
+const banner = BANNERS[lang];
 
 /** Who holds which role in the demo organization (one user or one group each). */
 const BINDINGS: { role: string; user_id?: string; group_id?: string }[] = [

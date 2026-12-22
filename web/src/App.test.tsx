@@ -89,7 +89,7 @@ describe('preferences', () => {
     // The side menu shows the open space (the workspace by default) and the settings.
     const menu = screen.getByRole('navigation', { name: 'navigation de la console' });
     expect(menu).toHaveClass('cside');
-    expect(within(menu).getAllByRole('link').map((a) => a.textContent)).toEqual([
+    expect(within(menu).getAllByRole('link').map((a) => a.querySelector('.lb')?.textContent)).toEqual([
       'Mes accès',
       'Terminal web',
       'Bases de données',

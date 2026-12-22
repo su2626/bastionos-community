@@ -39,6 +39,10 @@ LABEL org.opencontainers.image.title="bastionos-web-browser" \
       org.opencontainers.image.licenses="AGPL-3.0-only"
 # Chromium from Debian's security updates, Xvnc, and fonts for the pages of
 # Western and Asian interfaces. No shell tools beyond the base image's.
+# The day of the build: a new day runs the package step again instead of
+# reusing the layer cache of the runner, so a security update of the
+# distribution reaches the image (scripts/ci/build-images.sh).
+ARG PACKAGES_DATE=unset
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       chromium tigervnc-standalone-server ca-certificates \

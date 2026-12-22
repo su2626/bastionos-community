@@ -252,6 +252,10 @@ spec:
               value: {{ .maxLifetime | default "12h" | quote }}
             - name: BASTION_LOGIN_ATTEMPTS_PER_MINUTE
               value: {{ .loginAttemptsPerMinute | default 20 | quote }}
+            - name: BASTION_LOGIN_BLOCK_AFTER
+              value: {{ if hasKey . "loginBlockAfter" }}{{ .loginBlockAfter | quote }}{{ else }}"5"{{ end }}
+            - name: BASTION_LOGIN_BLOCK_MAX
+              value: {{ .loginBlockMax | default "15m" | quote }}
             {{- end }}
             - name: BASTION_SSH_PUBLIC_HOST
               value: {{ $.Values.sshGateway.service.publicHost | default "" | quote }}

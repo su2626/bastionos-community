@@ -78,6 +78,24 @@ on by default for everyone (ADR-0089), is what keeps a guessed password
 from opening a session. `failed_attempts` still counts failures for the
 record; `locked_until` is no longer set, and a lock left by an earlier
 version is ignored and cleared at the next failure.
+Amended 2026-12-21 (pentest of the 3-host installation, finding F1: no
+refusal after many wrong passwords; the slowdown alone, per request,
+let guesses sent in parallel or from many addresses go on): from the 5th
+failed login of a username, whatever the client addresses, its next
+attempts are refused with `429` for 1 minute, doubled by each further
+failure, at most 15 minutes. A refused attempt is answered at once, checks
+no password (not even the right one, so the refusal tells nothing) and
+counts nothing, so it cannot lengthen the wait. Like the slowdown, it is
+kept per username as typed and per replica, whether or not the account
+exists, and is forgotten after a success or an hour without failure.
+This is a wait, not a lock: it ends by itself, sign-in by security key or
+single sign-on is not held, and no administrator action is needed; a
+password set after the last failure (a reset, or the break-glass command)
+ends it at once. A
+known username can be held this way by someone who keeps failing; the
+wait is bounded at 15 minutes for that reason. Set by
+`BASTION_LOGIN_BLOCK_AFTER` (0 turns it off) and `BASTION_LOGIN_BLOCK_MAX`
+(Helm `controlplane.session.loginBlockAfter`, `loginBlockMax`).
 
 **Sessions.** A login creates a row in `sessions` and sets the cookie
 `__Host-bastionos_session` (HttpOnly, Secure, SameSite=Strict, Path=/,

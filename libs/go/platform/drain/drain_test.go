@@ -54,8 +54,14 @@ func TestDrainRefusesNewConnectionsAndWaitsForOpenOnes(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Accept still waiting after Drain")
 	}
-	if _, err := net.DialTimeout("tcp", raw.Addr().String(), time.Second); err == nil {
-		t.Fatal("a new connection was accepted while draining")
+	// The closed listener frees its port, which another test running at the
+	// same time may take: a dial that connects proves nothing, so what is
+	// checked is that the gate took no new connection.
+	if c, err := net.DialTimeout("tcp", raw.Addr().String(), time.Second); err == nil {
+		_ = c.Close()
+	}
+	if g.Open() != 2 {
+		t.Fatalf("open %d while draining, want 2: a new connection was taken", g.Open())
 	}
 	select {
 	case n := <-drained:

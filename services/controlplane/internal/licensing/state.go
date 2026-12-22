@@ -220,7 +220,17 @@ func inspection(reg *license.TrustRegistry, v *license.Verified) *license.Inspec
 // start: the next State ends it only if the seats now suffice. An expired license, one bound to
 // another installation, or an older registry than one already accepted is
 // refused with a *RefusedError. The import is audited.
+//
+// licenseDoc may be the file a license is delivered in, which carries a
+// registry too (control center ADR-0011): its registry is used unless
+// registryDoc is given. Both are verified as if imported apart.
 func (s *Store) Import(ctx context.Context, by uuid.UUID, licenseDoc, registryDoc []byte) (State, error) {
+	if lic, reg, ok := license.SplitBundle(licenseDoc); ok {
+		licenseDoc = lic
+		if registryDoc == nil {
+			registryDoc = reg
+		}
+	}
 	now := s.now()
 	err := s.db.InOrg(ctx, store.SystemOrgID, func(tx pgx.Tx) error {
 		r, err := scanRow(tx.QueryRow(ctx, `SELECT `+rowColumns+` FROM installation_license WHERE id = 1 FOR UPDATE`))

@@ -257,6 +257,11 @@ export function HypervisorImport({ org, onClose }: { org: string; onClose: () =>
             <div className="full sec">
               <b>{t('hv.found', { n: machines.length })}</b>
             </div>
+            {machines.length === 0 && (
+              <p className="full f callout" role="status">
+                {t(`hv.empty.${kind}` as Key)}
+              </p>
+            )}
             <label htmlFor="hv-node" className="d">
               {t('assets.node')}
             </label>

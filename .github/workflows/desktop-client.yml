@@ -122,6 +122,12 @@ jobs:
           fi
           echo "version=$(node -p 'require("./src-tauri/tauri.conf.json").version')" >> "$GITHUB_OUTPUT"
       - name: build
+        env:
+          # linuxdeploy's bundled strip cannot read the sections of current
+          # toolchains and makes the AppImage step fail; the binary is
+          # already stripped by the release profile.
+          NO_STRIP: "true"
+          APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
           npm ci --no-audit --no-fund
           args=(--bundles "${{ matrix.bundles }}" --ci)

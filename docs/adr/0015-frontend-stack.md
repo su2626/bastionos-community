@@ -30,8 +30,9 @@
   enough, and keeps the validated look.
 - Two layouts (product owner, 2026-11-18): besides the console layout
   ("Mix 1"), a classic layout (top bar, grouped side menu, breadcrumb,
-  Barlow self-hosted, IBM Plex Sans until 2026-11-24 and Inter until
-  2026-11-19; the console's amber colours, dark or light, since 2026-11-24) for customers who expect a conventional bastion
+  IBM Plex Mono and the console's identity since 2026-12-21; Barlow
+  until then, IBM Plex Sans until 2026-11-24 and Inter until 2026-11-19;
+  the console's amber colours, dark or light, since 2026-11-24) for customers who expect a conventional bastion
   console. It is chosen with the interface theme (`classic`,
   `classic-dark`) rather than a separate preference, so it needs no schema
   change; the pages are shared and only the frame and a stylesheet differ.

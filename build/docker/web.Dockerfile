@@ -22,6 +22,10 @@ LABEL org.opencontainers.image.title="bastionos-web" \
 # critical finding left. This runs before the console is copied: the
 # package ships its own /usr/share/nginx/html/index.html.
 USER root
+# The day of the build: a new day runs the package step again instead of
+# reusing the layer cache of the runner, so a security update of the
+# distribution reaches the image (scripts/ci/build-images.sh).
+ARG PACKAGES_DATE=unset
 RUN echo "@nginx https://nginx.org/packages/alpine/v$(cut -d. -f1,2 /etc/alpine-release)/main" >> /etc/apk/repositories \
  && apk add --no-cache --upgrade nginx@nginx \
  && apk upgrade --no-cache \

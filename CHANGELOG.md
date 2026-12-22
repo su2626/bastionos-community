@@ -10,6 +10,91 @@ How to cut a version: [docs/deployment/RELEASING.md](docs/deployment/RELEASING.m
 
 ## [Unreleased]
 
+## [1.6.2] - 2026-12-21
+
+Fixes found by running 1.6.1 in high availability on three hosts and by
+its penetration test, the console in six languages and the new Classic
+look. Upgrade with `sudo bastionos upgrade 1.6.2` (no database
+migration).
+
+### Security
+- Sign-in: from the 5th failed login of a username, from any address, its
+  next attempts are refused (`429`, the wait in `Retry-After`) for 1
+  minute, doubled by each further failure, at most 15 minutes. Until now
+  only a slowdown applied, which guesses sent in parallel or from many
+  addresses got around. The account
+  is never locked: the wait ends by itself and sign-in by security key or
+  single sign-on is not held. `BASTION_LOGIN_BLOCK_AFTER` (0 turns it off)
+  and `BASTION_LOGIN_BLOCK_MAX` (ADR-0019 amended).
+- Console: the web service now sends `Strict-Transport-Security` on every
+  answer that reached the browser over HTTPS, whether through BastionOS's
+  own TLS or a reverse proxy of the operator (named by
+  `X-Forwarded-Proto`). Behind a reverse proxy the console had none.
+
+### Added
+- Console in German, Italian, Spanish and Portuguese, next to English and
+  French: the six languages of the website.
+- License: the file of the customer portal, `{"license": ..., "registry":
+  ...}`, imports in one go (console, API and `controlplane license
+  import`), even pasted whole in the license field; `license inspect`
+  reads its registry without `--registry`. The registry is still checked
+  against the embedded roots.
+- High availability: `sudo bastionos ha firewall` closes the replication
+  ports (etcd, Patroni, OpenBao, SeaweedFS, the gateways' peer port) to the
+  rest of the network, keeping them open only to the peers, this host and
+  the local Docker networks. The ports already carry mutual TLS, so this is
+  defence in depth. Every `bastionos apply` of an everything-included host
+  sets it, the witness's too (it was left open where nobody ran the
+  command); `sudo bastionos ha firewall off` keeps it off on a host.
+
+### Changed
+- Console, classic layout (light and dark): redrawn in the console's
+  identity. IBM Plex Mono everywhere, a thin amber status bar, a side menu
+  with each page's code and name and the spaces in reverse video, the open
+  page and the selected row in amber, titles in spaced capitals, ruled
+  tables. Barlow is no longer shipped.
+
+### Fixed
+- Console: the Spanish and Portuguese words for taking part in a shared
+  session no longer use a term the public repository refuses (it stopped
+  the first publication of 1.6.2, which was tagged again with this fix).
+  Every pull request now runs the public repository's checks.
+- High availability: a host joining from the console could not fetch the
+  Enterprise archive on a fresh machine (the OpenBao identity folders did
+  not exist yet), so the join stopped; they are now created first.
+- Desktop client: the Windows build could not check out the code (a file
+  named `nul.go`, a reserved name on Windows) and the AppImage failed in
+  linuxdeploy; both installers build again.
+- Documentation: restoring a high-availability installation of three
+  machines (BACKUP-RESTORE.md): etcd is started on the first host before
+  the restore, then the other hosts join with `bastionos apply`.
+- High availability: the keepalived container could not carry the virtual
+  IP. keepalived writes runtime state across `/run`, but the container
+  mounted only `/run/keepalived` writable on an otherwise read-only root, so
+  it exited at start; `/run` is now a writable tmpfs. The launcher also
+  recreates its runtime directory and clears any stale pid files, which
+  keepalived would otherwise read as a daemon already running.
+- High availability: on a fresh installation the `ha-vip` volume stayed
+  owned by root, so the (non-root) control plane could not write
+  `keepalived.conf` and the virtual IP never came up. A short-lived step
+  now sets the volume's owner before the control plane starts.
+- Installer (reverse-proxy mode): the install asks for the reverse proxy's
+  address and records it in `BASTION_TRUSTED_PROXIES`, so the audit and the
+  source rules see the real client, not the proxy; the closing summary no
+  longer runs the label into the value ("Reverse proxy vershttp://…") and no
+  longer shows the public hostname as the proxy's target.
+- Hypervisor import: when the hypervisor returns no machine, the preview now
+  explains it (often a Proxmox token that cannot see the VMs under Privilege
+  Separation, rather than an empty inventory) instead of showing an empty
+  list silently, and the control plane logs the empty read.
+- High availability: `bastionos backup` and `bastionos restore` reach
+  PostgreSQL again in a bundled HA installation. Patroni runs it on a socket
+  under `/tmp/bastionos-ha`, not the default path, and the connection needs
+  the login password; both now use them (the password through the
+  environment, never a command line). The backup also fails clearly on a
+  database connection error instead of silently skipping the module
+  databases and recording the migration version as unknown.
+
 ## [1.6.1] - 2026-12-20
 
 Security fixes found by the audit and the penetration test of 1.6.0,

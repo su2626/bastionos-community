@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Lefeuvre IT Systems
 
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { type ReactNode } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { useT } from '../lib/i18n';
 import { itemOfPath, SETTINGS, useNav, type IconName, type NavItem, type NavSpace, type SpaceId } from '../lib/nav';
@@ -108,7 +108,9 @@ function SideMenu() {
       <div className="cfoot">
         <MenuLink item={SETTINGS} collapsed={collapsed} />
         <button type="button" className="cfold" aria-expanded={!collapsed} title={`${t(collapsed ? 'nav.expand' : 'nav.collapse')} · g m`} onClick={toggle}>
-          <Icon d={ICONS[collapsed ? 'unfold' : 'fold']} />
+          <b className="code" aria-hidden="true">
+            {collapsed ? '››' : '‹‹'}
+          </b>
           {collapsed ? <span className="sr-only">{t('nav.expand')}</span> : t('nav.collapse')}
         </button>
       </div>
@@ -126,8 +128,10 @@ function MenuLink({ item, collapsed }: { item: NavItem; collapsed: boolean }) {
       {...(collapsed ? { 'aria-label': label, title: label } : {})}
       {...(item.newTab ? { target: '_blank', rel: 'noopener', title: `${label} · ${t('terminal.newTab')}` } : {})}
     >
-      <Icon d={ICONS[item.icon]} />
-      {!collapsed && label}
+      <b className="code" aria-hidden="true">
+        {item.code}
+      </b>
+      {!collapsed && <span className="lb">{label}</span>}
       {item.count && (
         <span className="nc num" aria-label={t('nav.waiting', { n: item.count })}>
           {item.count}
@@ -137,79 +141,34 @@ function MenuLink({ item, collapsed }: { item: NavItem; collapsed: boolean }) {
   );
 }
 
-/** The space selector, on top of the menu: the open space, the others in a list. */
+/**
+ * The space selector, on top of the menu: one segment per space, the open
+ * one in reverse video, as on the console's rail.
+ */
 function SpaceSwitch({ spaces, space, collapsed, onOpen }: { spaces: NavSpace[]; space: NavSpace; collapsed: boolean; onOpen: (id: SpaceId) => void }) {
   const t = useT();
-  const [shown, setShown] = useState(false);
-  const box = useRef<HTMLDivElement>(null);
-  const listId = useId();
-  useEffect(() => {
-    if (!shown) return;
-    const away = (e: MouseEvent) => {
-      if (box.current && !box.current.contains(e.target as Node)) setShown(false);
-    };
-    document.addEventListener('mousedown', away);
-    return () => {
-      document.removeEventListener('mousedown', away);
-    };
-  }, [shown]);
   if (spaces.length < 2)
     return collapsed ? null : (
       <div className="cspace one">
-        <Icon d={ICONS[space.icon]} />
         <span>{t(space.title)}</span>
       </div>
     );
   return (
-    <div
-      className="cspace-box"
-      ref={box}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape' && shown) {
-          e.stopPropagation();
-          setShown(false);
-          box.current?.querySelector('button')?.focus();
-        }
-      }}
-    >
-      <button
-        type="button"
-        className="cspace"
-        aria-haspopup="true"
-        aria-expanded={shown}
-        aria-controls={listId}
-        title={collapsed ? `${t('nav.switch')} · ${t(space.title)}` : t('nav.switch')}
-        onClick={() => {
-          setShown(!shown);
-        }}
-      >
-        <Icon d={ICONS[space.icon]} />
-        {collapsed ? <span className="sr-only">{t(space.title)}</span> : <span>{t(space.title)}</span>}
-        {!collapsed && <Icon d={ICONS.chev} />}
-      </button>
-      {shown && (
-        <ul className="cspaces" id={listId} aria-label={t('nav.spaces')}>
-          {spaces.map((s, i) => (
-            <li key={s.id}>
-              <button
-                type="button"
-                aria-current={s.id === space.id ? 'true' : undefined}
-                onClick={() => {
-                  setShown(false);
-                  onOpen(s.id);
-                }}
-              >
-                <Icon d={ICONS[s.icon]} />
-                <span className="n">
-                  <b>{t(s.title)}</b>
-                  <span>{t(s.hint)}</span>
-                </span>
-                <kbd>g {i + 1}</kbd>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
+    <div className="cspaces" role="group" aria-label={t('nav.spaces')}>
+      {spaces.map((s, i) => (
+        <button
+          key={s.id}
+          type="button"
+          aria-pressed={s.id === space.id}
+          aria-label={t(s.title)}
+          title={`${t(s.title)} · g ${String(i + 1)}`}
+          onClick={() => {
+            onOpen(s.id);
+          }}
+        >
+          {collapsed ? s.code : t(s.title).split(' ').pop()}
+        </button>
+      ))}
     </div>
   );
 }

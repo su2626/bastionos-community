@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lefeuvre IT Systems
 
 import { useEffect, useState } from 'react';
-import { useLang } from '../lib/i18n';
+import { dateTag, useLang } from '../lib/i18n';
 
 /** The current time, refreshed every second. */
 export function Clock() {
@@ -16,7 +16,7 @@ export function Clock() {
       clearInterval(id);
     };
   }, []);
-  const tag = lang === 'fr' ? 'fr-FR' : 'en-GB';
+  const tag = dateTag(lang);
   return (
     <time dateTime={now.toISOString()}>
       {now.toLocaleDateString(tag, { day: '2-digit', month: '2-digit' })} {now.toLocaleTimeString(tag)}

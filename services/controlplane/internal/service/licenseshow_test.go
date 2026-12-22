@@ -99,11 +99,16 @@ func TestLicenseShow(t *testing.T) {
 	if code, _ := imp("", "a", "b"); code != 2 {
 		t.Fatalf("two arguments: %d", code)
 	}
-	if code, _ := imp("not json"); code != 2 {
-		t.Fatalf("not JSON: %d", code)
+	if code, _ := imp("  \n"); code != 2 {
+		t.Fatalf("empty: %d", code)
 	}
-	if code, _ := imp(`{"registry":"x"}`); code != 2 {
-		t.Fatalf("no license: %d", code)
+	// Anything else is a license, bare or in a bundle, that the
+	// verification refuses.
+	if code, msg := imp("not json"); code != 1 || !strings.Contains(msg, "refused") {
+		t.Fatalf("not JSON: %d %q", code, msg)
+	}
+	if code, msg := imp(`{"registry":"x"}`); code != 1 || !strings.Contains(msg, "refused") {
+		t.Fatalf("no license: %d %q", code, msg)
 	}
 	if code, msg := imp(`{"license":"{\"payload\":\"x\",\"signature\":\"y\"}"}`); code != 1 || !strings.Contains(msg, "refused") {
 		t.Fatalf("an unsigned license: %d %q", code, msg)

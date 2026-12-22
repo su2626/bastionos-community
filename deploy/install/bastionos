@@ -67,6 +67,9 @@ set -euo pipefail
 
 BASTION_HOME=${BASTION_HOME:-$(cd "$(dirname "$(readlink -f "$0")")" && pwd)}
 COMPOSE_DIR="$BASTION_HOME/deploy/compose"
+# Set by bastionos ha firewall off on this host; not in .env, which the
+# hosts that join receive (ha_publish).
+HA_FIREWALL_OFF="$BASTION_HOME/.ha-firewall-off"
 SECRETS="$COMPOSE_DIR/.secrets"
 ENV_FILE="$COMPOSE_DIR/.env"
 # The registry login stays in BASTION_HOME, away from the user's own Docker
@@ -513,6 +516,16 @@ address_questions() {
     case $BASTION_PUBLIC_URL in https://*|http://localhost*|http://127.0.0.1*) ;; http://*) warn "$(t "without https://, sign-in works only from this host" "sans https://, la connexion ne marche que depuis cette machine")" ;; *) die "URL ?" ;; esac
     ask BASTION_BIND_ADDR "$(t "Host address the ports listen on (0.0.0.0: every interface)" "Adresse d'écoute des ports (0.0.0.0 : toutes les interfaces)")" 0.0.0.0
     ask BASTION_WEB_PORT "$(t "Console port (the reverse proxy's target)" "Port de la console (cible du reverse proxy)")" 8081
+    # The reverse proxy's address, trusted for X-Forwarded-For (ADR-0096):
+    # without it, sign-in limits, source rules and the audit see the proxy
+    # instead of the real client. Addresses or CIDRs, comma-separated.
+    ask BASTION_TRUSTED_PROXIES "$(t "Reverse proxy address(es), comma-separated (so the user's real IP is logged, not the proxy)" "Adresse(s) du reverse proxy, séparées par des virgules (pour journaliser l'IP réelle de l'utilisateur, pas le proxy)")" ""
+    if [ -n "$BASTION_TRUSTED_PROXIES" ]; then
+      printf '%s\n' "$BASTION_TRUSTED_PROXIES" | grep -Eq '^[0-9A-Za-z._:/-]+(,[0-9A-Za-z._:/-]+)*$' ||
+        die "$(t "reverse proxy address(es): IPs or CIDRs, comma-separated" "adresse(s) du reverse proxy : IP ou CIDR, séparées par des virgules")"
+    else
+      warn "$(t "no reverse proxy address given: the audit and the source rules will see the proxy, not the user. Set BASTION_TRUSTED_PROXIES in .env and run bastionos apply to fix it later." "aucune adresse de reverse proxy donnée : l'audit et les règles de source verront le proxy, pas l'utilisateur. Renseignez BASTION_TRUSTED_PROXIES dans .env puis bastionos apply pour corriger plus tard.")"
+    fi
   else
     ask BASTION_HTTPS_PORT "$(t "HTTPS port" "Port HTTPS")" 443
     if [ "$BASTION_TLS_MODE" = letsencrypt ]; then
@@ -754,6 +767,10 @@ write_env() {
       echo "BASTION_TLS_ACME_EMAIL=${BASTION_TLS_ACME_EMAIL:-}"
       echo "BASTION_TLS_DNS_PROVIDER=${BASTION_TLS_DNS_PROVIDER:-}"
       echo "BASTION_TLS_ACME_CA_SERVER=${BASTION_TLS_ACME_CA_SERVER:-}"
+    elif [ -n "${BASTION_TRUSTED_PROXIES:-}" ]; then
+      echo "# The operator's reverse proxy, trusted for X-Forwarded-For (ADR-0096):"
+      echo "# without it the audit and the source rules would see the proxy."
+      echo "BASTION_TRUSTED_PROXIES=$BASTION_TRUSTED_PROXIES"
     fi
     echo
     echo "# Installer choices."
@@ -921,12 +938,13 @@ EOF
 }
 
 tls_summary() {
-  local host=$1
+  # %-16s then a literal space: the field never swallows the value, even
+  # when the label is longer than the column ("Reverse proxy vers").
   case $(envget BASTION_TLS_MODE) in
-    letsencrypt|letsencrypt-dns) printf '%-17s%s' HTTPS "$(t "Let's Encrypt, renewed automatically" "Let's Encrypt, renouvelé automatiquement")" ;;
-    files) printf '%-17s%s' HTTPS "$(t "your certificate (replace it with: bastionos certificate <crt> <key>)" "votre certificat (à remplacer par : bastionos certificate <crt> <key>)")" ;;
-    selfsigned) printf '%-17s%s' HTTPS "$(t "self-signed, SHA-256" "autosigné, SHA-256") $(tls_fingerprint)" ;;
-    *) printf '%-17s%s' "$(t "Reverse proxy to" "Reverse proxy vers")" "http://$host:$(envget BASTION_WEB_PORT)  ($(t "WebSockets on" "WebSockets sur") /terminal/ws, /sql/ws)" ;;
+    letsencrypt|letsencrypt-dns) printf '%-16s %s' HTTPS "$(t "Let's Encrypt, renewed automatically" "Let's Encrypt, renouvelé automatiquement")" ;;
+    files) printf '%-16s %s' HTTPS "$(t "your certificate (replace it with: bastionos certificate <crt> <key>)" "votre certificat (à remplacer par : bastionos certificate <crt> <key>)")" ;;
+    selfsigned) printf '%-16s %s' HTTPS "$(t "self-signed, SHA-256" "autosigné, SHA-256") $(tls_fingerprint)" ;;
+    *) printf '%-16s %s' "$(t "Reverse proxy" "Reverse proxy")" "$(t "point it at this host, port" "pointez-le vers cette machine, port") $(envget BASTION_WEB_PORT) (http; WebSockets /terminal/ws, /sql/ws)" ;;
   esac
 }
 
@@ -1000,6 +1018,7 @@ cmd_apply() {
   start_stack
   enterprise_modules_sync
   ha_publish
+  ha_firewall_auto
   link_command
 }
 
@@ -1049,6 +1068,12 @@ cmd_join_finish() {
     local files
     files="$(compose_files "$(envget BASTION_INSTALL_OPENBAO)" "$(envget BASTION_INSTALL_PREMIUM)" "$(envget BASTION_INSTALL_DEMOS)" "$(envget BASTION_TLS_MODE)" community no):compose.ha-hosts.yaml"
     step "$(t "Enterprise archive $ver" "Archive Enterprise $ver")"
+    # The archive is fetched by running the control plane on its own
+    # (--no-deps), before the stack's openbao-bootstrap has populated the
+    # openbao-identities volume. Compose refuses the control plane's
+    # subpath mount of that volume when the directory is not there yet, so
+    # create the (empty) per-service directories first.
+    COMPOSE_FILE=$files ensure_identities_dirs
     COMPOSE_FILE=$files enterprise_fetch "$ver" "" ||
       die "$(t "no Enterprise archive: run bastionos join-finish again once the Control Center answers" "pas d'archive Enterprise : relancez bastionos join-finish quand le Control Center répond")"
     step "$(t "Loading the Enterprise images" "Chargement des images Enterprise")"
@@ -1173,6 +1198,20 @@ ENTERPRISE_DIR= ENTERPRISE_ARCHIVE= ENTERPRISE_IMAGE= ENTERPRISE_ID= ENTERPRISE_
 
 # enterprise_fetch VERSION [BUNDLE]: downloads (or takes from BUNDLE) and
 # verifies the archive of VERSION.
+# ensure_identities_dirs creates the per-service subdirectories of the
+# openbao-identities volume, each owned by the service's uid. A `compose
+# run` of a service that mounts one as a subpath (volume.subpath) needs the
+# directory to exist already; on a host joining from the console the control
+# plane is run (to fetch the Enterprise archive) before openbao-bootstrap
+# has created them. Empty directories are enough for the fetch; the bootstrap
+# fills and re-locks them at the next apply. Best effort: the fetch reports
+# the real error if it still cannot start. Uses openbao-bootstrap's image,
+# which mounts the volume and runs a shell as root.
+ensure_identities_dirs() {
+  compose run --rm --no-deps -T --user 0:0 --entrypoint /bin/sh openbao-bootstrap -c \
+    'for c in controlplane ssh-gateway db-gateway; do mkdir -p "/identities/$c" && chown 65532:65532 "/identities/$c" && chmod 0500 "/identities/$c"; done' >/dev/null 2>&1 || true
+}
+
 enterprise_fetch() {
   local ver=$1 bundle=${2:-} out line name id cc user v run
   # The files are written as this user: root in the container is this user
@@ -1518,6 +1557,7 @@ ha_joined_env() {
 # ha_witness_start: the witness's etcd and OpenBao, nothing else.
 ha_witness_start() {
   envset COMPOSE_FILE compose.ha-witness.yaml
+  ha_bundled_env
   ha_local_files
   step "$(t "Witness of the replicated services" "Témoin des services répliqués")"
   if [ -z "${BASTION_INSTALL_NO_PULL:-}" ] && ! airgap; then
@@ -1526,6 +1566,7 @@ ha_witness_start() {
   compose_loud up -d --no-build --remove-orphans --wait --wait-timeout "${BASTION_INSTALL_WAIT:-900}" ||
     die "$(t "the witness did not join: bastionos logs etcd openbao" "le témoin n'a pas rejoint : bastionos logs etcd openbao")"
   say "${G}$(t "witness running: etcd and OpenBao joined the full hosts" "témoin en marche : etcd et OpenBao ont rejoint les machines complètes")$N"
+  ha_firewall_auto
   link_command
 }
 
@@ -1533,9 +1574,17 @@ ha_witness_start() {
 # witness. The data stay: the bundled PostgreSQL, OpenBao and SeaweedFS of
 # this host become the first members.
 cmd_ha() {
-  local sub=${1:-} me other wit n
-  [ "$sub" = init ] || die "bastionos ha init NAME=ADDRESS NAME=ADDRESS NAME=ADDRESS"
-  shift
+  local sub=${1:-}
+  shift 2>/dev/null || true
+  case $sub in
+    init) ha_init "$@" ;;
+    firewall) ha_firewall "$@" ;;
+    *) die "$(t "bastionos ha init NAME=ADDRESS NAME=ADDRESS NAME=ADDRESS | bastionos ha firewall" "bastionos ha init NOM=ADRESSE NOM=ADRESSE NOM=ADRESSE | bastionos ha firewall")" ;;
+  esac
+}
+
+ha_init() {
+  local me other wit n
   [ $# -eq 3 ] || die "$(t "bastionos ha init THIS=ADDRESS OTHER=ADDRESS WITNESS=ADDRESS (this host, the other full host, the witness)" "bastionos ha init CETTE=ADRESSE AUTRE=ADRESSE TÉMOIN=ADRESSE (cette machine, l'autre machine complète, le témoin)")"
   need_installed
   check_prerequisites
@@ -1585,7 +1634,134 @@ cmd_ha() {
   step "$(t "Stopping, then starting with the replicated services" "Arrêt, puis démarrage avec les services répliqués")"
   compose_loud down --remove-orphans
   cmd_apply
-  say "$(t "Next: in the console (Administration, High availability), add host ${other%%=*} (full), then ${wit%%=*} (witness), and paste each command on its machine. Open between the three hosts only: 2379, 2380, 8200, 8201; and between the full hosts: 5432, 8008, 8444, 8888, 18888." "Ensuite : dans la console (Administration, Haute disponibilité), ajoutez la machine ${other%%=*} (complète), puis ${wit%%=*} (témoin), et collez chaque commande sur sa machine. Ouvrez entre les trois machines seulement : 2379, 2380, 8200, 8201 ; et entre les machines complètes : 5432, 8008, 8444, 8888, 18888.")"
+  say "$(t "Next: in the console (Administration, High availability), add host ${other%%=*} (full), then ${wit%%=*} (witness), and paste each command on its machine." "Ensuite : dans la console (Administration, Haute disponibilité), ajoutez la machine ${other%%=*} (complète), puis ${wit%%=*} (témoin), et collez chaque commande sur sa machine.")"
+}
+
+# ha_firewall limits the replication ports to the cluster. The ports carry
+# mutual TLS with the internal CA, so an outsider cannot authenticate, but
+# they should not be open to the whole network: this installs an isolated
+# nftables table (inet bastionos_ha) that drops the replication ports except
+# from the peers, this host and the local Docker networks (so the control
+# plane and the gateways still reach the host-network etcd/OpenBao). Remove
+# it with: sudo nft delete table inet bastionos_ha. Meant for a dedicated HA
+# host; it touches only these ports and no other traffic.
+#
+# Every bastionos apply of an everything-included host sets it, the
+# witness's too (pentest of 2026-12-21, finding F3: the witness, where no
+# one ran the command, left etcd open to the network): see
+# ha_firewall_auto. bastionos ha firewall off turns that off for the host.
+ha_firewall() {
+  if [ "${1:-}" = off ]; then ha_firewall_off; return; fi
+  need_installed
+  [ "$(id -u)" = 0 ] || die "$(t "run as root: sudo bastionos ha firewall" "lancez en root : sudo bastionos ha firewall")"
+  command -v nft >/dev/null 2>&1 || die "$(t "nft (nftables) not found: install nftables, or open the ports to the peers only by hand" "nft (nftables) introuvable : installez nftables, ou ouvrez les ports aux seuls pairs à la main")"
+  local self full witness allips bridges selfaddrs clusterset fullset ruleset
+  self=$(envget BASTION_HA_ADDRESS)
+  full=$(envget BASTION_HA_FULL_ADDRESSES)
+  witness=$(envget BASTION_HA_WITNESS)
+  [ -n "$self" ] || die "$(t "this host is not in a highly available installation" "cette machine n'est pas dans une installation en haute disponibilité")"
+  [ -n "$full" ] || die "$(t "the full hosts are not known yet: run bastionos ha init, or join the cluster, first" "les machines complètes ne sont pas encore connues : lancez bastionos ha init, ou rejoignez le cluster, d'abord")"
+  allips="$full"
+  [ -n "$witness" ] && allips="$allips,${witness#*=}"
+  # The Docker networks, so container-to-host-service traffic is kept.
+  bridges=$(docker network inspect $(docker network ls -q) \
+    --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}' 2>/dev/null \
+    | tr ' ' '\n' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/' | sort -u | paste -sd, -)
+  selfaddrs="127.0.0.0/8,$self"
+  clusterset=$(printf '%s' "$allips${bridges:+,$bridges},$selfaddrs")
+  fullset=$(printf '%s' "$full${bridges:+,$bridges},$selfaddrs")
+  ruleset=$(cat <<EOF
+table inet bastionos_ha {
+  set allow_cluster { type ipv4_addr; flags interval; elements = { $clusterset } }
+  set allow_full    { type ipv4_addr; flags interval; elements = { $fullset } }
+  chain input {
+    type filter hook input priority -5; policy accept;
+    iif "lo" accept
+    ct state established,related accept
+    ip saddr @allow_cluster tcp dport { 2379, 2380, 8200, 8201 } accept
+    tcp dport { 2379, 2380, 8200, 8201 } drop
+    ip saddr @allow_full tcp dport { 5432, 8008, 8444, 8888, 18888 } accept
+    tcp dport { 5432, 8008, 8444, 8888, 18888 } drop
+  }
+  chain forward {
+    type filter hook forward priority -5; policy accept;
+    ct state established,related accept
+    ip saddr @allow_cluster tcp dport { 2379, 2380, 8200, 8201 } accept
+    tcp dport { 2379, 2380, 8200, 8201 } drop
+    ip saddr @allow_full tcp dport { 5432, 8008, 8444, 8888, 18888 } accept
+    tcp dport { 5432, 8008, 8444, 8888, 18888 } drop
+  }
+}
+EOF
+)
+  printf '%s\n' "$ruleset" | nft -c -f - || die "$(t "the firewall ruleset did not pass nft's check; nothing changed" "le jeu de règles n'a pas passé le contrôle de nft ; rien n'a changé")"
+  nft "delete table inet bastionos_ha" 2>/dev/null || true
+  printf '%s\n' "$ruleset" | nft -f - || die "$(t "applying the firewall ruleset failed" "l'application du pare-feu a échoué")"
+  rm -f "$HA_FIREWALL_OFF"
+  ha_firewall_persist
+  step "$(t "Replication ports closed to the network (kept open to the peers, this host and the local Docker networks). Undo: sudo bastionos ha firewall off" "Ports de réplication fermés au réseau (ouverts aux pairs, à cette machine et aux réseaux Docker locaux). Annuler : sudo bastionos ha firewall off")"
+}
+
+# ha_firewall_persist makes the ruleset survive a reboot. nftables rules
+# live only in the running kernel; without this the replication ports would
+# reopen to the network after a reboot (the services restart on their own).
+# A oneshot systemd unit re-runs this command at boot, after Docker (the
+# bridge subnets are read from Docker), so only this isolated table is set
+# and Docker's own rules are left alone. The command is idempotent.
+ha_firewall_persist() {
+  if ! command -v systemctl >/dev/null 2>&1; then
+    warn "$(t "systemd not found: the rules are set now but will be lost at reboot. Re-run bastionos ha firewall after a reboot, or restore inet bastionos_ha another way." "systemd introuvable : les règles sont posées mais seront perdues au redémarrage. Relancez bastionos ha firewall après un redémarrage, ou restaurez inet bastionos_ha autrement.")"
+    return 0
+  fi
+  local unit=/etc/systemd/system/bastionos-ha-firewall.service
+  cat >"$unit" <<EOF
+[Unit]
+Description=BastionOS HA replication firewall (nftables table inet bastionos_ha)
+After=docker.service network-online.target
+Wants=docker.service network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$BASTION_HOME/bastionos ha firewall
+ExecStop=/usr/sbin/nft delete table inet bastionos_ha
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload 2>/dev/null || true
+  # enable only: starting it would re-run this command and recurse.
+  systemctl enable bastionos-ha-firewall.service >/dev/null 2>&1 ||
+    warn "$(t "could not enable the boot-time unit: the rules may be lost at reboot" "impossible d'activer l'unité de démarrage : les règles pourraient être perdues au redémarrage")"
+}
+
+# ha_firewall_auto sets the replication firewall on a host of everything
+# included (ADR-0146), full host or witness, unless bastionos ha firewall
+# off turned it off on this host ($HA_FIREWALL_OFF, a file of this host
+# only: the .env is shared with the hosts that join). Without nftables or
+# root it says how to close the ports instead of stopping the apply.
+ha_firewall_auto() {
+  [ "$(envget BASTION_HA_BUNDLED)" = yes ] && [ -n "$(envget BASTION_HA_ADDRESS)" ] || return 0
+  [ ! -e "$HA_FIREWALL_OFF" ] || return 0
+  if [ "$(id -u)" != 0 ] || ! command -v nft >/dev/null 2>&1; then
+    warn "$(t "the replication ports (2379, 2380, 8200, 8201, and 5432, 8008, 8444, 8888, 18888 between the full hosts) are open to the network: install nftables and run sudo bastionos ha firewall, or allow them from the peers only by hand" "les ports de réplication (2379, 2380, 8200, 8201, et 5432, 8008, 8444, 8888, 18888 entre les machines complètes) sont ouverts au réseau : installez nftables et lancez sudo bastionos ha firewall, ou ne les ouvrez qu'aux pairs à la main")"
+    return 0
+  fi
+  ( ha_firewall ) || warn "$(t "the replication firewall was not set: sudo bastionos ha firewall" "le pare-feu de réplication n'a pas été posé : sudo bastionos ha firewall")"
+}
+
+# ha_firewall_off removes the rules and the boot-time unit, and keeps
+# bastionos apply from setting them again on this host.
+ha_firewall_off() {
+  [ "$(id -u)" = 0 ] || die "$(t "run as root: sudo bastionos ha firewall off" "lancez en root : sudo bastionos ha firewall off")"
+  : >"$HA_FIREWALL_OFF"
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl disable bastionos-ha-firewall.service >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/bastionos-ha-firewall.service
+    systemctl daemon-reload 2>/dev/null || true
+  fi
+  nft "delete table inet bastionos_ha" 2>/dev/null || true
+  step "$(t "Replication firewall removed (the ports are open again)." "Pare-feu de réplication retiré (les ports sont de nouveau ouverts).")"
 }
 
 main() {

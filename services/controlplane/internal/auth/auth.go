@@ -47,9 +47,18 @@ var (
 	ErrRateLimited        = errors.New("too many attempts")
 )
 
+// WaitError is ErrRateLimited for a username held after its failures
+// (Config.BlockAfter): Wait is how long its attempts are still refused,
+// so the answer can say it (Retry-After) instead of a fixed minute.
+type WaitError struct{ Wait time.Duration }
+
+func (e *WaitError) Error() string { return ErrRateLimited.Error() }
+func (e *WaitError) Unwrap() error { return ErrRateLimited }
+
 // Config holds the session and sign-in settings. No account is ever
 // locked by failures (recette of 2026-12-10): each failure of a username
-// is answered more slowly instead (FailureDelay).
+// is answered more slowly instead (FailureDelay), and from BlockAfter
+// failures on its next attempts are refused for a while (BlockFor).
 type Config struct {
 	IdleTimeout time.Duration
 	MaxLifetime time.Duration
@@ -58,6 +67,13 @@ type Config struct {
 	// FailureDelayMax (slowdown); 0 waits nothing.
 	FailureDelay    time.Duration
 	FailureDelayMax time.Duration
+	// BlockAfter is the number of failed logins of a username, from any
+	// client address, after which its next attempts are refused for
+	// BlockFor, doubled by each further failure up to BlockForMax; 0
+	// never refuses them (slowdown.go).
+	BlockAfter  int
+	BlockFor    time.Duration
+	BlockForMax time.Duration
 	// AttemptsPerMinute bounds the failed login attempts per client
 	// address and replica (a successful one is given back).
 	AttemptsPerMinute int
@@ -88,6 +104,9 @@ func DefaultConfig() Config {
 		MaxLifetime:       12 * time.Hour,
 		FailureDelay:      500 * time.Millisecond,
 		FailureDelayMax:   5 * time.Second,
+		BlockAfter:        5,
+		BlockFor:          time.Minute,
+		BlockForMax:       15 * time.Minute,
 		AttemptsPerMinute: 20,
 		HashConcurrency:   2,
 		HashWait:          5 * time.Second,
@@ -99,8 +118,9 @@ func DefaultConfig() Config {
 
 // LoadConfig reads BASTION_SESSION_IDLE_TIMEOUT,
 // BASTION_SESSION_MAX_LIFETIME, BASTION_MFA_REQUIRE_ADMINS,
-// BASTION_MFA_REQUIRE_USERS, BASTION_MFA_REQUIRE_ADMIN_KEYS and BASTION_LOGIN_ATTEMPTS_PER_MINUTE
-// over the defaults.
+// BASTION_MFA_REQUIRE_USERS, BASTION_MFA_REQUIRE_ADMIN_KEYS,
+// BASTION_LOGIN_ATTEMPTS_PER_MINUTE, BASTION_LOGIN_BLOCK_AFTER and
+// BASTION_LOGIN_BLOCK_MAX over the defaults.
 func LoadConfig(l *config.Loader) Config {
 	c := DefaultConfig()
 	c.RequireAdminMFA = l.Bool("MFA_REQUIRE_ADMINS", c.RequireAdminMFA)
@@ -112,6 +132,14 @@ func LoadConfig(l *config.Loader) Config {
 	c.AttemptsPerMinute = l.Int("LOGIN_ATTEMPTS_PER_MINUTE", c.AttemptsPerMinute)
 	if c.AttemptsPerMinute < 1 || c.AttemptsPerMinute > 10000 {
 		l.Fail("BASTION_LOGIN_ATTEMPTS_PER_MINUTE: need 1 to 10000")
+	}
+	c.BlockAfter = l.Int("LOGIN_BLOCK_AFTER", c.BlockAfter)
+	if c.BlockAfter < 0 || c.BlockAfter > 1000 {
+		l.Fail("BASTION_LOGIN_BLOCK_AFTER: need 0 (never) to 1000")
+	}
+	c.BlockForMax = l.Duration("LOGIN_BLOCK_MAX", c.BlockForMax)
+	if c.BlockForMax < c.BlockFor || c.BlockForMax > slowdownForget {
+		l.Fail("BASTION_LOGIN_BLOCK_MAX: need 1m to 1h")
 	}
 	c.IdleTimeout = l.Duration("SESSION_IDLE_TIMEOUT", c.IdleTimeout)
 	c.MaxLifetime = l.Duration("SESSION_MAX_LIFETIME", c.MaxLifetime)
@@ -291,8 +319,26 @@ type credential struct {
 
 // Login checks a local user's password and opens a session. It returns
 // the cookie value to set. A successful login does not count against the
-// client address's attempt limit.
+// client address's attempt limit. A username refused for its failures
+// (Config.BlockAfter) is answered ErrRateLimited at once, even with the
+// right password, so that the wait tells nothing.
 func (s *Service) Login(ctx context.Context, username, password string, c Client) (string, Principal, error) {
+	key := passwordKey(username)
+	if d, since := s.slow.blocked(key, s.now()); d > 0 {
+		// A password set since the last failure (a reset by an
+		// administrator, or the recovery command run in another
+		// process) ends the wait: no one guessing can set one.
+		_, cred, err := s.lookup(ctx, username)
+		if err != nil {
+			return "", Principal{}, err
+		}
+		if cred == nil || !cred.changedAt.After(since) {
+			s.log.Warn("login refused: too many failures for this username", "username", truncate(username, 128),
+				"client_address", c.Address, "retry_in", d.Round(time.Second).String())
+			return "", Principal{}, &WaitError{Wait: d}
+		}
+		s.slow.reset(key)
+	}
 	a, ok := s.Attempt(c)
 	if !ok {
 		s.log.Warn("login rate limited", "client_address", c.Address)
@@ -302,9 +348,12 @@ func (s *Service) Login(ctx context.Context, username, password string, c Client
 	switch {
 	case err == nil:
 		s.Succeeded(a, 0)
-		s.slow.reset(passwordKey(username))
+		s.slow.reset(key)
 	case errors.Is(err, ErrInvalidCredentials):
-		if d := s.slow.fail(passwordKey(username), s.now(), s.cfg.FailureDelay, s.cfg.FailureDelayMax); d > 0 {
+		now := s.now()
+		d := s.slow.fail(key, now, s.cfg.FailureDelay, s.cfg.FailureDelayMax)
+		s.slow.block(key, now, s.cfg.BlockAfter, s.cfg.BlockFor, s.cfg.BlockForMax)
+		if d > 0 {
 			s.sleep(ctx, d)
 		}
 	}

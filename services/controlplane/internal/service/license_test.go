@@ -72,6 +72,16 @@ func TestLicenseCommand(t *testing.T) {
 		t.Fatalf("--at: %d %s", code, out)
 	}
 
+	// The file from the customer portal carries its registry (control
+	// center ADR-0011): no --registry needed.
+	bundle, err := json.Marshal(map[string]string{"license": readFile(t, lic["pro-active"]), "registry": string(v.Registry)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, out, stderr := run("inspect", "--root", v.RootPublicKey, write("bundle.json", bundle)); code != 0 || !strings.Contains(out, `"lic-0001"`) {
+		t.Fatalf("bundle: %d %s %s", code, out, stderr)
+	}
+
 	for name, args := range map[string][]string{
 		"revoked":       {"inspect", "--registry", reg, "--root", v.RootPublicKey, lic["revoked"]},
 		"compiled root": {"inspect", "--registry", reg, lic["pro-active"]},
@@ -263,4 +273,13 @@ func TestDevLicenseCommand(t *testing.T) {
 	if code := runLicense(&out, &errb, []string{"dev", "extra"}, now); code != 2 {
 		t.Fatalf("usage: %d", code)
 	}
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path) // #nosec G304 -- a test file
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }

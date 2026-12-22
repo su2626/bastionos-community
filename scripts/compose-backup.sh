@@ -44,6 +44,21 @@ out=${1:-$root/backups/$(date -u +%Y%m%dT%H%M%SZ)}
 log() { printf '%s %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
 fail() { printf 'backup: %s\n' "$*" >&2; exit 1; }
 running() { [ -n "$("${compose[@]}" ps -q --status running "$1" 2>/dev/null)" ]; }
+
+# In a bundled high-availability installation PostgreSQL is run by Patroni:
+# its unix socket is under /tmp/bastionos-ha, not the default
+# /var/run/postgresql, and a socket connection needs the login password.
+# Elsewhere the default socket works without one. pgx wraps the postgres
+# client calls with the right environment in both cases; the password is
+# passed through the environment (-e PGPASSWORD with no value), never on a
+# command line.
+pg_env=()
+if grep -qx 'BASTION_HA_BUNDLED=yes' "$root/deploy/compose/.env" 2>/dev/null; then
+  PGPASSWORD=$(cat "$secrets/postgres_password") || fail "cannot read the PostgreSQL password"
+  export PGPASSWORD
+  pg_env=(-e PGHOST=/tmp/bastionos-ha -e PGPASSWORD)
+fi
+pgx() { "${compose[@]}" exec -T ${pg_env[@]+"${pg_env[@]}"} postgres "$@"; }
 # shellcheck source=scripts/backup-passphrase.sh
 . "$root/scripts/backup-passphrase.sh"
 
@@ -72,22 +87,31 @@ running postgres || fail "postgres is not running (an external PostgreSQL is bac
 log "PostgreSQL: roles and pg_dump"
 # Roles are not in a database dump (bastionos_app, which the runtime acts
 # as); their passwords are not saved: the login role's is in the secrets.
-"${compose[@]}" exec -T postgres pg_dumpall -U bastionos --roles-only --no-role-passwords >"$out/postgres-roles.sql"
-"${compose[@]}" exec -T postgres pg_dump -U bastionos -d bastionos --format=custom --no-owner >"$out/postgres.dump"
-migration=$("${compose[@]}" exec -T postgres psql -U bastionos -d bastionos -tAc \
-  "select coalesce(max(version)::text, '') from schema_migrations" 2>/dev/null || true)
+pgx pg_dumpall -U bastionos --roles-only --no-role-passwords >"$out/postgres-roles.sql"
+pgx pg_dump -U bastionos -d bastionos --format=custom --no-owner >"$out/postgres.dump"
+# No 2>/dev/null here: a connection error must stop the backup, not pass
+# for an empty schema or quietly skip the module databases below.
+migration=$(pgx psql -U bastionos -d bastionos -tAc \
+  "select coalesce(max(version)::text, '') from schema_migrations")
 # The premium modules' databases (compose.premium.yaml), when they exist:
 # access requests, rotation schedules, discovery sources, campaigns and
-# their evidence, drills, detections.
+# their evidence, drills, detections. One query lists those present, so a
+# connection error fails here rather than skipping them silently.
 module_dbs="access_workflow secrets_autopilot infrastructure_discovery compliance_center operations_ha security_intelligence"
+module_in=$(printf "'%s'," $module_dbs); module_in=${module_in%,}
+present=$(pgx psql -U bastionos -d bastionos -tAc \
+  "select datname from pg_database where datname in ($module_in)" | tr '\n' ' ')
 for db in $module_dbs; do
-  if [ "$("${compose[@]}" exec -T postgres psql -U bastionos -d bastionos -tAc \
-    "select 1 from pg_database where datname = '$db'" 2>/dev/null | tr -d '[:space:]')" = 1 ]; then
-    mkdir -p "$out/modules"
-    log "PostgreSQL: pg_dump of the module database $db"
-    "${compose[@]}" exec -T postgres pg_dump -U bastionos -d "$db" --format=custom --no-owner >"$out/modules/$db.dump"
-  fi
+  case " $present " in
+    *" $db "*)
+      mkdir -p "$out/modules"
+      log "PostgreSQL: pg_dump of the module database $db"
+      pgx pg_dump -U bastionos -d "$db" --format=custom --no-owner >"$out/modules/$db.dump"
+      ;;
+  esac
 done
+# The PostgreSQL password is no longer needed; drop it from the environment.
+[ ${#pg_env[@]} -eq 0 ] || unset PGPASSWORD
 
 # OpenBao: a raft snapshot, taken with the stack's root token, which is
 # passed through the environment, never on a command line.

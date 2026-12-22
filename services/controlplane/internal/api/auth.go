@@ -7,9 +7,11 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 
@@ -336,6 +338,36 @@ func (s *Server) adminWithoutMFA(ctx context.Context, p auth.Principal) (bool, e
 
 var noStore = "no-store"
 
+// loginWaitResponse is the 429 of a username held after its failures: the
+// wait goes in Retry-After (seconds, rounded up) and in the detail, since
+// it can run to BASTION_LOGIN_BLOCK_MAX and not just a minute.
+type loginWaitResponse struct {
+	apigen.Login429ApplicationProblemPlusJSONResponse
+	seconds int
+}
+
+func loginWait(d time.Duration) loginWaitResponse {
+	sec := int((d + time.Second - 1) / time.Second)
+	if sec < 1 {
+		sec = 1
+	}
+	min := (sec + 59) / 60
+	detail := "Retry in a minute."
+	if min > 1 {
+		detail = fmt.Sprintf("Retry in %d minutes.", min)
+	}
+	return loginWaitResponse{
+		Login429ApplicationProblemPlusJSONResponse: apigen.Login429ApplicationProblemPlusJSONResponse{TooManyRequestsApplicationProblemPlusJSONResponse: apigen.TooManyRequestsApplicationProblemPlusJSONResponse(
+			newProblem(http.StatusTooManyRequests, "RATE_LIMITED", "Too many attempts", detail))},
+		seconds: sec,
+	}
+}
+
+func (r loginWaitResponse) VisitLoginResponse(w http.ResponseWriter) error {
+	w.Header().Set("Retry-After", strconv.Itoa(r.seconds))
+	return r.Login429ApplicationProblemPlusJSONResponse.VisitLoginResponse(w)
+}
+
 // Login implements POST /auth/login.
 func (s *Server) Login(ctx context.Context, req apigen.LoginRequestObject) (apigen.LoginResponseObject, error) {
 	if s.Auth == nil {
@@ -352,6 +384,10 @@ func (s *Server) Login(ctx context.Context, req apigen.LoginRequestObject) (apig
 		return apigen.Login401ApplicationProblemPlusJSONResponse{UnauthorizedApplicationProblemPlusJSONResponse: apigen.UnauthorizedApplicationProblemPlusJSONResponse(
 			newProblem(http.StatusUnauthorized, "INVALID_CREDENTIALS", "Invalid credentials", ""))}, nil
 	case errors.Is(err, auth.ErrRateLimited):
+		var w *auth.WaitError
+		if errors.As(err, &w) {
+			return loginWait(w.Wait), nil
+		}
 		return apigen.Login429ApplicationProblemPlusJSONResponse{TooManyRequestsApplicationProblemPlusJSONResponse: apigen.TooManyRequestsApplicationProblemPlusJSONResponse(
 			newProblem(http.StatusTooManyRequests, "RATE_LIMITED", "Too many attempts", "Retry in a minute."))}, nil
 	case errors.Is(err, auth.ErrBusy):

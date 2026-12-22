@@ -17,6 +17,8 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
 retry="$root/scripts/ci/retry.sh"
 commit=${GITHUB_SHA:-$(git rev-parse HEAD)}
+# The package steps run again each day (PACKAGES_DATE in the Dockerfiles).
+packages_date=$(date -u +%F)
 missing=
 [ "${1:-}" != --missing ] || missing=1
 
@@ -26,7 +28,7 @@ build() {
     docker image inspect "bastionos/$name:dev" >/dev/null 2>&1 && return 0
     echo "::warning::bastionos/$name:dev is no longer on the runner: built again"
   fi
-  "$retry" docker buildx build --load "$@" -t "bastionos/$name:dev" .
+  "$retry" docker buildx build --load --build-arg PACKAGES_DATE="$packages_date" "$@" -t "bastionos/$name:dev" .
 }
 
 for s in controlplane ssh-gateway db-gateway; do

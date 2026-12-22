@@ -126,27 +126,25 @@ describe('console rail', () => {
 });
 
 describe('classic menu', () => {
-  it('lists the spaces in the selector and folds to the icons', async () => {
+  it('lists the spaces in the selector and folds to the codes', async () => {
     localStorage.setItem(`bastionos.nav.${USER}`, JSON.stringify({ collapsed: false }));
     serve(ADMIN, 'classic');
     const user = userEvent.setup();
     renderApp('/admin/policies');
-    const switcher = await within(await screen.findByRole('navigation', { name: 'navigation de la console' })).findByRole('button', {
-      name: /Console/,
-    });
+    const spaces = await within(await screen.findByRole('navigation', { name: 'navigation de la console' })).findByRole('group', { name: 'espaces' });
     expect(screen.getByRole('navigation', { name: 'fil d’Ariane' }).textContent).toBe('Console/Contrôle d’accès/Règles d’accès');
-    await user.click(switcher);
-    const list = screen.getByRole('list', { name: 'espaces' });
-    expect(within(list).getAllByRole('button').map((b) => b.querySelector('b')?.textContent)).toEqual(['Espace de travail', 'Console', 'Audit']);
-    await user.click(within(list).getByRole('button', { name: /Audit/ }));
+    expect(within(spaces).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Espace de travail', 'Console', 'Audit']);
+    expect(within(spaces).getByRole('button', { name: 'Console' })).toHaveAttribute('aria-pressed', 'true');
+    await user.click(within(spaces).getByRole('button', { name: 'Audit' }));
     await waitFor(() => {
-      expect(within(nav()).getAllByRole('link').map((a) => a.textContent)).toEqual(['Tableau de bord d’audit', 'Sessions', 'Commandes', 'Transferts de fichiers', 'Connexions à BastionOS', 'Changements d’admin', 'Accès et demandes', 'Journal d’audit', 'Paramètres']);
+      expect(within(nav()).getAllByRole('link').map((a) => a.querySelector('.lb')?.textContent)).toEqual(['Tableau de bord d’audit', 'Sessions', 'Commandes', 'Transferts de fichiers', 'Connexions à BastionOS', 'Changements d’admin', 'Accès et demandes', 'Journal d’audit', 'Paramètres']);
     });
-    expect(screen.queryByRole('list', { name: 'espaces' })).not.toBeInTheDocument();
 
     await user.click(within(nav()).getByRole('button', { name: /replier/ }));
     expect(nav()).toHaveClass('folded');
-    expect(within(nav()).getByRole('link', { name: 'Journal d’audit' }).textContent).toBe('');
+    const link = within(nav()).getByRole('link', { name: 'Journal d’audit' });
+    expect(link.querySelector('.lb')).toBeNull();
+    expect(link.querySelector('.code')?.textContent).not.toBe('');
   });
 
   it('shows an asset page under its list in the breadcrumb', async () => {

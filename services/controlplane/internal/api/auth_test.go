@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/su2626/bastionos/services/controlplane/internal/api/apigen"
 	"github.com/su2626/bastionos/services/controlplane/internal/auth"
 	"github.com/su2626/bastionos/services/controlplane/internal/iam"
 )
@@ -377,6 +378,32 @@ func TestProxyHostsRefresh(t *testing.T) {
 	}{{"web", true}, {"relay-entry", true}, {"proxy.example.com", true}, {"", false}, {"10.0.0.0/33", false}, {"a b", false}, {"-x", false}, {"10.0.0.300", false}} {
 		if got := ValidProxyHost(c.in); got != c.want {
 			t.Errorf("ValidProxyHost(%q) = %v", c.in, got)
+		}
+	}
+}
+
+func TestLoginWaitAnswer(t *testing.T) {
+	for _, c := range []struct {
+		wait   time.Duration
+		after  string
+		detail string
+	}{
+		{time.Second, "1", "Retry in a minute."},
+		{59*time.Second + time.Millisecond, "60", "Retry in a minute."},
+		{61 * time.Second, "61", "Retry in 2 minutes."},
+		{15 * time.Minute, "900", "Retry in 15 minutes."},
+	} {
+		rec := httptest.NewRecorder()
+		if err := loginWait(c.wait).VisitLoginResponse(rec); err != nil {
+			t.Fatal(err)
+		}
+		var p apigen.Problem
+		if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != c.after ||
+			p.Code != "RATE_LIMITED" || p.Detail == nil || *p.Detail != c.detail {
+			t.Fatalf("%v: %d Retry-After=%q %+v", c.wait, rec.Code, rec.Header().Get("Retry-After"), p)
 		}
 	}
 }

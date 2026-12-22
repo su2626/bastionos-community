@@ -73,7 +73,12 @@ repeats the database, OpenBao and storage failovers in Compose.
 ## Consequences
 
 - Hosts must reach each other on 2379, 2380, 5432, 8008, 8200, 8201, 8888
-  and 18888; the witness on the etcd and OpenBao ports only.
+  and 18888; the witness on the etcd and OpenBao ports only. Amended
+  2026-12-21 (pentest, F3: the witness, where nobody had run
+  `bastionos ha firewall`, left etcd open to the network): every
+  `bastionos apply` of the three machines sets the nftables table that
+  keeps these ports to the peers, this host and its Docker networks,
+  unless `bastionos ha firewall off` was run there.
 - A hard loss of the active host costs about a minute (Patroni's leader
   TTL, then the lease); a clean stop costs seconds.
 - Operators with their own PostgreSQL, OpenBao and storage keep

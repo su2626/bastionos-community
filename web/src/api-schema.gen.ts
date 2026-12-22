@@ -7339,7 +7339,7 @@ export interface components {
          * @description Language of the interface; `auto` (the default) follows the browser.
          * @enum {string}
          */
-        Locale: "auto" | "fr" | "en";
+        Locale: "auto" | "fr" | "en" | "de" | "it" | "es" | "pt";
         Preferences: {
             ui_theme: components["schemas"]["UITheme"];
             terminal_theme: components["schemas"]["TerminalTheme"];

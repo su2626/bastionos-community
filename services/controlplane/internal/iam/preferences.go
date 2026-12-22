@@ -21,7 +21,7 @@ var (
 		"gruvbox", "nord", "dracula", "tomorrow-night", "paper", "high-contrast",
 	}
 	// Locales: "auto" follows the browser.
-	Locales = []string{"auto", "fr", "en"}
+	Locales = []string{"auto", "fr", "en", "de", "it", "es", "pt"}
 )
 
 // Preferences are one user's interface choices.

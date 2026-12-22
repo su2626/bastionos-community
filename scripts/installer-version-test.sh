@@ -77,7 +77,9 @@ run_upgrade main "file://$t/missing.sh"
 # any pull; an older one goes on to BASTION_LATEST (stopped at the pull).
 latest=$(sed -n 's/^BASTION_LATEST=//p' deploy/install/install.sh)
 d="$t/inst"; mkdir -p "$d/deploy/compose"
-printf '#!/bin/sh\ncase "$1" in pull) exit 1;; esac\nexit 0\n' >"$t/bin/docker"
+# login reads the token on stdin: a fake that exits without reading it
+# can break the pipe of install.sh (printf | docker login) and fail it.
+printf '#!/bin/sh\ncase "$1" in pull) exit 1;; login) cat >/dev/null;; esac\nexit 0\n' >"$t/bin/docker"
 command -v openssl >/dev/null || printf '#!/bin/sh\n' >"$t/bin/openssl"
 chmod +x "$t/bin/"*
 for case in "$latest up" "99.0.0 up" "0.0.1 pull"; do

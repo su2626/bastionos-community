@@ -5,7 +5,7 @@ import { useId, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { CodeForm, KeyError, RecoveryCodes, TOTPSetup } from '../components/MFA';
 import { ErrorLine, Loading } from '../components/ui';
-import { useDateFormat, useT } from '../lib/i18n';
+import { LANGS, useDateFormat, useT } from '../lib/i18n';
 import {
   useAddSecurityKey,
   useDisableTOTP,
@@ -339,7 +339,7 @@ export function SettingsPage() {
             <div className="set">
               <span className="d">{t('settings.language')}</span>
               <span className="tabs" role="radiogroup" aria-label={t('settings.language')}>
-                {(['auto', 'fr', 'en'] as const).map((l) => (
+                {(['auto', ...LANGS] as const).map((l) => (
                   <button
                     key={l}
                     type="button"

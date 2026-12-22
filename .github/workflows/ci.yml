@@ -906,6 +906,8 @@ jobs:
           # images: they would describe the build machine. The images are
           # signed with cosign, and the SBOMs are a CI artifact.
           labels="$labels --provenance=false --sbom=false"
+          # Fresh distribution packages in each release (PACKAGES_DATE).
+          labels="$labels --build-arg PACKAGES_DATE=$(date -u +%F)"
           for s in $SERVICES; do
             docker buildx build --load -f build/docker/go-service.Dockerfile $labels \
               --build-arg SERVICE=$s --build-arg VERSION="$VERSION" --build-arg COMMIT="$GITHUB_SHA" --build-arg BUILD_DATE="$BUILD_DATE" \
@@ -1216,3 +1218,10 @@ jobs:
             git ls-remote https://github.com/su2626/bastionos-community.git >/dev/null \
             || { echo "::error::COMMUNITY_PUSH_TOKEN cannot read su2626/bastionos-community (expired or wrong repository)"; exit 1; }
           echo "COMMUNITY_PUSH_TOKEN opens su2626/bastionos-community"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: the public snapshot passes its checks
+        # The same checks as the release's snapshot (private paths and
+        # terms, keys, licence headers...), on every pull request: a term
+        # refused there must not first show at the tag, after the images
+        # are out (v1.6.2).
+        run: scripts/public-snapshot.sh "$PWD" HEAD "$RUNNER_TEMP/public-snapshot"

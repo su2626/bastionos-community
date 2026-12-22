@@ -8,6 +8,10 @@ LABEL org.opencontainers.image.title="bastionos-keepalived" \
       org.opencontainers.image.url="https://bastion-os.com" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.licenses="AGPL-3.0-only"
+# The day of the build: a new day runs the package step again instead of
+# reusing the layer cache of the runner, so a security update of the
+# distribution reaches the image (scripts/ci/build-images.sh).
+ARG PACKAGES_DATE=unset
 RUN apt-get update \
  && apt-get install -y --no-install-recommends keepalived curl ca-certificates \
  && apt-get purge -y --auto-remove \

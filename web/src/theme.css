@@ -70,7 +70,7 @@
   --rule: #d5cebe; --hi: #8f5300; --hi-hover: #6f4000; --ink: #fbfaf6; --bad: #b3301c; --on-bad: #ffffff;
   --on-bad-dim: #fbe3dd; --kill-rule: #e3b4aa; --go: #2c7a3a; --cyan: #1d6680; --soft: #3a3731; --meter-empty: #e4ded0;
   --panel: #fbfaf6; --head: #efebe0; --line2: #e7e1d4; --rule-2: #bfb7a5; --acc-l: #fbf1dc; --acc-m: #e6c88c; --warn: #8f5300;
-  --ok-l: #e5f0e3; --bad-l: #fbe3dd; --side: #f6f3ec; --sel: #f7e6c4; --mark: #d98a15; --bar: #d4922c;
+  --ok-l: #e5f0e3; --bad-l: #fbe3dd; --side: #e8e4d8; --sel: #f7e6c4; --mark: #d98a15; --bar: #d4922c;
   --amber: #e8a53a; --amber-hover: #f0b553; --on-amber: #121006;
   --top: #e8a53a; --top-fg: #121006; --top-dim: #4a3510; --top-rule: rgb(18 16 6 / 22%); --top-hover: #f0b553;
   --sh: none; --sh2: 0 6px 16px rgb(40 30 10 / 18%);

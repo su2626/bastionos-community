@@ -13,7 +13,7 @@ import {
   useConnections,
   type ConnectionActivity,
 } from "../lib/connections";
-import { useDateFormat, useLang, useT } from "../lib/i18n";
+import { dateTag, useDateFormat, useLang, useT } from "../lib/i18n";
 import {
   useAssets,
   useAuditEvents,
@@ -58,7 +58,7 @@ function PerDay({ days }: { days: ConnectionActivity["days"] }) {
   const many = days.length > 10;
   const label = (day: string) =>
     new Date(`${day}T12:00:00`).toLocaleDateString(
-      lang === "fr" ? "fr-FR" : "en-GB",
+      dateTag(lang),
       many ? { day: "numeric" } : { weekday: "short", day: "numeric" },
     );
   return (
