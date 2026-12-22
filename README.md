@@ -38,6 +38,8 @@ with fictitious data.
 
 This repository is **BastionOS Community**: free and open source, under the
 [GNU Affero General Public License v3](LICENSE), and usable in production.
+If BastionOS is useful to you, a star on
+[GitHub](https://github.com/su2626/bastionos-community) helps others find it.
 
 ## What Community includes
 
