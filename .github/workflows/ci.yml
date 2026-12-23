@@ -409,6 +409,8 @@ jobs:
         run: ./scripts/installer-version-test.sh
       - name: installer bundle (every Compose file of bastionos)
         run: ./scripts/installer-bundle-test.sh
+      - name: NTP on the host (bastionos ntp sync, ADR-0156)
+        run: ./scripts/ntp-host-test.sh
       - name: license and headers (ADR-0118)
         run: |
           ./scripts/license-headers.sh --check
@@ -793,12 +795,27 @@ jobs:
           printf 'ci-backup-passphrase-0123456789\n' > "$RUNNER_TEMP/pass-$GITHUB_RUN_ID"
           BASTION_BACKUP_PASSPHRASE_FILE="$RUNNER_TEMP/pass-$GITHUB_RUN_ID" "$d/bastionos" backup "$d/backups/ci"
           test -s "$d/backups/ci/postgres.dump" && test -s "$d/backups/ci/secrets.tar.gpg"
+          # A copy off the host (ADR-0155), to a directory target: two runs
+          # with a retention of one, the archive fetched back and decrypted.
+          off="$RUNNER_TEMP/offhost-$GITHUB_RUN_ID"
+          BASTION_BACKUP_DIR_PATH="$off" "$d/bastionos" backup target dir
+          "$d/bastionos" backup passphrase --passphrase-file "$RUNNER_TEMP/pass-$GITHUB_RUN_ID"
+          sed -i '/^BASTION_BACKUP_KEEP=/d' "$d/deploy/compose/.env"; echo BASTION_BACKUP_KEEP=1 >> "$d/deploy/compose/.env"
+          "$d/bastionos" backup --only database,data,config,logs
+          sleep 1
+          "$d/bastionos" backup --only database,data,config,logs
+          [ "$(ls "$off" | grep -cE '^bastionos-[0-9]{8}T[0-9]{6}Z\.tar\.gpg$')" = 1 ] || { ls -la "$off"; echo "retention: one archive expected"; exit 1; }
+          name=$("$d/bastionos" backup list | awk '{print $1}')
+          if gpg --batch --list-packets "$off/$name" 2>/dev/null | grep -q 'literal data'; then echo "the archive is not encrypted"; exit 1; fi
+          "$d/bastionos" backup fetch "$name" "$d/backups/fetched"
+          test -s "$d/backups/fetched/postgres.dump" && test -s "$d/backups/fetched/MANIFEST.gpg" && test -s "$d/backups/fetched/config.tar.gpg"
+          grep -q 'result=ok' "$d/.backup/last-run"
       - name: installer stack down
         if: always()
         run: |
           d="$RUNNER_TEMP/bastionos-install"
           if [ -f "$d/deploy/compose/.env" ]; then (cd "$d/deploy/compose" && docker compose down -v); fi
-          rm -rf "$d" "$RUNNER_TEMP/pass-$GITHUB_RUN_ID"
+          rm -rf "$d" "$RUNNER_TEMP/pass-$GITHUB_RUN_ID" "$RUNNER_TEMP/offhost-$GITHUB_RUN_ID"
       - name: compose logs on failure (OpenBao excluded)
         if: failure()
         # OpenBao's logs stay out of CI output (a dev-mode OpenBao prints its

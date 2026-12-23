@@ -38,6 +38,9 @@ const (
 	ActionAllow  = "allow"
 	ActionDeny   = "deny"
 	ActionReview = "review"
+	// ActionNotify lets the sign-in through and tells the rule's
+	// reviewers (ADR-0160).
+	ActionNotify = "notify"
 )
 
 // Clients a sign-in comes from.
@@ -51,7 +54,7 @@ const (
 	MaxSubjects      = 100
 	MaxReviewers     = 50
 	MaxCIDRs         = 50
-	MaxWindows       = 28
+	MaxWindows       = 84
 	MinPriority      = 1
 	MaxPriority      = 1000
 	DefaultPriority  = 50
@@ -73,16 +76,19 @@ var (
 
 // Rule is a sign-in rule.
 type Rule struct {
-	ID            uuid.UUID
-	Name          string
-	Description   string
-	Status        string
-	Priority      int
-	AllUsers      bool
-	Users         []uuid.UUID
-	Groups        []uuid.UUID
+	ID          uuid.UUID
+	Name        string
+	Description string
+	Status      string
+	Priority    int
+	AllUsers    bool
+	Users       []uuid.UUID
+	Groups      []uuid.UUID
+	// UserFilter names the users by attributes (ADR-0160).
+	UserFilter    access.Filter
 	Clients       []string // empty: every client
 	SourceCIDRs   []netip.Prefix
+	SourceRanges  []access.Range
 	TimeZone      string
 	Schedule      []access.Window // empty: any time
 	Action        string
@@ -101,8 +107,10 @@ type Input struct {
 	Priority                  int
 	AllUsers                  bool
 	Users, Groups             []uuid.UUID
+	UserFilter                access.Filter
 	Clients                   []string
 	SourceCIDRs               []string
+	SourceRanges              []string
 	TimeZone                  string
 	Schedule                  []access.Window
 	Action                    string
@@ -153,15 +161,25 @@ func (in Input) normalize() (Rule, error) {
 	if r.AllUsers {
 		r.Users, r.Groups = []uuid.UUID{}, []uuid.UUID{}
 	}
+	var ferr error
+	if r.UserFilter, ferr = access.NormalizeFilter(in.UserFilter, access.UserAttrs); ferr != nil {
+		return Rule{}, ErrInvalid
+	}
+	forms := 0
+	for _, used := range []bool{r.AllUsers, len(r.UserFilter) > 0, len(r.Users)+len(r.Groups) > 0} {
+		if used {
+			forms++
+		}
+	}
 	switch {
 	case !ok1, !ok2, !ok3, !validName(r.Name), len([]rune(r.Description)) > 1000,
 		r.Status != iam.StatusActive && r.Status != iam.StatusDisabled,
 		r.Priority < MinPriority, r.Priority > MaxPriority,
-		r.Action != ActionAllow && r.Action != ActionDeny && r.Action != ActionReview,
-		!r.AllUsers && len(r.Users)+len(r.Groups) == 0, len(r.Users) > MaxSubjects, len(r.Groups) > MaxSubjects,
-		(r.Action == ActionReview) != (len(r.Reviewers) > 0), len(r.Reviewers) > MaxReviewers,
+		r.Action != ActionAllow && r.Action != ActionDeny && r.Action != ActionReview && r.Action != ActionNotify,
+		forms != 1, len(r.Users) > MaxSubjects, len(r.Groups) > MaxSubjects,
+		(r.Action == ActionReview || r.Action == ActionNotify) != (len(r.Reviewers) > 0), len(r.Reviewers) > MaxReviewers,
 		r.ReviewMinutes < 1, r.ReviewMinutes > MaxReviewMin,
-		len(in.SourceCIDRs) > MaxCIDRs, len(in.Schedule) > MaxWindows, len(in.Clients) > 2:
+		len(in.SourceCIDRs)+len(in.SourceRanges) > MaxCIDRs, len(in.Schedule) > MaxWindows, len(in.Clients) > 2:
 		return Rule{}, ErrInvalid
 	}
 	if r.Action != ActionReview {
@@ -175,10 +193,11 @@ func (in Input) normalize() (Rule, error) {
 		r.Clients = append(r.Clients, c)
 	}
 	slices.Sort(r.Clients)
-	var err error
-	if r.SourceCIDRs, r.TimeZone, r.Schedule, err = access.NormalizeConditions(in.SourceCIDRs, in.TimeZone, in.Schedule); err != nil {
+	c, err := access.NormalizeAllConditions(in.SourceCIDRs, in.SourceRanges, in.TimeZone, in.Schedule)
+	if err != nil {
 		return Rule{}, ErrInvalid
 	}
+	r.SourceCIDRs, r.SourceRanges, r.TimeZone, r.Schedule = c.CIDRs, c.Ranges, c.TimeZone, c.Schedule
 	return r, nil
 }
 
@@ -188,7 +207,10 @@ type Request struct {
 	// Groups maps the groups the user belongs to (in every organization)
 	// to whether each is active.
 	Groups map[uuid.UUID]bool
-	Client string
+	// Attrs and AttrsAll are the user's attributes for the user filters
+	// (ADR-0160): with the names of their active groups, of every group.
+	Attrs, AttrsAll access.Attrs
+	Client          string
 	// SourceIP is the client address; the zero value means unknown.
 	SourceIP netip.Addr
 	At       time.Time
@@ -196,7 +218,7 @@ type Request struct {
 
 // Decision is what the rules decide for a sign-in.
 type Decision struct {
-	// Action is allow, deny or review.
+	// Action is allow, deny, review or notify.
 	Action string
 	// Rule is the rule that decided, nil when none matched (allow).
 	Rule *Rule
@@ -235,18 +257,25 @@ func (r *Rule) matches(req Request) bool {
 			subject = true
 		}
 	}
+	if len(r.UserFilter) > 0 {
+		attrs := req.Attrs
+		if restrict {
+			attrs = req.AttrsAll
+		}
+		subject = attrs != nil && r.UserFilter.Match(attrs)
+	}
 	if !subject {
 		return false
 	}
 	if len(r.Clients) > 0 && !slices.Contains(r.Clients, req.Client) {
 		return false
 	}
-	if len(r.SourceCIDRs) > 0 {
+	if len(r.SourceCIDRs)+len(r.SourceRanges) > 0 {
 		if !req.SourceIP.IsValid() {
 			if r.Action != ActionDeny {
 				return false
 			}
-		} else if !access.InNetworks(r.SourceCIDRs, req.SourceIP) {
+		} else if !access.FromAddress(r.SourceCIDRs, r.SourceRanges, req.SourceIP) {
 			return false
 		}
 	}
@@ -305,15 +334,23 @@ func mapError(err error) error {
 }
 
 const ruleColumns = `id, name, description, status, priority, all_users, users, groups, clients, source_cidrs::text[], time_zone,
-	schedule, action, reviewers, review_minutes, version, created_at, updated_at`
+	schedule, action, reviewers, review_minutes, version, created_at, updated_at, user_filter, source_ranges`
 
 func scanRule(row pgx.CollectableRow) (Rule, error) {
 	var r Rule
-	var cidrs []string
-	var schedule []byte
+	var cidrs, ranges []string
+	var schedule, filter []byte
 	if err := row.Scan(&r.ID, &r.Name, &r.Description, &r.Status, &r.Priority, &r.AllUsers, &r.Users, &r.Groups, &r.Clients, &cidrs,
-		&r.TimeZone, &schedule, &r.Action, &r.Reviewers, &r.ReviewMinutes, &r.Version, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		&r.TimeZone, &schedule, &r.Action, &r.Reviewers, &r.ReviewMinutes, &r.Version, &r.CreatedAt, &r.UpdatedAt,
+		&filter, &ranges); err != nil {
 		return Rule{}, err
+	}
+	var ferr error
+	if r.UserFilter, ferr = access.DecodeFilter(filter); ferr != nil {
+		return Rule{}, ferr
+	}
+	if r.SourceRanges, ferr = access.ParseRanges(ranges); ferr != nil {
+		return Rule{}, ferr
 	}
 	r.SourceCIDRs = make([]netip.Prefix, 0, len(cidrs))
 	for _, c := range cidrs {
@@ -522,11 +559,48 @@ type Self struct {
 // their groups in tx only when a rule names groups.
 func request(ctx context.Context, tx pgx.Tx, rules []Rule, user uuid.UUID, client string, ip netip.Addr, at time.Time) (Request, error) {
 	req := Request{User: user, Client: client, SourceIP: ip, At: at, Groups: map[uuid.UUID]bool{}}
-	if slices.ContainsFunc(rules, func(r Rule) bool { return len(r.Groups) > 0 }) {
+	filters := slices.ContainsFunc(rules, func(r Rule) bool { return len(r.UserFilter) > 0 })
+	if filters || slices.ContainsFunc(rules, func(r Rule) bool { return len(r.Groups) > 0 }) {
 		var err error
 		if req.Groups, err = userGroupsTx(ctx, tx, user); err != nil {
 			return Request{}, err
 		}
+	}
+	if filters {
+		var username, display, email string
+		if err := tx.QueryRow(ctx, "SELECT username, display_name, coalesce(email, '') FROM users WHERE id = $1", user).
+			Scan(&username, &display, &email); err != nil {
+			return Request{}, err
+		}
+		ids := make([]uuid.UUID, 0, len(req.Groups))
+		for g := range req.Groups {
+			ids = append(ids, g)
+		}
+		names, err := groupNamesTx(ctx, tx, ids)
+		if err != nil {
+			return Request{}, err
+		}
+		var active, all []string
+		for id, on := range req.Groups {
+			n, ok := names[id]
+			if !ok {
+				continue
+			}
+			all = append(all, n.Name)
+			if on {
+				active = append(active, n.Name)
+			}
+		}
+		slices.Sort(active)
+		slices.Sort(all)
+		attrs := func(groups []string) access.Attrs {
+			a := access.Attrs{access.AttrUsername: {username}, access.AttrDisplayName: {display}, access.AttrGroup: groups}
+			if email != "" {
+				a[access.AttrEmail] = []string{email}
+			}
+			return a
+		}
+		req.Attrs, req.AttrsAll = attrs(active), attrs(all)
 	}
 	return req, nil
 }
@@ -615,11 +689,15 @@ func (s *Store) Create(ctx context.Context, in Input, by iam.User, self Self) (R
 		if err != nil {
 			return nil, err
 		}
+		filter, err := access.EncodeFilter(r.UserFilter)
+		if err != nil {
+			return nil, err
+		}
 		if _, err := tx.Exec(ctx, `INSERT INTO sign_in_rules (id, name, description, status, priority, all_users, users, groups, clients,
-				source_cidrs, time_zone, schedule, action, reviewers, review_minutes, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::cidr[], $11, $12, $13, $14, $15, $16, $16)`,
+				source_cidrs, time_zone, schedule, action, reviewers, review_minutes, created_at, updated_at, user_filter, source_ranges)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::cidr[], $11, $12, $13, $14, $15, $16, $16, $17, $18)`,
 			id, r.Name, r.Description, r.Status, r.Priority, r.AllUsers, r.Users, r.Groups, r.Clients, cidrStrings(r.SourceCIDRs),
-			r.TimeZone, schedule, r.Action, r.Reviewers, r.ReviewMinutes, now); err != nil {
+			r.TimeZone, schedule, r.Action, r.Reviewers, r.ReviewMinutes, now, filter, access.RangeStrings(r.SourceRanges)); err != nil {
 			return nil, err
 		}
 		return map[string]any{"name": r.Name, "rule_action": r.Action, "priority": r.Priority}, nil
@@ -652,12 +730,16 @@ func (s *Store) Update(ctx context.Context, id uuid.UUID, version int, in Input,
 		if err != nil {
 			return nil, err
 		}
+		filter, err := access.EncodeFilter(r.UserFilter)
+		if err != nil {
+			return nil, err
+		}
 		if _, err := tx.Exec(ctx, `UPDATE sign_in_rules SET name = $2, description = $3, status = $4, priority = $5, all_users = $6,
 				users = $7, groups = $8, clients = $9, source_cidrs = $10::cidr[], time_zone = $11, schedule = $12, action = $13,
-				reviewers = $14, review_minutes = $15, version = version + 1, updated_at = $16
+				reviewers = $14, review_minutes = $15, version = version + 1, updated_at = $16, user_filter = $17, source_ranges = $18
 			WHERE id = $1`,
 			id, r.Name, r.Description, r.Status, r.Priority, r.AllUsers, r.Users, r.Groups, r.Clients, cidrStrings(r.SourceCIDRs),
-			r.TimeZone, schedule, r.Action, r.Reviewers, r.ReviewMinutes, s.now().UTC()); err != nil {
+			r.TimeZone, schedule, r.Action, r.Reviewers, r.ReviewMinutes, s.now().UTC(), filter, access.RangeStrings(r.SourceRanges)); err != nil {
 			return nil, err
 		}
 		return map[string]any{"name": r.Name, "rule_action": r.Action, "priority": r.Priority, "status": r.Status}, nil

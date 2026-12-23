@@ -47,6 +47,7 @@ ingress:
   host: bastion.example.com
   tlsSecretName: bastion-tls
 controlplane:
+  smtpCAConfigMap: bastionos-smtp-ca
   mfa:
     seedKeySecret: {name: bastionos-mfa-seed-key, key: seed-key}
 sshGateway:

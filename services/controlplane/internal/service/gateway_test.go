@@ -6,6 +6,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -20,9 +21,11 @@ import (
 
 	"github.com/su2626/bastionos/libs/go/platform/openbao"
 	"github.com/su2626/bastionos/services/controlplane/internal/audit"
+	"github.com/su2626/bastionos/services/controlplane/internal/auth"
 	"github.com/su2626/bastionos/services/controlplane/internal/authz"
 	"github.com/su2626/bastionos/services/controlplane/internal/connect"
 	"github.com/su2626/bastionos/services/controlplane/internal/gatewayapi"
+	"github.com/su2626/bastionos/services/controlplane/internal/iam"
 	"github.com/su2626/bastionos/services/controlplane/internal/inventory"
 	"github.com/su2626/bastionos/services/controlplane/internal/mfa"
 )
@@ -306,6 +309,16 @@ func TestGatewayConnections(t *testing.T) {
 	if full.MFAState != "complete" || full.Session == aliceS.Session {
 		t.Fatalf("after code: %+v", full)
 	}
+	// Fifteen wrong codes, whatever the addresses: the next one waits.
+	for i := range 16 {
+		status, code := http.StatusUnauthorized, "INVALID_CODE"
+		if i == 15 {
+			status, code = http.StatusTooManyRequests, "RATE_LIMITED"
+		}
+		expect(t, gw.post("/mfa", gatewayapi.CodeRequest{Session: login("alice").Session, Code: "000000",
+			ClientAddress: fmt.Sprintf("198.51.100.%d", i+1)}), status, code)
+	}
+	a.auth.CodeAccepted(auth.Principal{User: iam.User{ID: full.UserID}})
 	// Alice is not named by the policy: refused.
 	expect(t, ask(full.Session, "root", "web-01", ""), http.StatusForbidden, "ACCESS_DENIED")
 	// The same code in the console would only let her register a key.

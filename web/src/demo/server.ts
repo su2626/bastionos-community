@@ -6,6 +6,7 @@
 // every other route. No request ever leaves the page.
 
 import * as D from './data';
+import { DEMO_VERSION } from './version';
 import * as E from './enterprise';
 import { findOperation, synth, uuid } from './synth';
 import { LANGS, type Lang } from '../lib/i18n';
@@ -51,7 +52,14 @@ const state = {
   connections: [...D.connections],
   terminated: new Set<string>(),
   apiTokens: D.apiTokens(),
+  sshKeys: D.sshKeys(),
   reviews: demoReviews(),
+  timeSync: { mode: 'servers', sources: ['10.20.0.10', '10.20.0.11'] } as Record<string, unknown>,
+  smtp: {
+    enabled: true, host: 'smtp.corp.example', port: 587, security: 'starttls', username: 'bastion', has_password: true,
+    from_address: 'bastion@corp.example', from_name: 'BastionOS', language: 'fr',
+  } as Record<string, unknown>,
+  notificationRules: new Map<string, Record<string, unknown>>(),
 };
 
 function page<T>(items: T[], r: Req, match?: (x: T, q: string) => boolean) {
@@ -125,7 +133,7 @@ function userOrganizations(user: string) {
 
 const ORG = '[^/]+';
 const routes: [string, RegExp, Handler][] = [
-  ['GET', /^\/system\/health$/, () => ({ service: 'controlplane', version: '1.1.0', status: 'ready', checks: { postgres: 'ok', openbao: 'ok', audit: 'ok', ssh_gateway: 'ok' } })],
+  ['GET', /^\/system\/health$/, () => ({ service: 'controlplane', version: DEMO_VERSION, status: 'ready', checks: { postgres: 'ok', openbao: 'ok', audit: 'ok', ssh_gateway: 'ok' } })],
   ['GET', /^\/auth\/session$/, () => (state.signedIn ? session() : problem(401, 'UNAUTHENTICATED', 'Not signed in'))],
   ['POST', /^\/auth\/login$/, () => {
     state.signedIn = true;
@@ -138,6 +146,21 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', /^\/auth\/sso\/providers$/, () => ({ items: [] })],
   ['GET', /^\/me\/preferences$/, () => state.prefs],
   // API tokens (ADR-0141): the demo shows a token once, never a real one.
+  ['GET', /^\/me\/ssh-keys$/, () => ({ items: state.sshKeys, ssh_gateway: { host: 'bastion.demo.invalid', port: 2222 } })],
+  ['POST', /^\/me\/ssh-keys$/, (r) => {
+    const [algorithm = '', blob = '', ...comment] = String(r.body.public_key).trim().split(/\s+/);
+    if (!/^(ssh|ecdsa)-/.test(algorithm) || !blob) return problem(400, 'INVALID_SSH_KEY', 'Not a public key');
+    const k = {
+      id: uuid(), name: typeof r.body.name === 'string' ? r.body.name : comment.join(' ') || algorithm, public_key: `${algorithm} ${blob}`,
+      fingerprint: `SHA256:${blob.replace(/[^A-Za-z0-9]/g, '').slice(-43)}`, created_at: D.iso(Date.now()),
+    };
+    state.sshKeys.unshift(k);
+    return k;
+  }],
+  ['DELETE', /^\/me\/ssh-keys\/([^/]+)$/, (r) => {
+    state.sshKeys = state.sshKeys.filter((k) => k.id !== r.m[1]);
+    return undefined;
+  }],
   ['GET', /^\/api-token-presets$/, () => D.API_TOKEN_PRESETS],
   ['GET', /^\/me\/api-tokens$/, () => ({ items: state.apiTokens.filter((t) => t.user_id === D.me.id) })],
   ['GET', /^\/api-tokens$/, () => ({ items: state.apiTokens })],
@@ -170,6 +193,31 @@ const routes: [string, RegExp, Handler][] = [
     return state.prefs;
   }],
   ['GET', /^\/me\/mfa$/, () => ({ totp: true, confirmed_at: D.iso(Date.now() - 90 * 86_400_000), recovery_codes_left: 8, required: true, security_keys: 1, security_key_required: false, webauthn_available: true, radius: false })],
+  ['GET', /^\/installation\/time-sync$/, () => demoTimeSync()],
+  ['PUT', /^\/installation\/time-sync$/, (r) => {
+    Object.assign(state.timeSync, r.body, { updated_at: D.iso(Date.now()), updated_by: 'admin' });
+    return demoTimeSync();
+  }],
+  ['GET', /^\/installation\/smtp$/, () => state.smtp],
+  ['PUT', /^\/installation\/smtp$/, (r) => {
+    const { password, ...rest } = r.body;
+    Object.assign(state.smtp, rest, { updated_at: D.iso(Date.now()), updated_by: 'admin' });
+    if (typeof password === 'string') state.smtp.has_password = password !== '';
+    return state.smtp;
+  }],
+  ['POST', /^\/installation\/smtp\/test$/, () => ({ sent: true })],
+  ['GET', new RegExp(`^/orgs/${ORG}/notification-rules$`), () => ({ smtp_enabled: state.smtp.enabled === true, items: demoRules() })],
+  ['PUT', new RegExp(`^/orgs/${ORG}/notification-rules/[a-z_]+$`), (r) => {
+    const event = r.path.split('/').pop() ?? '';
+    state.notificationRules.set(event, { ...r.body, custom: true, updated_at: D.iso(Date.now()) });
+    return demoRules().find((x) => x.event === event);
+  }],
+  ['DELETE', new RegExp(`^/orgs/${ORG}/notification-rules/[a-z_]+$`), (r) => {
+    const event = r.path.split('/').pop() ?? '';
+    state.notificationRules.delete(event);
+    return demoRules().find((x) => x.event === event);
+  }],
+  ['GET', new RegExp(`^/orgs/${ORG}/mail-outbox$`), () => ({ items: demoOutbox() })],
   ['GET', /^\/branding$/, () => ({ customized: true, banner: { text: banner, level: 'info' } })],
   ['GET', /^\/system\/license$/, () => D.license],
   ['GET', /^\/system\/tasks$/, () => demoTasks()],
@@ -411,6 +459,7 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', new RegExp(`^/orgs/${ORG}/command-policies$`), () => ({ items: D.commandPolicies })],
   ['GET', new RegExp(`^/orgs/${ORG}/command-policies/([^/]+)$`), (r) => D.commandPolicies.find((p) => p.id === r.m[1]) ?? problem(404, 'NOT_FOUND', 'Not found')],
   ['GET', new RegExp(`^/orgs/${ORG}/masking-policies$`), () => ({ items: D.maskingPolicies })],
+  ['GET', new RegExp(`^/orgs/${ORG}/clipboard-policies$`), () => ({ items: D.clipboardPolicies })],
   ['GET', /^\/installation\/settings$/, () => ({ gateway_loss_limit_seconds: 300, openbao_seal_allowed: true, openbao_configured: true, openbao_seal_permitted: true })],
   ['GET', new RegExp(`^/orgs/${ORG}/(command|connection)-reviews$`), (r) => {
     const view = r.params.get('view');
@@ -566,6 +615,54 @@ export function installFetch(): void {
 export { state as demoState };
 
 /** The background tasks (ADR-0128), as a healthy installation shows them. */
+/** The hosts' clock (ADR-0156): two hosts following the internal servers. */
+function demoTimeSync() {
+  const now = Date.now();
+  return {
+    default_pools: ['0.pool.ntp.org', '1.pool.ntp.org', '2.pool.ntp.org', '3.pool.ntp.org'],
+    ...state.timeSync,
+    hosts: [
+      { node: 'bastion-a', reported_at: D.iso(now - 20_000), current: true, daemon: 'chrony', managed: true, synchronized: true, source: '10.20.0.10', offset_ms: 0.41 },
+      { node: 'bastion-b', reported_at: D.iso(now - 45_000), current: true, daemon: 'chrony', managed: true, synchronized: true, source: '10.20.0.11', offset_ms: -1.7 },
+    ],
+  };
+}
+
+const NOTIFICATION_EVENTS: [string, string, boolean, boolean][] = [
+  ['command_denied', 'security', false, false],
+  ['command_alert', 'security', false, false],
+  ['session_terminated', 'security', true, false],
+  ['login_failures', 'security', false, false],
+  ['panic', 'security', false, false],
+  ['audit_export_failing', 'security', false, false],
+  ['command_review_pending', 'approvals', false, true],
+  ['connection_review_pending', 'approvals', false, true],
+  ['access_request_created', 'approvals', false, false],
+  ['review_decided', 'user', true, false],
+  ['access_granted', 'user', true, false],
+  ['access_denied', 'user', true, false],
+  ['access_ending', 'user', true, false],
+  ['access_expired', 'user', true, false],
+];
+
+function demoRules() {
+  return NOTIFICATION_EVENTS.map(([event, group, subject, reviewers]) => ({
+    event, group, subject_allowed: subject, reviewers_allowed: reviewers, enabled: true,
+    to_subject: group === 'user', to_reviewers: reviewers, to_admins: group !== 'user' && !reviewers,
+    users: [], groups: [], addresses: event === 'command_denied' ? ['soc@corp.example'] : [], custom: event === 'command_denied',
+    ...state.notificationRules.get(event),
+  }));
+}
+
+function demoOutbox() {
+  const now = Date.now();
+  return [
+    { id: 'm-3', event: 'command_review_pending', recipient: 'bob@corp.example', subject: '[BastionOS] Commande à approuver', status: 'sent', attempts: 1, created_at: D.iso(now - 9 * 60_000), sent_at: D.iso(now - 9 * 60_000) },
+    { id: 'm-2', event: 'command_denied', recipient: 'soc@corp.example', subject: '[BastionOS] Commande interdite bloquée', status: 'sent', attempts: 1, created_at: D.iso(now - 52 * 60_000), sent_at: D.iso(now - 52 * 60_000) },
+    { id: 'm-1', event: 'access_ending', recipient: 'alice@corp.example', subject: '[BastionOS] Accès bientôt terminé', status: 'sent', attempts: 1, created_at: D.iso(now - 26 * 3_600_000), sent_at: D.iso(now - 26 * 3_600_000) },
+  ];
+}
+
 function demoTasks() {
   const now = Date.now();
   const run = (name: string, every: number, ago: number, count: number, runs: number) => {

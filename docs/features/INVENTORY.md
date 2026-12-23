@@ -77,6 +77,28 @@ template's while it has a secret or followers (`409 TEMPLATE_IN_USE`).
 A template in use is only disabled (`409 TEMPLATE_IN_USE` on delete), and
 a disabled one is not applied (`409 TEMPLATE_DISABLED`).
 
+**A secret per asset** ([ADR-0154](../adr/0154-per-asset-template-secrets.md),
+Secrets Autopilot): a template with `secret_strategy: per_asset`
+(`password` or `ssh_key`) holds no secret. Applying it queues, for each of
+its accounts still without a secret, a push through the asset's
+privileged account (`push_via`, else its service account, else `root`, else
+the first by name) that
+creates the account on the machine if missing and sets a generated
+secret. The answer gives, per asset, `push.status`: `queued` with the
+rotation, or why not (`no_privileged_account`, `not_entitled`,
+`access_denied`, `rotation_in_progress`, `not_rotatable`, `unavailable`);
+applying again retries. `password_rules` (`length` 16 to 64, `symbols`,
+`exclude`) apply to every password generated for the template's accounts:
+pushes and later rotations. In the console, the new asset form can give
+templates to the asset it creates, after its first account (which can be
+marked privileged).
+
+Acceptance: a per-asset template applied to a folder creates the account
+on each machine that has a privileged account, with a password of its own
+that follows the template's rules; the assets without one are listed and
+get theirs when the template is applied again after a privileged account
+is added.
+
 ## 3. Permissions
 
 | Permission | `org_admin` | `org_auditor` |

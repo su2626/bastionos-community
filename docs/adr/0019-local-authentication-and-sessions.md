@@ -96,6 +96,16 @@ known username can be held this way by someone who keeps failing; the
 wait is bounded at 15 minutes for that reason. Set by
 `BASTION_LOGIN_BLOCK_AFTER` (0 turns it off) and `BASTION_LOGIN_BLOCK_MAX`
 (Helm `controlplane.session.loginBlockAfter`, `loginBlockMax`).
+Amended 2026-12-22: from the 15th wrong second-factor code of a user (five
+SSH connections of three tries), the next ones are refused with `429` for
+10 minutes, and again after each further wrong one until a right code or
+an hour without failure. The thresholds are fixed. They are counted per
+user whatever the session and the client address, on the console and the
+SSH gateway, at sign-in and when a code confirms an action. Codes being
+checked at the same moment count as failed until their answer, so sending
+many at once gives no more guesses. A right code ends the count. Only
+someone who already holds the password can make a user wait; a sign-in
+with a security key is not held.
 
 **Sessions.** A login creates a row in `sessions` and sets the cookie
 `__Host-bastionos_session` (HttpOnly, Secure, SameSite=Strict, Path=/,

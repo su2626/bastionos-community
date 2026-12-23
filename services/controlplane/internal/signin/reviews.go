@@ -36,6 +36,9 @@ const (
 	ReviewApproved = "approved"
 	ReviewDenied   = "denied"
 	ReviewExpired  = "expired"
+	// ReviewNotified is a sign-in let through by a notify rule and told
+	// to its reviewers (ADR-0160): nobody decides it.
+	ReviewNotified = "notified"
 )
 
 // Review views.
@@ -43,6 +46,8 @@ const (
 	ViewToReview = "to_review"
 	ViewMine     = "mine"
 	ViewAll      = "all"
+	// ViewNotices lists the sign-ins told to the viewer (ADR-0160).
+	ViewNotices = "notices"
 )
 
 // Review errors.
@@ -87,7 +92,7 @@ func (r Review) StatusAt(now time.Time) string {
 // ValidReviewStatus reports whether s narrows a list ("" for none).
 func ValidReviewStatus(s string) bool {
 	switch s {
-	case "", ReviewPending, ReviewApproved, ReviewDenied, ReviewExpired:
+	case "", ReviewPending, ReviewApproved, ReviewDenied, ReviewExpired, ReviewNotified:
 		return true
 	}
 	return false
@@ -172,6 +177,36 @@ func (s *Store) OpenReview(ctx context.Context, tx pgx.Tx, rule *Rule, h Held) (
 	return id, nil
 }
 
+// Notify records that rule let h through and tells its reviewers
+// (ADR-0160): a review in status notified, which the reviewers find in
+// their notices, and an audit event.
+func (s *Store) Notify(ctx context.Context, rule *Rule, h Held) error {
+	if rule == nil || rule.Action != ActionNotify || len(rule.Reviewers) == 0 {
+		return ErrInvalid
+	}
+	err := s.db.InSystem(ctx, func(tx pgx.Tx) error {
+		now := s.now().UTC()
+		id := uuid.Must(uuid.NewV7())
+		if _, err := tx.Exec(ctx, `INSERT INTO sign_in_reviews (id, user_id, rule_id, rule_name, reviewers, client, client_address, user_agent,
+				method, created_at, expires_at, status, decided_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'notified', $10)`,
+			id, h.User.ID, rule.ID, rule.Name, rule.Reviewers, h.Client, truncate(h.ClientAddress, 64), truncate(h.UserAgent, 512),
+			truncate(h.Method, 32), now, now.Add(time.Minute)); err != nil {
+			return err
+		}
+		actor := audit.UserActor(h.User.ID, h.User.Username)
+		reviewers := make([]string, len(rule.Reviewers))
+		for i, r := range rule.Reviewers {
+			reviewers[i] = r.String()
+		}
+		return audit.Append(ctx, tx, audit.Event{Schema: ReviewEvent, Org: store.SystemOrgID, Actor: &actor,
+			Target: map[string]string{"user_id": h.User.ID.String()}, Outcome: audit.Success,
+			Data: map[string]any{"review_id": id.String(), "status": ReviewNotified, "rule_id": rule.ID.String(), "rule_name": rule.Name,
+				"reviewers": reviewers, "client": h.Client, "source_ip": h.ClientAddress, "method": h.Method}})
+	})
+	return mapError(err)
+}
+
 // GetReview returns a review, its status as of now. viewer, when not
 // uuid.Nil, gets MayDecide.
 func (s *Store) GetReview(ctx context.Context, id, viewer uuid.UUID) (Review, error) {
@@ -212,6 +247,8 @@ func (s *Store) ListReviews(ctx context.Context, viewer uuid.UUID, view, status 
 		where = append(where, "$2 = ANY(r.reviewers)", "r.user_id <> $2", "r.status = 'pending'", "r.expires_at > $3")
 	case ViewMine:
 		where = append(where, "r.user_id = $2")
+	case ViewNotices:
+		where = append(where, "$2 = ANY(r.reviewers)", "r.status = 'notified'")
 	case ViewAll:
 	default:
 		return nil, uuid.Nil, ErrInvalid
@@ -222,7 +259,7 @@ func (s *Store) ListReviews(ctx context.Context, viewer uuid.UUID, view, status 
 		where = append(where, "r.status = 'pending'", "r.expires_at > $3")
 	case ReviewExpired:
 		where = append(where, "(r.status = 'expired' OR (r.status = 'pending' AND r.expires_at <= $3))")
-	case ReviewApproved, ReviewDenied:
+	case ReviewApproved, ReviewDenied, ReviewNotified:
 		args = append(args, status)
 		where = append(where, "r.status = $4")
 	default:

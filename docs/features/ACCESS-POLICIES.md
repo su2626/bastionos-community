@@ -28,6 +28,27 @@ A policy is a typed record of one organization:
 | `actions` | What an allow grants, or what a deny takes away ([ADR-0024](../adr/0024-policy-actions.md)): `connect` (shells and commands), `download` (reading files over SFTP), `export` (downloading tables from the SQL workbench, [ADR-0093](../adr/0093-workbench-exports.md)), `upload` (sending and changing files over SFTP). At least one. Written without any: `connect` for an allow, all four for a deny. |
 | `confirmation` | On an allow only ([ADR-0138](../adr/0138-connection-confirmation.md)): `users`, `groups` (up to 50 each) and `minutes` (1 to 30, default 5). A reviewer, never the user, confirms each connection this allow grants before it opens; one approval opens one connection of the asking session within 10 minutes. The API answers `409 CONFIRMATION_REQUIRED` with `review_id`; the SSH gateway holds the client; *Connections to confirm* lists what waits. |
 
+### Broad forms and priorities (ADR-0160)
+
+| Field | Meaning |
+|---|---|
+| `priority` | 1 to 1000, default 50. Of the policies that apply, **only those of the best (lowest) priority decide**; within it, allows minus denies as above. Left at the default, every policy decides together, as before. |
+| `all_users` | Every member of the organization, instead of subjects. |
+| `user_filter` | Members chosen by attributes (`username`, `display_name`, `email`, `group`): up to 10 conditions `{attr, op, values}`, all must hold. Replaces the subjects. |
+| `all_assets` | Every account of every asset, instead of targets. |
+| `asset_filter` | Targets chosen by attributes (`name`, `address`, `platform`, `tag`, `node`, `account`), as above. Replaces the targets. |
+| `account_names` | Up to 50 account usernames (case ignored): only those accounts of the targets. Empty: every account. |
+| `source_ranges` | Address ranges `a.b.c.d-e.f.g.h` next to `source_cidrs`. |
+
+Operators: `equals`, `not_equals`, `contains`, `starts_with`, `ends_with`,
+`regex` (RE2, case kept), `in_network` (address only, CIDR or range); the
+others ignore case. A deny's user filter also sees the user's disabled
+groups. A priority lets a narrow allow beat a broad deny: give the deny a
+worse (higher) number only on purpose.
+
+During a rolling upgrade a control plane on 1.6.2 ignores these fields:
+use them once every node runs 1.6.3.
+
 Subjects and targets must belong to the organization (composite foreign
 keys, and a check that answers `400` before the insert). A node named by a
 policy cannot be deleted (`409 NODE_NOT_EMPTY`): deleting it would silently

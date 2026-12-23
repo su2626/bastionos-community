@@ -88,8 +88,8 @@ func rotationID(g Grant) string {
 // reports it.
 func (s *Server) headlessRotate(ctx context.Context, g Grant, log *slog.Logger) {
 	reporter, _ := s.CP.(RotationReporter)
-	if g.Mode != "rotate" || g.Rotation == nil || !rotatable(g.CredentialType) || !g.May("connect") {
-		log.Warn("claimed rotation refused: neither a password nor a key rotation")
+	if g.Mode != "rotate" || !mayRotate(g) || !g.May("connect") {
+		log.Warn("claimed rotation refused: not one this gateway makes")
 		_ = reportRotation(reporter, g, rotationFailed, "control_plane_refused", log)
 		s.end(g, true, "control_plane_refused")
 		return

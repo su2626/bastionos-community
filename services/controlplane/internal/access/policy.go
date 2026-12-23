@@ -70,7 +70,12 @@ const (
 	MaxTargets   = 100
 	MaxProtocols = 20
 	MaxCIDRs     = 50
-	MaxWindows   = 28
+	MaxWindows   = 84
+	// Priorities (ADR-0160): lower decides first; DefaultPriority for a
+	// policy written without one.
+	MinPriority     = 1
+	MaxPriority     = 1000
+	DefaultPriority = 50
 )
 
 // ErrUnknownReference is returned when a subject or target is not a
@@ -95,17 +100,32 @@ type Policy struct {
 	Description string
 	Effect      string
 	Status      string
-	Users       []uuid.UUID
-	Groups      []uuid.UUID
-	Nodes       []uuid.UUID
-	Assets      []uuid.UUID
-	Accounts    []uuid.UUID
-	Protocols   []string // empty: every protocol
-	SourceCIDRs []netip.Prefix
-	ValidFrom   *time.Time
-	ValidUntil  *time.Time
-	TimeZone    string
-	Schedule    []Window // empty: any time
+	// Priority: only the matching policies of the best (lowest)
+	// priority decide a connection (ADR-0160).
+	Priority int
+	Users    []uuid.UUID
+	Groups   []uuid.UUID
+	// AllUsers names every member; UserFilter names the members whose
+	// attributes it matches (ADR-0160). One form at a time.
+	AllUsers   bool
+	UserFilter Filter
+	Nodes      []uuid.UUID
+	Assets     []uuid.UUID
+	Accounts   []uuid.UUID
+	// AllAssets names every account; AssetFilter the accounts whose asset
+	// (and username) it matches. AccountNames, when not empty, keeps only
+	// the accounts of these usernames, whatever names the targets.
+	AllAssets    bool
+	AssetFilter  Filter
+	AccountNames []string
+	Protocols    []string // empty: every protocol
+	SourceCIDRs  []netip.Prefix
+	// SourceRanges are address ranges, next to SourceCIDRs.
+	SourceRanges []Range
+	ValidFrom    *time.Time
+	ValidUntil   *time.Time
+	TimeZone     string
+	Schedule     []Window // empty: any time
 	// Actions are granted by an allow and taken away by a deny; sorted,
 	// at least one.
 	Actions []string
@@ -126,13 +146,21 @@ type Policy struct {
 // the current one (active for a new policy); an empty TimeZone is UTC.
 type Input struct {
 	Name, Description, Effect, Status string
-	Users, Groups                     []uuid.UUID
-	Nodes, Assets, Accounts           []uuid.UUID
-	Protocols                         []string
-	SourceCIDRs                       []string
-	ValidFrom, ValidUntil             *time.Time
-	TimeZone                          string
-	Schedule                          []Window
+	// Priority 0 is DefaultPriority.
+	Priority                int
+	Users, Groups           []uuid.UUID
+	AllUsers                bool
+	UserFilter              Filter
+	Nodes, Assets, Accounts []uuid.UUID
+	AllAssets               bool
+	AssetFilter             Filter
+	AccountNames            []string
+	Protocols               []string
+	SourceCIDRs             []string
+	SourceRanges            []string
+	ValidFrom, ValidUntil   *time.Time
+	TimeZone                string
+	Schedule                []Window
 	// Actions empty means DefaultActions(Effect).
 	Actions []string
 	// ConfirmUsers and ConfirmGroups confirm each connection of an allow,
@@ -174,6 +202,7 @@ func distinct(ids []uuid.UUID) bool {
 func (in Input) normalize() (Policy, error) {
 	p := Policy{
 		Name: strings.TrimSpace(in.Name), Description: strings.TrimSpace(in.Description), Effect: in.Effect, Status: in.Status,
+		Priority: in.Priority, AllUsers: in.AllUsers, AllAssets: in.AllAssets,
 		Users: sorted(in.Users), Groups: sorted(in.Groups), Nodes: sorted(in.Nodes), Assets: sorted(in.Assets), Accounts: sorted(in.Accounts),
 		ValidFrom: utc(in.ValidFrom), ValidUntil: utc(in.ValidUntil), TimeZone: in.TimeZone,
 		Protocols: []string{}, SourceCIDRs: []netip.Prefix{}, Schedule: []Window{},
@@ -209,12 +238,43 @@ func (in Input) normalize() (Policy, error) {
 	if p.TimeZone == "" {
 		p.TimeZone = "UTC"
 	}
+	if p.Priority == 0 {
+		p.Priority = DefaultPriority
+	}
+	var err error
+	if p.UserFilter, err = NormalizeFilter(in.UserFilter, UserAttrs); err != nil {
+		return Policy{}, iam.ErrInvalid
+	}
+	if p.AssetFilter, err = NormalizeFilter(in.AssetFilter, AssetAttrs); err != nil {
+		return Policy{}, iam.ErrInvalid
+	}
+	if p.AccountNames, err = NormalizeAccountNames(in.AccountNames); err != nil {
+		return Policy{}, iam.ErrInvalid
+	}
+	if p.SourceRanges, err = NormalizeRanges(in.SourceRanges); err != nil {
+		return Policy{}, iam.ErrInvalid
+	}
 	subjects, targets := len(p.Users)+len(p.Groups), len(p.Nodes)+len(p.Assets)+len(p.Accounts)
+	// One form of subjects (every user, a filter, or names), one form of
+	// targets.
+	subjectForms, targetForms := 0, 0
+	for _, used := range []bool{p.AllUsers, len(p.UserFilter) > 0, subjects > 0} {
+		if used {
+			subjectForms++
+		}
+	}
+	for _, used := range []bool{p.AllAssets, len(p.AssetFilter) > 0, targets > 0} {
+		if used {
+			targetForms++
+		}
+	}
 	switch {
 	case !validName(p.Name), len([]rune(p.Description)) > 1000,
 		p.Effect != EffectAllow && p.Effect != EffectDeny,
 		p.Status != "" && p.Status != StatusActive && p.Status != StatusDisabled,
-		subjects == 0, subjects > MaxSubjects, targets == 0, targets > MaxTargets,
+		p.Priority < MinPriority, p.Priority > MaxPriority,
+		subjectForms != 1, subjects > MaxSubjects, targetForms != 1, targets > MaxTargets,
+		len(in.SourceCIDRs)+len(in.SourceRanges) > MaxCIDRs,
 		!distinct(p.Users), !distinct(p.Groups), !distinct(p.Nodes), !distinct(p.Assets), !distinct(p.Accounts),
 		len(in.Protocols) > MaxProtocols, len(in.SourceCIDRs) > MaxCIDRs, len(in.Schedule) > MaxWindows,
 		p.ValidFrom != nil && p.ValidUntil != nil && !p.ValidFrom.Before(*p.ValidUntil):
@@ -391,17 +451,29 @@ const policyColumns = `p.id, p.org_id, p.name, p.description, p.effect, p.status
 	coalesce((SELECT array_agg(t.node_id ORDER BY t.node_id) FROM access_policy_targets t WHERE t.org_id = p.org_id AND t.policy_id = p.id AND t.node_id IS NOT NULL), '{}'),
 	coalesce((SELECT array_agg(t.asset_id ORDER BY t.asset_id) FROM access_policy_targets t WHERE t.org_id = p.org_id AND t.policy_id = p.id AND t.asset_id IS NOT NULL), '{}'),
 	coalesce((SELECT array_agg(t.account_id ORDER BY t.account_id) FROM access_policy_targets t WHERE t.org_id = p.org_id AND t.policy_id = p.id AND t.account_id IS NOT NULL), '{}'),
-	coalesce(p.managed_by, ''), coalesce(p.reference, ''), p.confirm_users, p.confirm_groups, p.confirm_minutes`
+	coalesce(p.managed_by, ''), coalesce(p.reference, ''), p.confirm_users, p.confirm_groups, p.confirm_minutes,
+	p.priority, p.all_users, p.user_filter, p.all_assets, p.asset_filter, p.account_names, p.source_ranges`
 
 func scanPolicy(row pgx.CollectableRow) (Policy, error) {
 	var p Policy
-	var cidrs []string
-	var schedule []byte
+	var cidrs, ranges []string
+	var schedule, userFilter, assetFilter []byte
 	if err := row.Scan(&p.ID, &p.OrgID, &p.Name, &p.Description, &p.Effect, &p.Status, &p.Protocols, &cidrs,
 		&p.ValidFrom, &p.ValidUntil, &p.TimeZone, &schedule, &p.Actions, &p.CreatedAt, &p.UpdatedAt,
 		&p.Users, &p.Groups, &p.Nodes, &p.Assets, &p.Accounts, &p.ManagedBy, &p.Reference,
-		&p.ConfirmUsers, &p.ConfirmGroups, &p.ConfirmMinutes); err != nil {
+		&p.ConfirmUsers, &p.ConfirmGroups, &p.ConfirmMinutes,
+		&p.Priority, &p.AllUsers, &userFilter, &p.AllAssets, &assetFilter, &p.AccountNames, &ranges); err != nil {
 		return Policy{}, err
+	}
+	var ferr error
+	if p.UserFilter, ferr = DecodeFilter(userFilter); ferr != nil {
+		return Policy{}, errors.New("stored policy: bad user filter")
+	}
+	if p.AssetFilter, ferr = DecodeFilter(assetFilter); ferr != nil {
+		return Policy{}, errors.New("stored policy: bad asset filter")
+	}
+	if p.SourceRanges, ferr = ParseRanges(ranges); ferr != nil {
+		return Policy{}, errors.New("stored policy: bad address range")
 	}
 	p.SourceCIDRs = make([]netip.Prefix, 0, len(cidrs))
 	for _, c := range cidrs {
@@ -481,6 +553,15 @@ func writeMembers(ctx context.Context, tx pgx.Tx, org, id uuid.UUID, p Policy) e
 	return nil
 }
 
+// filters returns the stored form of the filters of p.
+func filters(p Policy) (users, assets []byte, err error) {
+	if users, err = EncodeFilter(p.UserFilter); err != nil {
+		return nil, nil, err
+	}
+	assets, err = EncodeFilter(p.AssetFilter)
+	return users, assets, err
+}
+
 func cidrStrings(ps []netip.Prefix) []string {
 	out := make([]string, 0, len(ps))
 	for _, p := range ps {
@@ -496,6 +577,8 @@ func changed(ctx context.Context, tx pgx.Tx, org uuid.UUID, action string, p Pol
 		Data: audit.Change("access_policy", action, p.ID, map[string]any{
 			"name": p.Name, "effect": p.Effect, "status": p.Status, "actions": p.Actions,
 			"subjects": len(p.Users) + len(p.Groups), "targets": len(p.Nodes) + len(p.Assets) + len(p.Accounts),
+			"priority": p.Priority, "all_users": p.AllUsers, "user_filter": len(p.UserFilter),
+			"all_assets": p.AllAssets, "asset_filter": len(p.AssetFilter), "account_names": len(p.AccountNames),
 			"managed_by": p.ManagedBy, "reference": p.Reference,
 			"confirm_reviewers": len(p.ConfirmUsers) + len(p.ConfirmGroups), "confirm_minutes": p.ConfirmMinutes}),
 	})
@@ -522,13 +605,20 @@ func createTx(ctx context.Context, tx pgx.Tx, org uuid.UUID, in Input, module, r
 	if err != nil {
 		return Policy{}, err
 	}
+	userFilter, assetFilter, err := filters(p)
+	if err != nil {
+		return Policy{}, err
+	}
 	id := uuid.Must(uuid.NewV7())
 	if _, err := tx.Exec(ctx, `INSERT INTO access_policies (id, org_id, name, description, effect, status, protocols, source_cidrs,
-			valid_from, valid_until, time_zone, schedule, actions, managed_by, reference, confirm_users, confirm_groups, confirm_minutes)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8::cidr[], $9, $10, $11, $12, $13, NULLIF($14, ''), NULLIF($15, ''), $16, $17, $18)`,
+			valid_from, valid_until, time_zone, schedule, actions, managed_by, reference, confirm_users, confirm_groups, confirm_minutes,
+			priority, all_users, user_filter, all_assets, asset_filter, account_names, source_ranges)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8::cidr[], $9, $10, $11, $12, $13, NULLIF($14, ''), NULLIF($15, ''), $16, $17, $18,
+			$19, $20, $21, $22, $23, $24, $25)`,
 		id, org, p.Name, p.Description, p.Effect, p.Status, p.Protocols, cidrStrings(p.SourceCIDRs),
 		p.ValidFrom, p.ValidUntil, p.TimeZone, schedule, p.Actions, module, reference,
-		p.ConfirmUsers, p.ConfirmGroups, p.ConfirmMinutes); err != nil {
+		p.ConfirmUsers, p.ConfirmGroups, p.ConfirmMinutes,
+		p.Priority, p.AllUsers, userFilter, p.AllAssets, assetFilter, p.AccountNames, RangeStrings(p.SourceRanges)); err != nil {
 		return Policy{}, mapError(err)
 	}
 	if err := writeMembers(ctx, tx, org, id, p); err != nil {
@@ -606,6 +696,10 @@ func (s *Store) Replace(ctx context.Context, org, id uuid.UUID, in Input) (Polic
 		if err != nil {
 			return err
 		}
+		userFilter, assetFilter, err := filters(p)
+		if err != nil {
+			return err
+		}
 		// The actions are written here: a previous version, which does
 		// not, gets the defaults of the effect (migration 0014).
 		if _, err := tx.Exec(ctx, "SELECT set_config('bastionos.policy_actions', 'on', true)"); err != nil {
@@ -613,11 +707,14 @@ func (s *Store) Replace(ctx context.Context, org, id uuid.UUID, in Input) (Polic
 		}
 		if _, err := tx.Exec(ctx, `UPDATE access_policies SET name = $3, description = $4, effect = $5, status = $6, protocols = $7,
 				source_cidrs = $8::cidr[], valid_from = $9, valid_until = $10, time_zone = $11, schedule = $12, actions = $13, updated_at = $14,
-				confirm_users = $15, confirm_groups = $16, confirm_minutes = $17
+				confirm_users = $15, confirm_groups = $16, confirm_minutes = $17,
+				priority = $18, all_users = $19, user_filter = $20, all_assets = $21, asset_filter = $22, account_names = $23,
+				source_ranges = $24
 			WHERE org_id = $1 AND id = $2`,
 			org, id, p.Name, p.Description, p.Effect, p.Status, p.Protocols, cidrStrings(p.SourceCIDRs),
 			p.ValidFrom, p.ValidUntil, p.TimeZone, schedule, p.Actions, time.Now().UTC(),
-			p.ConfirmUsers, p.ConfirmGroups, p.ConfirmMinutes); err != nil {
+			p.ConfirmUsers, p.ConfirmGroups, p.ConfirmMinutes,
+			p.Priority, p.AllUsers, userFilter, p.AllAssets, assetFilter, p.AccountNames, RangeStrings(p.SourceRanges)); err != nil {
 			return err
 		}
 		if err := writeMembers(ctx, tx, org, id, p); err != nil {
@@ -695,12 +792,28 @@ func (s *Store) RemoveUser(ctx context.Context, org, id, user uuid.UUID) error {
 // masked networks; UTC for an empty zone). Used by the sign-in rules
 // (ADR-0137).
 func NormalizeConditions(cidrs []string, tz string, schedule []Window) ([]netip.Prefix, string, []Window, error) {
+	c, err := NormalizeAllConditions(cidrs, nil, tz, schedule)
+	return c.CIDRs, c.TimeZone, c.Schedule, err
+}
+
+// Conditions are networks, address ranges, a time zone and a schedule in
+// canonical form.
+type Conditions struct {
+	CIDRs    []netip.Prefix
+	Ranges   []Range
+	TimeZone string
+	Schedule []Window
+}
+
+// NormalizeAllConditions is NormalizeConditions with address ranges
+// (ADR-0160): at most MaxCIDRs networks and ranges in all.
+func NormalizeAllConditions(cidrs, ranges []string, tz string, schedule []Window) (Conditions, error) {
 	p, err := Input{Name: "x", Effect: EffectAllow, Users: []uuid.UUID{uuid.New()}, Assets: []uuid.UUID{uuid.New()},
-		SourceCIDRs: cidrs, TimeZone: tz, Schedule: schedule}.normalize()
+		SourceCIDRs: cidrs, SourceRanges: ranges, TimeZone: tz, Schedule: schedule}.normalize()
 	if err != nil {
-		return nil, "", nil, err
+		return Conditions{}, err
 	}
-	return p.SourceCIDRs, p.TimeZone, p.Schedule, nil
+	return Conditions{CIDRs: p.SourceCIDRs, Ranges: p.SourceRanges, TimeZone: p.TimeZone, Schedule: p.Schedule}, nil
 }
 
 // EncodeSchedule is the stored (and API) form of a schedule.

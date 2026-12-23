@@ -8,8 +8,11 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/google/uuid"
+
 	"github.com/su2626/bastionos/services/controlplane/internal/api/apigen"
 	"github.com/su2626/bastionos/services/controlplane/internal/authz"
+	"github.com/su2626/bastionos/services/controlplane/internal/connect"
 	"github.com/su2626/bastionos/services/controlplane/internal/iam"
 	"github.com/su2626/bastionos/services/controlplane/internal/inventory"
 )
@@ -23,7 +26,7 @@ func secretsUnavailable() apigen.UnavailableApplicationProblemPlusJSONResponse {
 
 // SetAccountSecret implements PUT /orgs/{orgId}/accounts/{accountId}/secret.
 func (s *Server) SetAccountSecret(ctx context.Context, req apigen.SetAccountSecretRequestObject) (apigen.SetAccountSecretResponseObject, error) {
-	_, visible, allowed, err := s.inventoryCaller(ctx, req.OrgId, authz.SecretsWrite, true)
+	c, visible, allowed, err := s.inventoryCaller(ctx, req.OrgId, authz.SecretsWrite, true)
 	nf := apigen.SetAccountSecret404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse: notFound()}
 	switch {
 	case err != nil:
@@ -63,7 +66,22 @@ func (s *Server) SetAccountSecret(ctx context.Context, req apigen.SetAccountSecr
 	case err != nil:
 		return nil, err
 	}
+	s.rotateServiceAccount(ctx, req.OrgId, req.AccountId, c.user)
 	return apigen.SetAccountSecret204Response{}, nil
+}
+
+// rotateServiceAccount asks, when account is a service account, for the
+// rotation of the secret user just stored or made it use (ADR-0153): the
+// secret a person typed is never the one in use for long. The secret is
+// stored either way; a rotation that cannot be asked for is logged, and the
+// next pass tries again.
+func (s *Server) rotateServiceAccount(ctx context.Context, org, account uuid.UUID, user iam.User) {
+	if s.Connections == nil {
+		return
+	}
+	if err := s.Connections.RotateServiceAccount(ctx, org, account, user, connect.ServiceRotationStored); err != nil {
+		s.Log.WarnContext(ctx, "the rotation of a service account was not asked for", "account", account.String(), "error", err)
+	}
 }
 
 // DeleteAccountSecret implements DELETE /orgs/{orgId}/accounts/{accountId}/secret.

@@ -33,16 +33,57 @@ type Reach struct {
 // a deny takes actions away only when it has no such condition (one that
 // has marks the access conditional). Validity dates hold as in Evaluate.
 // It over-reports on purpose: a report lists what could be opened.
+//
+// With priorities (ADR-0160), the best priority that applies decides; when
+// one of its policies has a condition, the next priorities may decide at
+// other times and count too, the access then being conditional.
 func Reachable(policies []Policy, req Request, f Facts) Reach {
+	var matched []*Policy
+	for i := range policies {
+		p := &policies[i]
+		if p.Status == StatusActive && p.covers(req, f, p.Effect == EffectDeny) && p.inDates(req) {
+			matched = append(matched, p)
+		}
+	}
+	slices.SortStableFunc(matched, func(a, b *Policy) int { return a.priority() - b.priority() })
+	out := Reach{Actions: []string{}, Policies: []uuid.UUID{}}
+	for start := 0; start < len(matched); {
+		end := start
+		for end < len(matched) && matched[end].priority() == matched[start].priority() {
+			end++
+		}
+		group := matched[start:end]
+		r := reachable(group)
+		out.Allowed = out.Allowed || r.Allowed
+		out.Actions = union(out.Actions, r.Actions)
+		out.Policies = union(out.Policies, r.Policies)
+		out.Conditional = out.Conditional || r.Conditional
+		if !slices.ContainsFunc(group, func(p *Policy) bool { return p.conditioned() }) {
+			break // this priority always decides
+		}
+		if end < len(matched) && (r.Allowed || slices.ContainsFunc(matched[end:], func(p *Policy) bool { return p.Effect == EffectAllow })) {
+			out.Conditional = true
+		}
+		start = end
+	}
+	sortedActions := []string{}
+	for _, a := range AllActions {
+		if slices.Contains(out.Actions, a) {
+			sortedActions = append(sortedActions, a)
+		}
+	}
+	out.Actions = sortedActions
+	slices.SortFunc(out.Policies, func(a, b uuid.UUID) int { return slices.Compare(a[:], b[:]) })
+	return out
+}
+
+// reachable is Reachable within one priority.
+func reachable(matched []*Policy) Reach {
 	var allows []*Policy
 	var denies []*Policy
 	conditional := false
-	for i := range policies {
-		p := &policies[i]
+	for _, p := range matched {
 		deny := p.Effect == EffectDeny
-		if p.Status != StatusActive || !p.covers(req, f, deny) || !p.inDates(req) {
-			continue
-		}
 		if deny {
 			denies = append(denies, p)
 		} else {
@@ -103,7 +144,7 @@ func (p *Policy) inDates(req Request) bool {
 // conditioned reports whether the policy depends on the source address
 // or the hour.
 func (p *Policy) conditioned() bool {
-	return len(p.SourceCIDRs) > 0 || len(p.Schedule) > 0
+	return len(p.SourceCIDRs) > 0 || len(p.SourceRanges) > 0 || len(p.Schedule) > 0
 }
 
 // ReachAccount is an account a member may open, as a report lists it.
@@ -138,11 +179,11 @@ func (s *Store) Reach(ctx context.Context, org uuid.UUID, users []uuid.UUID, at 
 			return err
 		}
 		rows, err := tx.Query(ctx, `SELECT ac.id, ac.username, ac.privileged, p.protocol,
-				a.id, a.name, a.address, a.platform, coalesce(a.node_id, '00000000-0000-0000-0000-000000000000')
+				a.id, a.name, a.address, a.platform, coalesce(a.node_id, '00000000-0000-0000-0000-000000000000'), a.tags
 			FROM accounts ac
 			JOIN assets a ON a.org_id = ac.org_id AND a.id = ac.asset_id
 			JOIN asset_protocols p ON p.org_id = a.org_id AND p.asset_id = a.id
-			WHERE ac.org_id = $1 AND ac.status = 'active' AND a.status = 'active'
+			WHERE ac.org_id = $1 AND ac.status = 'active' AND a.status = 'active' AND NOT ac.service_account
 			ORDER BY lower(a.name), a.id, ac.username, ac.id, p.protocol
 			LIMIT $2`, org, MaxAccessRows+1)
 		if err != nil {
@@ -152,11 +193,12 @@ func (s *Store) Reach(ctx context.Context, org uuid.UUID, users []uuid.UUID, at 
 			acct     ReachAccount
 			protocol string
 			node     uuid.UUID
+			tags     []string
 		}
 		var r row
 		var all []row
 		if _, err := pgx.ForEachRow(rows, []any{&r.acct.Account, &r.acct.Username, &r.acct.Privileged, &r.protocol,
-			&r.acct.Asset, &r.acct.AssetName, &r.acct.Address, &r.acct.Platform, &r.node}, func() error {
+			&r.acct.Asset, &r.acct.AssetName, &r.acct.Address, &r.acct.Platform, &r.node, &r.tags}, func() error {
 			all = append(all, r)
 			return nil
 		}); err != nil {
@@ -185,10 +227,14 @@ func (s *Store) Reach(ctx context.Context, org uuid.UUID, users []uuid.UUID, at 
 			if !ok {
 				continue
 			}
+			uf, err := loadFacts(ctx, tx, org, user, policies)
+			if err != nil {
+				return err
+			}
 			var list []ReachAccount
 			for _, r := range all {
 				d := Reachable(policies, Request{User: user, Account: r.acct.Account, Protocol: r.protocol, At: at},
-					Facts{Asset: r.acct.Asset, Nodes: chain(r.node), Groups: groups})
+					uf.facts(r.acct.Asset, chain(r.node), groups, nodes, r.acct.Username, r.acct.AssetName, r.acct.Address, r.acct.Platform, r.tags))
 				if !d.Allowed {
 					continue
 				}

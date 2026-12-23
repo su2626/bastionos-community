@@ -3,7 +3,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { ApiError } from '../lib/http';
+import { ApiError, minutesLeft } from '../lib/http';
 import { useT } from '../lib/i18n';
 import { editionKey } from '../lib/license';
 
@@ -50,6 +50,8 @@ export function ErrorLine({ error }: { error: unknown }) {
   let text = t('common.error');
   if (error instanceof ApiError && error.code === 'EDITION_REQUIRED') {
     text = t('error.editionRequired', { edition: t(editionKey(error.edition)) });
+  } else if (error instanceof ApiError && error.code === 'RATE_LIMITED' && minutesLeft(error) > 1) {
+    text = t('login.rateLimitedMinutes', { n: minutesLeft(error) });
   } else if (error instanceof ApiError) {
     const known: Record<string, Parameters<typeof t>[0]> = {
       FORBIDDEN: 'error.forbidden',
@@ -85,6 +87,10 @@ export function ErrorLine({ error }: { error: unknown }) {
       KEY_REFUSED: 'error.keyRefused',
       SECURITY_KEY_REQUIRED: 'error.securityKeyRequired',
       INVALID_NAME: 'error.invalidName',
+      PRIVATE_KEY_GIVEN: 'error.privateKeyGiven',
+      INVALID_SSH_KEY: 'error.invalidSshKey',
+      DUPLICATE_SSH_KEY: 'error.duplicateSshKey',
+      TOO_MANY_SSH_KEYS: 'error.tooManySshKeys',
       CSRF_FAILED: 'error.session',
       UNAUTHENTICATED: 'error.session',
       CONNECTION_ENDED: 'error.connectionEnded',

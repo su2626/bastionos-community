@@ -39,6 +39,12 @@ type Account struct {
 	Username       string
 	CredentialType string
 	Privileged     bool
+	// ServiceAccount is an account BastionOS keeps for its own use
+	// (ADR-0153): it pushes the secrets of the asset's other accounts and
+	// is never offered to a person. It is privileged, of type certificate
+	// (an SSH certificate), password or ssh_key, and an asset has at most
+	// one active.
+	ServiceAccount bool
 	Description    string
 	HasSecret      bool
 	// SecretUpdatedAt is when the secret was last stored; nil without one.
@@ -60,16 +66,17 @@ type AccountCreate struct {
 	Username       string
 	CredentialType string
 	Privileged     bool
+	ServiceAccount bool
 	Description    string
 }
 
-const accountColumns = `id, org_id, asset_id, username, credential_type, privileged, description,
+const accountColumns = `id, org_id, asset_id, username, credential_type, privileged, service_account, description,
 	secret_ref IS NOT NULL, secret_updated_at, coalesce(template_id, '00000000-0000-0000-0000-000000000000'), secret_from_template,
 	status, created_at, updated_at`
 
 func scanAccount(row pgx.CollectableRow) (Account, error) {
 	var a Account
-	err := row.Scan(&a.ID, &a.OrgID, &a.AssetID, &a.Username, &a.CredentialType, &a.Privileged, &a.Description,
+	err := row.Scan(&a.ID, &a.OrgID, &a.AssetID, &a.Username, &a.CredentialType, &a.Privileged, &a.ServiceAccount, &a.Description,
 		&a.HasSecret, &a.SecretUpdatedAt, &a.TemplateID, &a.SecretFromTemplate, &a.Status, &a.CreatedAt, &a.UpdatedAt)
 	return a, err
 }
@@ -103,9 +110,17 @@ func CreateAccountTx(ctx context.Context, tx pgx.Tx, org, asset uuid.UUID, c Acc
 	if !validUsername(c.Username) || !validCredentialType(c.CredentialType) || !validDescription(c.Description) {
 		return Account{}, iam.ErrInvalid
 	}
-	rows, err := tx.Query(ctx, `INSERT INTO accounts (id, org_id, asset_id, username, credential_type, privileged, description)
-		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING `+accountColumns,
-		newID(), org, asset, c.Username, c.CredentialType, c.Privileged, c.Description)
+	if c.ServiceAccount {
+		if !validServiceAccount(c.Privileged, c.CredentialType) {
+			return Account{}, ErrServiceAccount
+		}
+		if err := oneServiceAccountTx(ctx, tx, org, asset, uuid.Nil); err != nil {
+			return Account{}, err
+		}
+	}
+	rows, err := tx.Query(ctx, `INSERT INTO accounts (id, org_id, asset_id, username, credential_type, privileged, service_account, description)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING `+accountColumns,
+		newID(), org, asset, c.Username, c.CredentialType, c.Privileged, c.ServiceAccount, c.Description)
 	if err != nil {
 		return Account{}, mapError(err)
 	}
@@ -114,7 +129,8 @@ func CreateAccountTx(ctx context.Context, tx pgx.Tx, org, asset uuid.UUID, c Acc
 		return Account{}, mapError(err)
 	}
 	return a, changed(ctx, tx, org, "account", "create", a.ID, map[string]any{
-		"asset_id": asset.String(), "username": a.Username, "credential_type": a.CredentialType, "privileged": a.Privileged})
+		"asset_id": asset.String(), "username": a.Username, "credential_type": a.CredentialType, "privileged": a.Privileged,
+		"service_account": a.ServiceAccount})
 }
 
 // CreateAccount creates an active account on asset.
@@ -173,6 +189,7 @@ func (s *Store) ListAccounts(ctx context.Context, org, asset uuid.UUID, p iam.Pa
 type AccountUpdate struct {
 	CredentialType *string
 	Privileged     *bool
+	ServiceAccount *bool
 	Description    *string
 	Status         *string
 }
@@ -222,14 +239,18 @@ func (s *Store) UpdateAccount(ctx context.Context, org, id uuid.UUID, up Account
 				}
 			}
 		}
+		if err := checkServiceAccountTx(ctx, tx, org, id, up); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `UPDATE accounts SET
 				credential_type = COALESCE($3, credential_type),
 				privileged = COALESCE($4, privileged),
 				description = COALESCE($5, description),
 				status = COALESCE($6, status),
-				updated_at = $7
+				updated_at = $7,
+				service_account = COALESCE($8, service_account)
 			WHERE org_id = $1 AND id = $2 RETURNING `+accountColumns,
-			org, id, up.CredentialType, up.Privileged, up.Description, up.Status, now())
+			org, id, up.CredentialType, up.Privileged, up.Description, up.Status, now(), up.ServiceAccount)
 		if err != nil {
 			return err
 		}
@@ -237,8 +258,66 @@ func (s *Store) UpdateAccount(ctx context.Context, org, id uuid.UUID, up Account
 			return err
 		}
 		return changed(ctx, tx, org, "account", "update", id, map[string]any{"fields": fieldNames(map[string]bool{
-			"credential_type": up.CredentialType != nil, "privileged": up.Privileged != nil,
+			"credential_type": up.CredentialType != nil, "privileged": up.Privileged != nil, "service_account": up.ServiceAccount != nil,
 			"description": up.Description != nil, "status": up.Status != nil})})
 	})
 	return a, err
+}
+
+// validServiceAccount reports whether an account may be a service account
+// (ADR-0153): privileged, signing in with an SSH certificate issued for
+// each connection (ADR-0120), a password or an SSH key.
+func validServiceAccount(privileged bool, credentialType string) bool {
+	return privileged && (credentialType == CredentialCertificate || credentialType == CredentialPassword || credentialType == CredentialSSHKey)
+}
+
+// checkServiceAccountTx refuses an update that would leave a service
+// account unprivileged or of another credential type (ErrServiceAccount).
+// The database checks it too; this names the error.
+func checkServiceAccountTx(ctx context.Context, tx pgx.Tx, org, id uuid.UUID, up AccountUpdate) error {
+	if up.ServiceAccount == nil && up.Privileged == nil && up.CredentialType == nil && up.Status == nil {
+		return nil
+	}
+	var service, privileged, fromTemplate bool
+	var credentialType, status string
+	var asset uuid.UUID
+	if err := tx.QueryRow(ctx, `SELECT service_account, privileged, credential_type, status, asset_id, secret_from_template FROM accounts
+		WHERE org_id = $1 AND id = $2 FOR UPDATE`, org, id).Scan(&service, &privileged, &credentialType, &status, &asset, &fromTemplate); err != nil {
+		return err
+	}
+	wasActiveService := service && status == iam.StatusActive
+	if up.ServiceAccount != nil {
+		service = *up.ServiceAccount
+	}
+	if up.Privileged != nil {
+		privileged = *up.Privileged
+	}
+	if up.CredentialType != nil {
+		credentialType = *up.CredentialType
+	}
+	if up.Status != nil {
+		status = *up.Status
+	}
+	// A service account's secret is its own: one secret, one asset.
+	if service && (!validServiceAccount(privileged, credentialType) || fromTemplate) {
+		return ErrServiceAccount
+	}
+	if service && status == iam.StatusActive && !wasActiveService {
+		return oneServiceAccountTx(ctx, tx, org, asset, id)
+	}
+	return nil
+}
+
+// oneServiceAccountTx refuses a second active service account on asset
+// (ErrServiceAccountExists); except is the account being changed.
+func oneServiceAccountTx(ctx context.Context, tx pgx.Tx, org, asset, except uuid.UUID) error {
+	var exists bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM accounts WHERE org_id = $1 AND asset_id = $2 AND id <> $3
+		AND service_account AND status = 'active')`, org, asset, except).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return ErrServiceAccountExists
+	}
+	return nil
 }

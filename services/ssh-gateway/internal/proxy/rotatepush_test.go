@@ -45,7 +45,9 @@ type pushTarget struct {
 	// keysElsewhere: sshd reads the keys of app elsewhere, not from its
 	// authorized_keys.
 	keysElsewhere bool
-	commands      []string
+	// ca signs the certificates sshd accepts (TrustedUserCAKeys); nil: none.
+	ca       ssh.PublicKey
+	commands []string
 }
 
 func (k *pushTarget) signIn(user string, check func(*pushUser) bool) bool {
@@ -65,6 +67,9 @@ func (k *pushTarget) serve(t *testing.T) string {
 			return nil, errors.New("denied")
 		},
 		PublicKeyCallback: func(m ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			if _, ok := key.(*ssh.Certificate); ok && k.ca != nil {
+				return (&ssh.CertChecker{IsUserAuthority: func(a ssh.PublicKey) bool { return bytes.Equal(a.Marshal(), k.ca.Marshal()) }}).Authenticate(m, key)
+			}
 			if k.signIn(m.User(), func(u *pushUser) bool {
 				if k.keysElsewhere && m.User() == "app" {
 					return false
@@ -252,6 +257,46 @@ func pushOn(t *testing.T, k *pushTarget, adminType, adminSecret, targetType, nex
 		}
 	}
 	return outcome, reason
+}
+
+// pushCertVault opens the secrets of a keyVault and issues the certificates
+// of a certVault.
+type pushCertVault struct {
+	keyVault
+	cert *certVault
+}
+
+func (v pushCertVault) UnwrapSSHCertificate(ctx context.Context, w openbao.WrappedSSHCertificate) (ssh.Signer, *ssh.Certificate, error) {
+	return v.cert.UnwrapSSHCertificate(ctx, w)
+}
+
+// TestPushThroughCertificateAccount (ADR-0153): a service account that signs
+// in with a certificate has no secret, and sets another account's. The
+// rotation of the certificate account itself is refused.
+func TestPushThroughCertificateAccount(t *testing.T) {
+	ca := newCA(t)
+	k := &pushTarget{admin: "bastion", sudo: "nopasswd", ca: ca.PublicKey(),
+		users: map[string]*pushUser{"bastion": {}, "app": {password: "old"}}}
+	g := grantFor(t, k.serve(t))
+	g.Mode, g.Username, g.CredentialType, g.Credential = "rotate", "bastion", credentialCertificate, openbao.WrappedSecret{}
+	g.SSHCertificate = &openbao.WrappedSSHCertificate{Token: "s.cert", Principal: "bastion", KeyID: "bastionos:alice:c1"}
+	g.Rotation = &RotationGrant{ID: "r1", NewPassword: openbao.WrappedSecret{Token: "s.next", Path: "orgs/o1/accounts/a2", Version: 1},
+		Push: &PushAccount{AccountID: "a2", Username: "app", CredentialType: "password"}}
+	cp := &claimingCP{fakeCP: &fakeCP{ended: make(chan string, 10)}}
+	s := &Server{CP: cp, HostKey: signer(t), DialTimeout: 5 * time.Second,
+		Vault: pushCertVault{keyVault: keyVault{"s.next": {"password": "new-Secret-1"}}, cert: &certVault{fakeVault: fakeVault{used: map[string]bool{}}, ca: ca}},
+		Log:   slog.New(slog.NewTextHandler(io.Discard, nil))}
+	s.headlessRotate(context.Background(), g, s.Log)
+	if got := cp.reported(); len(got) != 1 || got[0] != g.ID+":succeeded:" {
+		t.Fatalf("reported %v", got)
+	}
+	if !k.signIn("app", func(u *pushUser) bool { return u.password == "new-Secret-1" }) {
+		t.Fatal("the password was not changed")
+	}
+	g.Rotation = &RotationGrant{ID: "r2"}
+	if mayRotate(g) {
+		t.Fatal("a certificate account's own rotation is accepted")
+	}
 }
 
 // TestPushPassword (ADR-0086): a password is set with chpasswd as root,

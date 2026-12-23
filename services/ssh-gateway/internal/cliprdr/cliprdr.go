@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // Message types (2.2.1) and flags.
@@ -48,6 +49,10 @@ const (
 // guacd keeps of a clipboard (256 KiB).
 const MaxText = 256 << 10
 
+// ErrOverLimit refuses a text longer than the clipboard policy allows
+// (ADR-0160): it is not sent at all, never cut.
+var ErrOverLimit = errors.New("cliprdr: text over the clipboard limit")
+
 // ErrProtocol is an unreadable message from the client.
 var ErrProtocol = errors.New("cliprdr: protocol error")
 
@@ -61,6 +66,9 @@ type Server struct {
 	// Paste allows the client's text to the desktop, Copy the desktop's to
 	// the client.
 	paste, copy bool
+	// pasteMax and copyMax refuse a text longer than so many characters
+	// (clipboard policies, ADR-0160); 0 for no limit but MaxText.
+	pasteMax, copyMax int
 
 	longNames bool   // both sides use long format names
 	asked     uint32 // format asked of the client, 0 when none
@@ -72,6 +80,18 @@ type Server struct {
 // cliprdr channel.
 func New(send func([]byte) error, paste, copy bool) *Server {
 	return &Server{send: send, paste: paste, copy: copy}
+}
+
+// Limit refuses a text of more than paste characters from the client, or
+// of more than copy characters from the desktop; 0 is no limit but
+// MaxText (ADR-0160).
+func (s *Server) Limit(paste, copy int) {
+	s.pasteMax, s.copyMax = max(paste, 0), max(copy, 0)
+}
+
+// over reports whether t is longer than max characters (0: no limit).
+func over(t string, max int) bool {
+	return max > 0 && utf8.RuneCountInString(t) > max
 }
 
 func header(typ, flags uint16, body []byte) []byte {
@@ -148,6 +168,9 @@ func (s *Server) Handle(msg []byte) (text string, got bool, err error) {
 			return "", false, nil
 		}
 		t := decode(body, asked)
+		if over(t, s.pasteMax) {
+			return "", false, ErrOverLimit
+		}
 		return truncate(t), true, nil
 	case msgFileContentsReq:
 		// No files: refused, with the stream it names.
@@ -166,6 +189,9 @@ func (s *Server) Handle(msg []byte) (text string, got bool, err error) {
 func (s *Server) Offer(text string) error {
 	if !s.copy {
 		return nil
+	}
+	if over(text, s.copyMax) {
+		return ErrOverLimit
 	}
 	text = truncate(text)
 	u := utf16.Encode([]rune(text))

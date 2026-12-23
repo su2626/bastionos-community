@@ -75,7 +75,7 @@ Second-factor steps and management, `GET /auth/session`, terminal, monitor
 and ad hoc tickets, launch codes of the BastionOS client, database tokens,
 password rotation runs, session
 sharing and guest links, panic mode actions and installation settings,
-SCIM tokens, API tokens themselves, setting a member's password, removing
+SCIM tokens, API tokens themselves, SSH keys of the user, setting a member's password, removing
 the secret of an account or of a reusable account. They are marked
 `x-bastionos-browser-only` in the contract.
 

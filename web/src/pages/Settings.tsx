@@ -20,7 +20,10 @@ import { useSession, useUpdatePreferences, type Preferences } from '../lib/sessi
 import { TERMINAL_THEMES, UI_THEMES } from '../lib/themes';
 import { ApiTokensSection } from './SettingsApiTokens';
 import { InstallationSection } from './SettingsInstallation';
+import { MailSection } from './SettingsMail';
 import { RadiusSection } from './SettingsRadius';
+import { SshKeysSection } from './SettingsSshKeys';
+import { TimeSection } from './SettingsTime';
 
 const SAMPLE_USER = 'root@web-01';
 
@@ -194,14 +197,15 @@ function SecuritySection() {
   );
 }
 
-const SECTIONS = ['appearance', 'security', 'tokens', 'installation', 'radius'] as const;
+const SECTIONS = ['appearance', 'security', 'sshkeys', 'tokens', 'installation', 'time', 'mail', 'radius'] as const;
 type Section = (typeof SECTIONS)[number];
 
 /**
- * Settings: appearance (themes, language), security (second factor), API
- * tokens (ADR-0141) and,
+ * Settings: appearance (themes, language), security (second factor), SSH
+ * keys (ADR-0161), API tokens (ADR-0141) and,
  * for those who see panic mode, the installation's settings (ADR-0047);
- * for those who see the users, RADIUS as the second factor (ADR-0102).
+ * for those who see the users, RADIUS as the second factor (ADR-0102);
+ * for those who see the hosts' settings, their NTP sources (ADR-0156).
  */
 export function SettingsPage() {
   const t = useT();
@@ -212,7 +216,9 @@ export function SettingsPage() {
   const sections = SECTIONS.filter(
     (s) =>
       (s !== 'installation' || permissions.has('installation:panic:read')) &&
-      (s !== 'radius' || permissions.has('installation:users:read')),
+      (s !== 'radius' || permissions.has('installation:users:read')) &&
+      (s !== 'time' || permissions.has('installation:system:read')) &&
+      (s !== 'mail' || permissions.has('installation:system:read')),
   );
   const section: Section = sections.find((s) => s === params.get('s')) ?? 'appearance';
   const set = (up: Partial<Preferences>) => {
@@ -244,9 +250,21 @@ export function SettingsPage() {
           <section className="settings-body">
             <InstallationSection />
           </section>
+        ) : section === 'time' ? (
+          <section className="settings-body">
+            <TimeSection />
+          </section>
+        ) : section === 'mail' ? (
+          <section className="settings-body">
+            <MailSection />
+          </section>
         ) : section === 'radius' ? (
           <section className="settings-body">
             <RadiusSection />
+          </section>
+        ) : section === 'sshkeys' ? (
+          <section className="settings-body">
+            <SshKeysSection />
           </section>
         ) : section === 'tokens' ? (
           <section className="settings-body">

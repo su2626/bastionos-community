@@ -43,7 +43,7 @@ a second factor: a role granted meanwhile makes the next request answer
 
 | Operation | Who | Result |
 |---|---|---|
-| `POST /auth/mfa/verify {code}` | session in `verify` | `200` new session. `401 INVALID_CODE` (counts towards the lockout; when the account locks, every session still waiting for its second factor ends, and none can complete during the lockout), `409 MFA_NOT_PENDING`, `429 RATE_LIMITED`, `503 UNAVAILABLE` (OpenBao) |
+| `POST /auth/mfa/verify {code}` | session in `verify` | `200` new session. `401 INVALID_CODE` (counted: see below), `409 MFA_NOT_PENDING`, `429 RATE_LIMITED`, `503 UNAVAILABLE` (OpenBao) |
 | `GET /me/mfa` | any session | `{totp, confirmed_at, recovery_codes_left, required, security_keys, webauthn_available}` |
 | `POST /me/mfa/totp` | session without a confirmed app | `201 {secret, otpauth_uri, qr_png}`, shown once; replaces an unconfirmed enrolment. `409 MFA_ALREADY_ENROLLED` |
 | `POST /me/mfa/totp/confirm {code}` | same | `200 {recovery_codes, session}`: the app is confirmed, ten recovery codes are shown once and the session is replaced. `401 INVALID_CODE`, `409 MFA_NOT_ENROLLING` |
@@ -52,7 +52,8 @@ a second factor: a role granted meanwhile makes the next request answer
 | `DELETE /users/{id}/mfa` | `installation:users:write` | `204`: app and codes removed, the user's sessions revoked. `404` when there is nothing to reset |
 
 A wrong code given to `verify`, `recovery-codes` or `disable` counts
-towards the account lockout, like a wrong password. A wrong first code
+for the user: from the 15th on, their next codes are refused for 10
+minutes (ADR-0019). A wrong first code
 while confirming does not (the user is still setting the app up); the
 per-address attempt limit applies to all of them.
 
@@ -124,7 +125,7 @@ again.
 | Threat | Mitigation |
 |---|---|
 | Stolen password (T1) | Partial session reaches nothing but the second step |
-| Guessing codes | Lockout shared with passwords (it ends every pending session, so several partial sessions opened in advance do not multiply the guesses), address rate limit, 10-minute partial session |
+| Guessing codes | From the 15th wrong code of a user, from any session or address, the next ones get `429` for 10 minutes, and again after each further wrong one until a right code or an hour without failure; codes sent at once count together, so parallel guesses gain nothing; address rate limit, 10-minute partial session |
 | Replayed code (shoulder surfing, phishing relay after use) | Last accepted step stored per user |
 | Database theft | Seeds sealed by a key kept outside the database (local key file or Transit); recovery codes hashed |
 | Lost seed key | Back it up with the database's backups, apart from them; otherwise reset every second factor |

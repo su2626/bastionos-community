@@ -38,6 +38,16 @@ when the line drops.
 ### From your own SSH client
 
 ```sh
+ssh -p 2222 alice@bastion.example.com
+```
+
+A menu lists your servers: type to search, choose with the arrows, press
+Enter. The Right arrow shows the details of a server, Tab shows the servers
+in their folders. When you leave the server you come back to the list; Ctrl-C closes it.
+
+To go straight to a server:
+
+```sh
 ssh -p 2222 'alice#root@web-01'@bastion.example.com
 ```
 
@@ -46,6 +56,19 @@ organizations that each have a server of that name, add the organization:
 `'alice#root@web-01#acme'`. Then give your BastionOS password and a code
 of your app. The port is the one your administrator published (2222 by
 default).
+
+**Your SSH key instead of the password.** In **Settings > SSH keys**,
+generate a key (your browser downloads the private key, which is kept
+nowhere else) or paste the public key you already have
+(`~/.ssh/id_ed25519.pub`). The page gives the command to copy. The code of
+your app is still asked. With single sign-on, sign in to the console
+at least once every 7 days to keep using it. Changing your password
+removes your keys: add them again.
+
+```sh
+chmod 600 ~/.ssh/bastionos-laptop.key   # Linux, macOS
+ssh -i ~/.ssh/bastionos-laptop.key -p 2222 alice@bastion.example.com
+```
 
 File transfers use the same name, with SFTP: `sftp -P 2222
 'alice#root@web-01'@bastion.example.com`, or `scp` (OpenSSH 9 and later

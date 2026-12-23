@@ -60,6 +60,9 @@ secrets:
   # Internal mTLS (development CA from scripts/dev-secrets.sh).
   internal_ca:
     file: ./.secrets/internal-tls/ca.pem
+  # An empty file unless BASTION_SMTP_CA_FILE is set (ADR-0157).
+  smtp_ca:
+    file: ${BASTION_SMTP_CA_FILE:-/dev/null}
   controlplane_tls_cert:
     file: ./.secrets/internal-tls/controlplane.pem
   controlplane_tls_key:
@@ -235,6 +238,15 @@ services:
       # Administrators must sign in to the console with a security key
       # (ADR-0062). Needs BASTION_PUBLIC_URL with a host name.
       BASTION_MFA_REQUIRE_ADMIN_KEYS: ${BASTION_MFA_REQUIRE_ADMIN_KEYS:-false}
+      # Failed logins of a username before its next attempts are refused
+      # for a while (0 never refuses them), and the longest wait, 1m to 1h
+      # (ADR-0019). Empty: the control plane's defaults.
+      BASTION_LOGIN_BLOCK_AFTER: ${BASTION_LOGIN_BLOCK_AFTER:-}
+      BASTION_LOGIN_BLOCK_MAX: ${BASTION_LOGIN_BLOCK_MAX:-}
+      # The authority of an SMTP relay with a private certificate
+      # (ADR-0157): in .env, the path on this host of a PEM file the
+      # container can read, added to the system's roots. Empty: those only.
+      BASTION_SMTP_CA_FILE: ${BASTION_SMTP_CA_FILE:+/run/secrets/smtp_ca}
       # An open connection no gateway reports for that long is ended as
       # gateway_lost (ADR-0039); above the gateways' loss limit (15m).
       BASTION_CONNECTION_LOST_AFTER: ${BASTION_CONNECTION_LOST_AFTER:-16m}
@@ -261,6 +273,7 @@ services:
       - {source: controlplane_tls_cert, target: internal_tls_cert}
       - {source: controlplane_tls_key, target: internal_tls_key}
       - db_listener_tls_cert
+      - smtp_ca
     volumes:
       - {type: volume, source: openbao-identities, target: /run/bastionos/openbao, read_only: true, volume: {subpath: controlplane}}
     ports:

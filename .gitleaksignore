@@ -21,3 +21,6 @@ d5c68e2be3291d270a6cb30046c2024101b0ee7a:services/db-gateway/internal/kube/strea
 # The doc comment of o5logon's speedyKey (a constant's name next to
 # "key:"), reworded in the next commit of the same branch.
 8925a12ee6bc7a9679be05d0c8bdbb815bda8bfb:libs/go/platform/o5logon/o5logon.go:generic-api-key:44
+# The private key of the first test vector of RFC 8032 in a console test
+# (web/src/lib/sshKeys.test.ts), whose header line is written apart since.
+032428958f9d71072ec5ebf2bed7c621a8b12c12:web/src/lib/sshKeys.test.ts:private-key:20

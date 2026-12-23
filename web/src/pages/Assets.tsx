@@ -17,7 +17,7 @@ import { ErrorLine, Loading, MoreMenu, StatusLabel } from '../components/ui';
 import { useDateFormat, useT } from '../lib/i18n';
 import { useDebounced } from '../lib/debounce';
 import { useKeys } from '../lib/keys';
-import { nodePaths, normalizeTag, useAssets, useAssetTags, useCreateAsset, useNewAccount, useNodes, usePlatforms, useSummary, type AssetFilter } from '../lib/inventory';
+import { nodePaths, normalizeTag, pushCounts, useApplyTemplate, useAssets, useAssetTags, useCreateAsset, useNewAccount, useNodes, usePlatforms, useSummary, useTemplates, type AssetFilter } from '../lib/inventory';
 import { credentialTypeOf, noSecret, secretBody, type CredentialType, type SecretInput } from '../lib/secrets';
 import { useSession } from '../lib/session';
 
@@ -45,6 +45,20 @@ function NewAsset({ org, accounts, secrets, onDone }: { org: string; accounts: b
   // Set as each step succeeds: a retry resumes after what already exists.
   const [assetMade, setAssetMade] = useState<string | undefined>();
   const [accMade, setAccMade] = useState<string | undefined>();
+  // Set once the first account's secret is stored too: until then a retry
+  // stores it again on the account already made.
+  const [accDone, setAccDone] = useState(false);
+  const [accPrivileged, setAccPrivileged] = useState(false);
+  // Reusable accounts given to the asset once it exists (ADR-0028), after
+  // the first account: a per-asset one can push through it (ADR-0154).
+  const templates = useTemplates(org, accounts && org !== '');
+  const applyTemplate = useApplyTemplate(org);
+  const [picked, setPicked] = useState<string[]>([]);
+  const [applied, setApplied] = useState<string[]>([]);
+  // Pushes the applied templates could not queue: shown before closing.
+  const [notPushed, setNotPushed] = useState<ReturnType<typeof pushCounts> | null>(null);
+  const pushFailures = useRef<ReturnType<typeof pushCounts>>({ queued: 0, failed: 0, reasons: [] });
+  const activeTemplates = (templates.data?.items ?? []).filter((x) => x.status === 'active');
   const paths = nodePaths(nodes.data?.items ?? []);
   const sortedNodes = [...paths.entries()].sort((a, b) => a[1].localeCompare(b[1]));
   const chosen = platforms.data?.items.find((p) => p.id === platform);
@@ -52,20 +66,43 @@ function NewAsset({ org, accounts, secrets, onDone }: { org: string; accounts: b
   const protocols = protocolsOf(chosen, ports);
 
   const withAccount = accounts && accUser.trim() !== '';
+  const addTemplates = async (asset: string) => {
+    const done = [...applied];
+    const seen = pushFailures.current;
+    for (const id of picked.filter((x) => !applied.includes(x))) {
+      const res = await applyTemplate.mutateAsync({ id, body: { assets: [asset] } });
+      done.push(id);
+      setApplied([...done]);
+      const c = pushCounts(res.items);
+      seen.failed += c.failed;
+      seen.reasons = [...new Set([...seen.reasons, ...c.reasons])];
+    }
+    if (seen.failed > 0 && notPushed === null) {
+      // The asset and its accounts exist: say which pushes need another go.
+      setNotPushed({ ...seen });
+      return;
+    }
+    onDone(asset);
+  };
   const addAccount = (asset: string) => {
-    if (!withAccount) {
-      onDone(asset);
+    if (!withAccount || accDone) {
+      void addTemplates(asset).catch(() => undefined);
       return;
     }
     newAccount.mutate(
       {
         asset,
-        account: { username: accUser.trim(), credential_type: accType, privileged: false },
+        account: { username: accUser.trim(), credential_type: accType, privileged: accPrivileged },
         secret: secrets ? secretBody(accType, secret) : null,
         existing: accMade,
         made: setAccMade,
       },
-      { onSuccess: () => { onDone(asset); } },
+      {
+        onSuccess: () => {
+          setAccDone(true);
+          void addTemplates(asset).catch(() => undefined);
+        },
+      },
     );
   };
   const submit = (e: SyntheticEvent) => {
@@ -170,8 +207,31 @@ function NewAsset({ org, accounts, secrets, onDone }: { org: string; accounts: b
                   <option value="ssh_key">{t('accounts.sshKey')}</option>
                   <option value="token">{t('accounts.token')}</option>
                 </select>
+                <span />
+                <label className="check">
+                  <input type="checkbox" checked={accPrivileged} onChange={(e) => { setAccPrivileged(e.target.checked); }} />
+                  {t('accounts.privileged')}
+                </label>
               </>
             )}
+          </fieldset>
+        )}
+        {accounts && activeTemplates.length > 0 && (
+          <fieldset className="part" disabled={create.isPending || newAccount.isPending || applyTemplate.isPending}>
+            <span className="d">{t('assets.templates')}</span>
+            <span className="checks">
+              {activeTemplates.map((x) => (
+                <label key={x.id} className="check">
+                  <input
+                    type="checkbox"
+                    checked={picked.includes(x.id)}
+                    disabled={applied.includes(x.id)}
+                    onChange={(e) => { setPicked((p) => (e.target.checked ? [...p, x.id] : p.filter((y) => y !== x.id))); }}
+                  />
+                  {x.name}
+                </label>
+              ))}
+            </span>
           </fieldset>
         )}
         {withAccount && secrets && <SecretFields id="na-sec" type={accType} value={secret} onChange={setSecret} />}
@@ -180,6 +240,16 @@ function NewAsset({ org, accounts, secrets, onDone }: { org: string; accounts: b
             <ErrorLine error={create.error} />
           </div>
         )}
+        {applyTemplate.isError && (
+          <div className="full">
+            <ErrorLine error={applyTemplate.error} />
+          </div>
+        )}
+        {notPushed !== null && (
+          <p className="full hi" role="status">
+            {t('acct.notPushed', { n: notPushed.failed, reasons: notPushed.reasons.map((r) => t(`acct.push.${r}`)).join(', ') })}
+          </p>
+        )}
         {newAccount.isError && (
           <div className="full">
             <p className="bad">{accMade !== undefined ? t('accounts.madeNoSecret') : t('assets.madeNoAccount')}</p>
@@ -187,8 +257,8 @@ function NewAsset({ org, accounts, secrets, onDone }: { org: string; accounts: b
           </div>
         )}
         <div className="full actions">
-          <button className="btn pri" type="submit" disabled={create.isPending || newAccount.isPending || protocols.length === 0}>
-            {assetMade !== undefined ? t('common.retry') : t('common.create')} ↵
+          <button className="btn pri" type="submit" disabled={create.isPending || newAccount.isPending || applyTemplate.isPending || protocols.length === 0}>
+            {notPushed !== null ? t('common.close') : assetMade !== undefined ? t('common.retry') : t('common.create')} ↵
           </button>
           <button className="btn" type="button" onClick={() => { onDone(assetMade); }}>
             {t('common.cancel')}

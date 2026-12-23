@@ -159,6 +159,8 @@ type commandLog struct {
 	early   string
 	lastIn  time.Time // when the last keystrokes were passed on
 	lastOut time.Time // when the terminal last displayed something
+	// opened: the user entered a line since the channel opened.
+	opened bool
 	// queued are the verdicts and approving reviews of lines entered
 	// while another program read the terminal, until the shell runs them
 	// (at most maxQueued).
@@ -328,6 +330,25 @@ func (l *commandLog) settle() {
 	}
 }
 
+// opening waits, for the first line entered on the channel, until the
+// terminal displayed it, at most settleMax: the messages of the login may
+// come before its echo, and settle takes them for it.
+func (l *commandLog) opening() {
+	deadline := time.Now().Add(settleMax)
+	for {
+		l.mu.Lock()
+		_, shown := l.screen.Candidate()
+		done := l.opened || shown || l.screen.Keys() == ""
+		if done || time.Now().After(deadline) {
+			l.opened = true
+			l.mu.Unlock()
+			return
+		}
+		l.mu.Unlock()
+		time.Sleep(settleStep)
+	}
+}
+
 // answer waits, once per Enter, until the terminal answered the last
 // Enter passed on, at most answerMax, then until the display settles.
 func (l *commandLog) answer() {
@@ -449,11 +470,13 @@ func (l *commandLog) typed(dst io.Writer, p []byte, guest string, may func() boo
 			continue // Enter inside a paste is text; it goes with the next part
 		}
 		l.settle()
+		l.opening()
 		l.mu.Lock()
 		line, ok := l.screen.Candidate()
 		guessed := ok && l.screen.Guessed()
 		ahead, aok := l.screen.Typeahead()
 		keys := l.screen.Keys()
+		whole := l.screen.Whole()
 		unseen := l.screen.Unseen()
 		blind, prompt, bok := l.screen.Unechoed()
 		editor := l.screen.Editing()
@@ -463,6 +486,15 @@ func (l *commandLog) typed(dst io.Writer, p []byte, guest string, may func() boo
 			// Typed ahead of a line the terminal has not ended: the line
 			// cannot be read, so it cannot be checked. It is not run.
 			return l.unseen(dst)
+		}
+		if (ok || aok) && whole != "" && whole != keys && enforcing {
+			// Output landed while the line was typed, and the display no
+			// longer shows all of it. What was typed before may have been
+			// read by a program, or be a password: it is checked as a line
+			// typed without echo.
+			if v, reason := l.checkUnechoed(whole, false); v != nil {
+				return l.refuse(dst, unechoedLine, v, editor, "", reason)
+			}
 		}
 		if aok && enforcing {
 			// Entered while another program reads the terminal: checked,

@@ -101,7 +101,7 @@ func reportRotation(reporter RotationReporter, g Grant, outcome, reason string, 
 // webRotate makes the rotation of g, reports it and tells the browser.
 func (s *Server) webRotate(ctx context.Context, ws *websocket.Conn, g Grant, log *slog.Logger) {
 	reporter, ok := s.CP.(RotationReporter)
-	if !ok || g.Rotation == nil || !rotatable(g.CredentialType) {
+	if !ok || !mayRotate(g) {
 		s.end(g, true, "control_plane_refused")
 		refuseWeb(ws, "UNAVAILABLE", msgUnavailable)
 		return

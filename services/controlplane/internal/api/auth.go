@@ -32,6 +32,8 @@ type Authenticator interface {
 	Logout(ctx context.Context, sess auth.Session) error
 	CompleteMFA(ctx context.Context, p auth.Principal, c auth.Client, method string,
 		proof func(ctx context.Context, tx pgx.Tx) error) (string, auth.Principal, error)
+	BeginCode(p auth.Principal, c auth.Client) (release func(), err error)
+	CodeAccepted(p auth.Principal)
 	SecondFactorFailed(ctx context.Context, p auth.Principal, c auth.Client) error
 	AllowAttempt(c auth.Client) bool
 	Attempt(c auth.Client) (auth.Attempt, bool)
@@ -351,16 +353,19 @@ func loginWait(d time.Duration) loginWaitResponse {
 	if sec < 1 {
 		sec = 1
 	}
-	min := (sec + 59) / 60
-	detail := "Retry in a minute."
-	if min > 1 {
-		detail = fmt.Sprintf("Retry in %d minutes.", min)
-	}
 	return loginWaitResponse{
 		Login429ApplicationProblemPlusJSONResponse: apigen.Login429ApplicationProblemPlusJSONResponse{TooManyRequestsApplicationProblemPlusJSONResponse: apigen.TooManyRequestsApplicationProblemPlusJSONResponse(
-			newProblem(http.StatusTooManyRequests, "RATE_LIMITED", "Too many attempts", detail))},
+			newProblem(http.StatusTooManyRequests, "RATE_LIMITED", "Too many attempts", retryIn(d)))},
 		seconds: sec,
 	}
+}
+
+// retryIn says a wait in minutes, rounded up.
+func retryIn(d time.Duration) string {
+	if m := int((d + time.Minute - 1) / time.Minute); m > 1 {
+		return fmt.Sprintf("Retry in %d minutes.", m)
+	}
+	return "Retry in a minute."
 }
 
 func (r loginWaitResponse) VisitLoginResponse(w http.ResponseWriter) error {

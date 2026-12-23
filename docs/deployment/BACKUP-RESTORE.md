@@ -24,8 +24,10 @@ answer. SeaweedFS stops for the few seconds of its copy, and recordings
 that end meanwhile wait on the gateways and are stored after.
 
 The directory holds `postgres.dump`, `postgres-roles.sql`, `openbao.snap`,
-`objects.tar`, `secrets.tar.gpg`, a `MANIFEST` and `MANIFEST.gpg`, and
+`objects.tar`, `secrets.tar.gpg`, `config.tar.gpg` (the configuration,
+encrypted), `logs/<service>.log.gz`, a `MANIFEST` and `MANIFEST.gpg`, and
 `modules/<db>.dump` for each premium module database (ADR-0117).
+`BASTION_BACKUP_PARTS` chooses the content (ADR-0155).
 
 **The backup is authenticated with the same passphrase.** `MANIFEST` lists
 the SHA-256 of every file of the backup. `MANIFEST.gpg` is that list
@@ -74,6 +76,91 @@ An example schedule, a nightly cron entry:
 ```
 15 2 * * * cd /opt/bastionos && BASTION_BACKUP_PASSPHRASE_FILE=/etc/bastionos/backup-passphrase ./scripts/compose-backup.sh "/backup/bastionos/$(date +\%F)" >>/var/log/bastionos-backup.log 2>&1
 ```
+
+### Scheduled backups, copied off the host
+
+[ADR-0155](../adr/0155-scheduled-backups-off-the-host.md). On an
+installation made with the `bastionos` command, the backups can run on
+their own and be copied to an S3-compatible bucket, an SFTP server or a
+directory mounted on the host (a NAS). Each copy is the whole backup in
+one file, `bastionos-<UTC time>.tar.gpg`, encrypted with the passphrase:
+the storage never sees anything in clear, the database included.
+
+> **The passphrase must be kept in a vault, and never lost.** Every
+> backup is encrypted with it, it is in no backup, and nobody can recover
+> it: without it, no backup can be restored. Store a copy in a password
+> manager or a safe, away from the host. The commands below ask you to
+> confirm it is stored before they keep it on the host.
+
+1. **Where the copies go** (the command asks, or reads `BASTION_BACKUP_*`
+   from the environment; credentials come from files with
+   `--access-key-file`, `--secret-key-file`, `--key-file`,
+   `--password-file`):
+
+   ```sh
+   sudo bastionos backup target s3     # endpoint (empty for AWS), region, bucket, folder, keys
+   sudo bastionos backup target sftp   # server, port, account, folder, key or password
+   sudo bastionos backup target dir    # /mnt/nas/bastionos (outside the installation directory)
+   sudo bastionos backup target test   # writes, reads back and removes a probe
+   ```
+
+   For SFTP, the server's key is shown once: compare it with the server's
+   (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` there) before you
+   confirm. A server that later shows another key is refused. A key
+   without passphrase is recommended over a password.
+
+2. **The passphrase, kept on the host** (owner only, in `.backup/`, never
+   in a backup), so that nobody needs to type it:
+
+   ```sh
+   sudo bastionos backup passphrase
+   ```
+
+3. **The schedule** (a systemd timer, or `/etc/cron.d` without systemd):
+
+   ```sh
+   sudo bastionos backup schedule daily --at 02:15 --keep 30
+   sudo bastionos backup schedule hourly --keep 48 --only database,data,config,logs
+   sudo bastionos backup schedule off
+   ```
+
+   `--keep` is the number of archives kept off the host (default 48
+   hourly, 30 daily, 12 weekly), `--keep-local` the number of backup
+   directories kept on it (default 1). `--only` chooses the content:
+   `database` (PostgreSQL), `data` (OpenBao), `config` (`.env` and Compose
+   overrides), `logs` (the services' logs since the previous run),
+   `recordings` (object storage). A restore needs `database` and `data`.
+   `recordings` stops SeaweedFS for the few seconds of its copy at every
+   run: with many recordings, prefer a daily schedule for it.
+
+4. **Follow it**:
+
+   ```sh
+   bastionos backup status    # schedule, content, retention, last run
+   bastionos backup list      # the archives off the host
+   bastionos status           # says when the last backup failed
+   ```
+
+`bastionos backup` by hand does the same as a scheduled run (with a target
+set, the copy off the host and the retention); `--no-upload` keeps it on
+the host.
+
+**Restore from a copy off the host**, on a new machine: install BastionOS
+with the same version, configure the same target and the passphrase, fetch
+the archive, then restore into an empty stack:
+
+```sh
+sudo bastionos backup target s3                 # the same bucket
+sudo bastionos backup list
+sudo bastionos backup fetch bastionos-20261221T021500Z.tar.gpg   # decrypted into backups/20261221T021500Z
+sudo bastionos compose down -v                  # removes the new, empty data
+sudo mv deploy/compose/.secrets /root/secrets-of-the-new-install
+sudo bastionos restore backups/20261221T021500Z
+```
+
+The backup's configuration is written to
+`deploy/compose/restored-config-<time>/`, not applied: compare it with
+`deploy/compose/.env`, then `bastionos apply`.
 
 ### Restore
 
@@ -136,10 +223,11 @@ backup that stayed where only you can write, and take a new backup once
 restored. The checks on the secrets archive and on the roles file apply
 in every case.
 
-- The passphrase authenticates the backup; it does not hide the data:
-  `postgres.dump`, `openbao.snap` (itself encrypted by OpenBao's keyring)
-  and `objects.tar` are stored as they are. Keep backups where only you
-  can read and write (W5-SECRETS-01 in
+- The passphrase authenticates the backup; in the backup directory it
+  does not hide the data: `postgres.dump`, `openbao.snap` (itself
+  encrypted by OpenBao's keyring) and `objects.tar` are stored as they
+  are (the copy sent off the host is encrypted whole, see above). Keep
+  backups where only you can read and write (W5-SECRETS-01 in
   [PENTEST-2026-11-30](../security/PENTEST-2026-11-30.md)).
 - It never deletes. To restore over an existing stack, remove its data
   first, knowingly:

@@ -201,6 +201,11 @@ func (s *Server) BeginSecurityKeyRegistration(ctx context.Context, req apigen.Be
 	if off != nil {
 		return *off, nil
 	}
+	release, held := s.beginCode(ctx, p)
+	if held != nil {
+		return *held, nil
+	}
+	defer release()
 	if !s.Auth.AllowAttempt(clientFrom(ctx)) {
 		return errCodeAttempts, nil
 	}
@@ -208,6 +213,7 @@ func (s *Server) BeginSecurityKeyRegistration(ctx context.Context, req apigen.Be
 	if err != nil {
 		return s.keyFailure(ctx, p, err)
 	}
+	s.Auth.CodeAccepted(p)
 	o, err := options(b)
 	if err != nil {
 		return nil, err

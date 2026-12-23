@@ -449,6 +449,12 @@ removes the app when it is not required. A session with
 `admin_without_mfa` shows a red banner under the status bar, in the portal
 and the console, linking to that page. Details: [MFA](MFA.md).
 
+**Settings → SSH keys** (`/settings?s=sshkeys`) lists the user's keys (name,
+fingerprint, last use), removes them, and adds one: **generate** makes an
+Ed25519 key in the browser, sends its public half and downloads the private
+one, or **paste a public key**. It gives the `ssh` command to copy
+([SSH-GATEWAY](SSH-GATEWAY.md) §1).
+
 ## 7. Connections
 
 `/admin/sessions` (rail `SES`, keys `g s`, needs `sessions:read` or the

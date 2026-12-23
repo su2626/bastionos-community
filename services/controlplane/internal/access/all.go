@@ -87,6 +87,10 @@ func (s *Store) All(ctx context.Context, org, user uuid.UUID, client netip.Addr,
 		if err != nil {
 			return err
 		}
+		uf, err := loadFacts(ctx, tx, org, user, policies)
+		if err != nil {
+			return err
+		}
 		ancestors := func(id uuid.UUID) map[uuid.UUID]bool {
 			seen := map[uuid.UUID]bool{}
 			for id != uuid.Nil && !seen[id] {
@@ -101,7 +105,7 @@ func (s *Store) All(ctx context.Context, org, user uuid.UUID, client netip.Addr,
 			FROM accounts ac
 			JOIN assets a ON a.org_id = ac.org_id AND a.id = ac.asset_id
 			JOIN asset_protocols p ON p.org_id = a.org_id AND p.asset_id = a.id
-			WHERE ac.org_id = $1 AND ac.status = 'active' AND a.status = 'active'
+			WHERE ac.org_id = $1 AND ac.status = 'active' AND a.status = 'active' AND NOT ac.service_account
 			ORDER BY lower(a.name), a.id, p.protocol, ac.username
 			LIMIT $2`, org, MaxAccessRows+1)
 		if err != nil {
@@ -132,7 +136,7 @@ func (s *Store) All(ctx context.Context, org, user uuid.UUID, client netip.Addr,
 			if len(f.Protocols) > 0 && !slices.Contains(f.Protocols, r.protocol) {
 				continue
 			}
-			f := Facts{Asset: r.asset.ID, Nodes: ancestors(r.asset.Node), Groups: groups}
+			f := uf.facts(r.asset.ID, ancestors(r.asset.Node), groups, nodes, r.account.Username, r.asset.Name, r.asset.Address, r.asset.Platform, r.asset.Tags)
 			d := Evaluate(policies, Request{User: user, Account: r.account.ID, Protocol: r.protocol, SourceIP: client, At: at}, f)
 			if !d.Allowed {
 				continue
@@ -227,8 +231,9 @@ func userPolicies(ctx context.Context, tx pgx.Tx, org, user uuid.UUID) ([]Policy
 	}
 	rows, err = tx.Query(ctx, "SELECT "+policyColumns+` FROM access_policies p
 		WHERE p.org_id = $1 AND p.status = 'active'
-		  AND EXISTS (SELECT 1 FROM access_policy_subjects s WHERE s.org_id = p.org_id AND s.policy_id = p.id
-		      AND (s.user_id = $2 OR s.group_id = ANY($3)))
+		  AND (p.all_users OR p.user_filter <> '[]'
+		       OR EXISTS (SELECT 1 FROM access_policy_subjects s WHERE s.org_id = p.org_id AND s.policy_id = p.id
+		           AND (s.user_id = $2 OR s.group_id = ANY($3))))
 		ORDER BY p.id`, org, user, ids)
 	if err != nil {
 		return nil, nil, false, err
@@ -255,4 +260,40 @@ func orgNodes(ctx context.Context, tx pgx.Tx, org uuid.UUID) (map[uuid.UUID]Targ
 		return nil, err
 	}
 	return nodes, nil
+}
+
+// userFacts are the attributes of one user, loaded once for the many
+// accounts a list evaluates, and whether the policies need those of the
+// targets (ADR-0160).
+type userFacts struct {
+	user, userAll Attrs
+	targets       bool
+}
+
+// loadFacts loads what the policies test of user.
+func loadFacts(ctx context.Context, tx pgx.Tx, org, user uuid.UUID, policies []Policy) (userFacts, error) {
+	users, targets := needsAttrs(policies)
+	uf := userFacts{targets: targets}
+	if users {
+		var err error
+		if uf.user, uf.userAll, err = userAttrsTx(ctx, tx, org, user); err != nil {
+			return userFacts{}, err
+		}
+	}
+	return uf, nil
+}
+
+// facts builds the Facts of one account.
+func (uf userFacts) facts(asset uuid.UUID, ancestors map[uuid.UUID]bool, groups map[uuid.UUID]bool, nodes map[uuid.UUID]TargetNode,
+	account, name, address, platform string, tags []string) Facts {
+	f := Facts{Asset: asset, Nodes: ancestors, Groups: groups, User: uf.user, UserAll: uf.userAll}
+	if uf.targets {
+		names := make([]string, 0, len(ancestors))
+		for id := range ancestors {
+			names = append(names, nodes[id].Name)
+		}
+		slices.Sort(names)
+		f.Target = TargetAttrs(account, name, address, platform, tags, names)
+	}
+	return f
 }

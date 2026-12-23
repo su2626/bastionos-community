@@ -38,6 +38,9 @@ const (
 	reasonPushFailed     = "push_failed"
 	reasonPushLost       = "push_connection_lost"
 	reasonPushUnverified = "push_not_verified"
+	// reasonPushSudoers: a service account's sudo could not be granted
+	// (ADR-0153); its secret was not set.
+	reasonPushSudoers = "sudoers_not_written"
 )
 
 // pushUsername is what a pushed account's name may be: what useradd takes
@@ -53,6 +56,17 @@ const (
 	ensureScript = `id -u "$1" >/dev/null 2>&1 && exit 0; [ "$2" = keep ] && exit 10; ` +
 		`if command -v useradd >/dev/null 2>&1; then useradd -m "$1" || exit 11; else adduser -D "$1" || exit 11; fi; ` +
 		`[ "$2" = create-key ] || exit 0; printf "%s:*\n" "$1" | chpasswd -e || exit 12`
+	// sudoersScript grants the service account $1 sudo without a
+	// password (ADR-0153), in /etc/sudoers.d/bastionos-$1: written to a
+	// temporary file sudo ignores (its name has a dot), checked by visudo
+	// when there is one, then moved in place. Exit 20 without
+	// /etc/sudoers.d, 21 when it could not be written or was refused.
+	// Setting any account's password is root's power already: anything
+	// narrower would not hold.
+	sudoersScript = `[ -d /etc/sudoers.d ] || exit 20; t=$(mktemp /etc/sudoers.d/.bastionos.XXXXXX) || exit 21; ` +
+		`if printf "%s ALL=(ALL) NOPASSWD: ALL\n" "$1" > "$t" && chmod 0440 "$t" && ` +
+		`{ ! command -v visudo >/dev/null 2>&1 || visudo -cf "$t" >/dev/null; } && mv -f "$t" "/etc/sudoers.d/bastionos-$1"; ` +
+		`then exit 0; fi; rm -f "$t"; exit 21`
 	// keyDirScript, run as the account, makes its authorized_keys exist.
 	keyDirScript = `umask 077; mkdir -p "$HOME/.ssh" && [ ! -L "$HOME/.ssh/authorized_keys" ] && touch "$HOME/.ssh/authorized_keys"`
 )
@@ -147,6 +161,15 @@ func (s *Server) rotatePush(rctx context.Context, g Grant, log *slog.Logger, rea
 	case err != nil:
 		log.Warn("push: the account was not checked", "error", err.Error())
 		return rotationFailed, reasonPushFailed, nil
+	}
+
+	if p.ServiceAccount {
+		// Before its secret: a service account that signs in must be able
+		// to push (ADR-0153).
+		if err := runKeyCommand(rctx, t.Client, sh.admin+`sh -c '`+sudoersScript+`' sh `+p.Username, sh.input(nil), io.Discard); err != nil {
+			log.Warn("push: the service account was not granted sudo", "error", err.Error())
+			return rotationFailed, reasonPushSudoers, nil
+		}
 	}
 
 	check := verifyGrant(g, seen)

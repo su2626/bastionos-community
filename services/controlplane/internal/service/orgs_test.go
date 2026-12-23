@@ -26,6 +26,7 @@ import (
 	"github.com/su2626/bastionos/services/controlplane/internal/idempotency"
 	"github.com/su2626/bastionos/services/controlplane/internal/inventory"
 	"github.com/su2626/bastionos/services/controlplane/internal/maskpolicy"
+	"github.com/su2626/bastionos/services/controlplane/internal/sshkey"
 	"github.com/su2626/bastionos/services/controlplane/internal/store"
 	"github.com/su2626/bastionos/services/controlplane/internal/store/storetest"
 )
@@ -53,7 +54,7 @@ func newTestAPI(t *testing.T) *testAPI {
 		t.Fatal(err)
 	}
 	a := &testAPI{t: t, db: db, mux: http.NewServeMux(), iam: iam.New(db), authz: authz.New(db), auth: svc}
-	srv := &api.Server{Auth: svc, APITokens: apitoken.New(db), Directory: a.iam, IAM: a.iam, Authz: a.authz, Idempotency: idempotency.New(db), Audit: audit.NewStore(db), Inventory: inventory.New(db), Access: access.New(db),
+	srv := &api.Server{Auth: svc, APITokens: apitoken.New(db), SSHKeys: sshkey.New(db), Directory: a.iam, IAM: a.iam, Authz: a.authz, Idempotency: idempotency.New(db), Audit: audit.NewStore(db), Inventory: inventory.New(db), Access: access.New(db),
 		CommandPolicies: commandpolicy.New(db), MaskingPolicies: maskpolicy.New(db)}
 	a.srv = srv
 	if err := api.Mount(a.mux, srv, log); err != nil {

@@ -5,6 +5,7 @@ package proxy
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 	"golang.org/x/crypto/ssh"
@@ -103,8 +105,8 @@ func desktopArgs(g Grant, password, host string, port, width, height, dpi int, r
 		"dpi":      strconv.Itoa(dpi),
 		// The clipboard follows the actions: to the desktop is an upload,
 		// back to the browser a download.
-		"disable-copy":  yes(!g.May("download")),
-		"disable-paste": yes(!g.May("upload")),
+		"disable-copy":  yes(!g.MayCopy()),
+		"disable-paste": yes(!g.MayPaste()),
 		"enable-sftp":   "false",
 		// No recording by guacd: the gateway records what the browser is
 		// sent, encrypted, like every session.
@@ -316,12 +318,91 @@ type streams struct {
 	mu      sync.Mutex
 	in      map[string]bool // browser streams passed on
 	blocked map[string]bool // guacd streams held back
+	// copyMax and pasteMax limit the clipboard text in characters, 0 for
+	// none (ADR-0160). A limited clipboard stream is held until its end,
+	// then passed on whole or dropped whole: a text is never cut.
+	// guacd and the browser number their streams apart: one map each.
+	copyMax, pasteMax int
+	copies, pastes    map[string]*heldClip
 }
 
-// fromBrowser reports whether in, from the browser, goes to guacd.
-func (st *streams) fromBrowser(in guac.Instruction, g Grant) bool {
+// maxHeld is how many limited clipboard streams wait at once, each way.
+const maxHeld = 16
+
+// clipBlob is the data of one blob of a released stream: guacd reads no
+// instruction over 8 KiB, and this is 8064 characters in base64.
+const clipBlob = 6048
+
+// heldClip is a limited clipboard stream waiting for its end: its opening
+// instruction and its text, so what it takes is bounded by the limit
+// however the sender cuts it.
+type heldClip struct {
+	open guac.Instruction
+	data []byte
+	over bool
+}
+
+// add appends the data of a blob; past four bytes per character the text
+// is over its limit whatever it holds.
+func (h *heldClip) add(b64 string, max int) {
+	if h.over {
+		return
+	}
+	b, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil || len(h.data)+len(b) > 4*max {
+		h.over, h.data = true, nil
+		return
+	}
+	h.data = append(h.data, b...)
+}
+
+// fits reports whether the held text is within max characters.
+func (h *heldClip) fits(max int) bool {
+	return !h.over && utf8.RuneCount(h.data) <= max
+}
+
+// instructions are the held stream, whole.
+func (h *heldClip) instructions() []guac.Instruction {
+	id := h.open.Args[0]
+	out := []guac.Instruction{h.open}
+	for part := range slices.Chunk(h.data, clipBlob) {
+		out = append(out, guac.New("blob", id, base64.StdEncoding.EncodeToString(part)))
+	}
+	return append(out, guac.New("end", id))
+}
+
+// holding reports whether in, from the browser, belongs to a clipboard
+// stream being held.
+func (st *streams) holding(in guac.Instruction) bool {
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	return len(in.Args) > 0 && st.pastes[in.Args[0]] != nil
+}
+
+// fromBrowser reports whether in, from the browser, goes to guacd;
+// release is a held clipboard stream that goes to guacd whole.
+func (st *streams) fromBrowser(in guac.Instruction, g Grant) (pass bool, release []guac.Instruction) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.pasteMax > 0 && len(in.Args) > 0 {
+		if h := st.pastes[in.Args[0]]; h != nil {
+			switch {
+			case in.Opcode == "blob" && len(in.Args) == 2:
+				h.add(in.Args[1], st.pasteMax)
+			case in.Opcode == "end" && len(in.Args) == 1:
+				delete(st.pastes, in.Args[0])
+				delete(st.in, in.Args[0])
+				if h.fits(st.pasteMax) {
+					return false, h.instructions()
+				}
+			}
+			return false, nil
+		}
+	}
+	return st.browser(in, g), nil
+}
+
+func (st *streams) browser(in guac.Instruction, g Grant) bool {
 	numeric := func(args []string, n int) bool {
 		if len(args) < n {
 			return false
@@ -356,10 +437,17 @@ func (st *streams) fromBrowser(in guac.Instruction, g Grant) bool {
 		// Acknowledgements of guacd's streams (images): flow control.
 		return len(in.Args) == 3
 	case "clipboard":
-		if len(in.Args) != 2 || !g.May("upload") || len(st.in) >= 16 {
+		if len(in.Args) != 2 || !g.MayPaste() || len(st.in) >= maxHeld {
 			return false
 		}
 		st.in[in.Args[0]] = true
+		if st.pasteMax > 0 {
+			if st.pastes == nil {
+				st.pastes = map[string]*heldClip{}
+			}
+			st.pastes[in.Args[0]] = &heldClip{open: in}
+			return false
+		}
 		return true
 	case "blob":
 		return len(in.Args) == 2 && st.in[in.Args[0]]
@@ -374,24 +462,58 @@ func (st *streams) fromBrowser(in guac.Instruction, g Grant) bool {
 }
 
 // fromGuacd reports whether in, from guacd, goes to the browser; refuse
-// is an acknowledgement to send guacd for a stream it holds back.
-func (st *streams) fromGuacd(in guac.Instruction, g Grant) (pass bool, refuse *guac.Instruction) {
+// is an acknowledgement to send guacd for a stream it holds back; release
+// is a held clipboard stream that goes to the browser whole.
+func (st *streams) fromGuacd(in guac.Instruction, g Grant) (pass bool, refuse *guac.Instruction, release []guac.Instruction) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	hold := func() (bool, *guac.Instruction) {
-		if len(in.Args) == 0 {
-			return false, nil
+	if st.copyMax > 0 && len(in.Args) > 0 {
+		if h := st.copies[in.Args[0]]; h != nil {
+			switch {
+			case in.Opcode == "blob" && len(in.Args) == 2:
+				h.add(in.Args[1], st.copyMax)
+			case in.Opcode == "end":
+				delete(st.copies, in.Args[0])
+				if h.fits(st.copyMax) {
+					return false, nil, h.instructions()
+				}
+			}
+			return false, nil, nil
 		}
-		st.blocked[in.Args[0]] = true
-		ack := guac.New("ack", in.Args[0], "refused by BastionOS", statusForbidden)
-		return false, &ack
+		if in.Opcode == "clipboard" && g.MayCopy() {
+			if len(st.copies) >= maxHeld {
+				refuse = st.holdBack(in)
+				return false, refuse, nil
+			}
+			if st.copies == nil {
+				st.copies = map[string]*heldClip{}
+			}
+			st.copies[in.Args[0]] = &heldClip{open: in}
+			return false, nil, nil
+		}
 	}
+	pass, refuse = st.guacd(in, g)
+	return pass, refuse, nil
+}
+
+// holdBack keeps the stream in opens from the browser, and returns the
+// acknowledgement that refuses it to guacd.
+func (st *streams) holdBack(in guac.Instruction) *guac.Instruction {
+	if len(in.Args) == 0 {
+		return nil
+	}
+	st.blocked[in.Args[0]] = true
+	ack := guac.New("ack", in.Args[0], "refused by BastionOS", statusForbidden)
+	return &ack
+}
+
+func (st *streams) guacd(in guac.Instruction, g Grant) (pass bool, refuse *guac.Instruction) {
 	switch in.Opcode {
 	case "file", "pipe":
-		return hold()
+		return false, st.holdBack(in)
 	case "clipboard":
-		if !g.May("download") {
-			return hold()
+		if !g.MayCopy() {
+			return false, st.holdBack(in)
 		}
 	case "blob", "end":
 		if len(in.Args) > 0 && st.blocked[in.Args[0]] {
@@ -587,7 +709,7 @@ func (s *Server) webDesktop(cctx, ctx context.Context, ws *websocket.Conn, g Gra
 	defer finish()
 	recorded := rec != nil
 	if err := sendControl(cctx, ws, webMessage{Type: "ready", Mode: g.Mode, Asset: g.AssetName, Account: g.Username, Connection: g.ID,
-		Recorded: &recorded, Actions: g.Actions}); err != nil {
+		Recorded: &recorded, Actions: g.desktopActions()}); err != nil {
 		finish()
 		s.end(g, false, "client_disconnected")
 		return
@@ -603,6 +725,7 @@ func (s *Server) webDesktop(cctx, ctx context.Context, ws *websocket.Conn, g Gra
 	life, endLife := context.WithCancel(context.Background())
 	defer endLife()
 	st := &streams{in: map[string]bool{}, blocked: map[string]bool{}}
+	st.copyMax, st.pasteMax, _, _ = g.ClipLimits()
 	var gw sync.Mutex // writes to guacd
 	toGuacd := func(s string) error {
 		gw.Lock()
@@ -630,10 +753,16 @@ func (s *Server) webDesktop(cctx, ctx context.Context, ws *websocket.Conn, g Gra
 			}
 			var b strings.Builder
 			for _, in := range ins {
-				if st.fromBrowser(in, g) {
+				pass, release := st.fromBrowser(in, g)
+				for _, r := range release {
+					r.AppendTo(&b)
+				}
+				if pass {
 					in.AppendTo(&b)
-				} else if dropped++; dropped <= 10 {
-					log.Info("desktop instruction from the browser held back", "opcode", in.Opcode)
+				} else if release == nil && !st.holding(in) {
+					if dropped++; dropped <= 10 {
+						log.Info("desktop instruction from the browser held back", "opcode", in.Opcode)
+					}
 				}
 			}
 			if b.Len() > 0 && toGuacd(b.String()) != nil {
@@ -676,10 +805,13 @@ func (s *Server) webDesktop(cctx, ctx context.Context, ws *websocket.Conn, g Gra
 			if in.Opcode == "error" && len(in.Args) >= 2 {
 				log.Info("guacd reported an error", "message", in.Args[0], "status", in.Args[1])
 			}
-			pass, refuse := st.fromGuacd(in, g)
+			pass, refuse, release := st.fromGuacd(in, g)
 			if refuse != nil && toGuacd(refuse.String()) != nil {
 				done <- reasonGuacdClosed
 				return
+			}
+			for _, r := range release {
+				r.AppendTo(&batch)
 			}
 			if pass {
 				batch.WriteString(raw)

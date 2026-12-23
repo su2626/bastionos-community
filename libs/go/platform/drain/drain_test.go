@@ -151,16 +151,17 @@ func TestServeOpensAgainOnResume(t *testing.T) {
 	drained := make(chan int64, 1)
 	go func() { drained <- g.Drain(context.Background()) }()
 	deadline := time.Now().Add(5 * time.Second)
-	for {
-		c, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
-		if err != nil {
-			break
-		}
-		_ = c.Close()
+	// Draining is seen once the listener is closed: a connection tried
+	// before could still be taken, and would count as open.
+	for !g.Draining() {
 		if time.Now().After(deadline) {
-			t.Fatal("still taking connections while draining")
+			t.Fatal("not draining")
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(time.Millisecond)
+	}
+	if c, err := net.DialTimeout("tcp", addr, 100*time.Millisecond); err == nil {
+		_ = c.Close()
+		t.Fatal("still taking connections while draining")
 	}
 	g.Resume()
 	if left := <-drained; left != 1 || g.Draining() {

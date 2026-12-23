@@ -85,6 +85,9 @@ func (f *fakeAuth) CompleteMFA(context.Context, auth.Principal, auth.Client, str
 	return "", auth.Principal{}, errors.New("not faked")
 }
 
+func (f *fakeAuth) BeginCode(auth.Principal, auth.Client) (func(), error) { return func() {}, nil }
+func (f *fakeAuth) CodeAccepted(auth.Principal)                           {}
+
 func (f *fakeAuth) SecondFactorFailed(context.Context, auth.Principal, auth.Client) error {
 	return nil
 }

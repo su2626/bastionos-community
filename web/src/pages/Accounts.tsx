@@ -22,7 +22,10 @@ import {
   type OrgAccountFilter,
 } from '../lib/inventory';
 import { useSession } from '../lib/session';
+import { useModules } from '../lib/accessRequests';
 import { SecretsExportPanel } from '../components/SecretsExportPanel';
+import { RulesFields } from '../components/PasswordRules';
+import { rulesBody, rulesDefault, rulesInput, rulesSummary, type RulesInput } from '../lib/passwordRules';
 
 /*
  * Accounts of the whole organization, and reusable accounts (ADR-0028): an
@@ -40,6 +43,33 @@ function usePerms() {
     // Never through an installation permission (ADR-0132).
     export: permissions.has('secrets:export'),
   };
+}
+
+/** A secret per asset is pushed, which is Secrets Autopilot's (ADR-0086, ADR-0154). */
+function usePushEntitled(org: string) {
+  const modules = useModules(org);
+  return modules.data?.items.some((m) => m.id === 'secrets-autopilot' && m.entitled) ?? false;
+}
+
+type Strategy = AccountTemplate['secret_strategy'];
+
+/** The secret strategy, with the per-asset one offered only where it can be used. */
+function StrategySelect({ id, value, onChange, disabled, entitled }: { id: string; value: Strategy; onChange: (s: Strategy) => void; disabled?: boolean; entitled: boolean }) {
+  const t = useT();
+  return (
+    <span className="win">
+      <select id={id} className="box" disabled={disabled} value={value} onChange={(e) => { onChange(e.target.value === 'per_asset' ? 'per_asset' : 'shared'); }}>
+        <option value="shared">{t('acct.strategyShared')}</option>
+        <option value="per_asset" disabled={!entitled && value !== 'per_asset'}>
+          {t('acct.strategyPerAsset')}{entitled ? '' : ` (${t('acct.perAssetEdition')})`}
+        </option>
+      </select>
+      <details className="info-tip">
+        <summary aria-label={t('acct.strategyInfo')}>ⓘ</summary>
+        <p className="f">{t('acct.perAssetInfo')}</p>
+      </details>
+    </span>
+  );
 }
 
 /** Where the secret of an account comes from, in words. */
@@ -136,6 +166,10 @@ function AccountsTab({ templates }: { templates: Map<string, AccountTemplate> })
 function NewTemplate({ org, secrets, onDone }: { org: string; secrets: boolean; onDone: (id?: string) => void }) {
   const t = useT();
   const create = useNewTemplate(org);
+  const entitled = usePushEntitled(org);
+  const [strategy, setStrategy] = useState<Strategy>('shared');
+  const [rules, setRules] = useState<RulesInput>(rulesInput());
+  const [pushVia, setPushVia] = useState('');
   const [secret, setSecret] = useState<SecretInput>(noSecret);
   // Set once the reusable account exists: a retry then only stores the secret.
   const [made, setMade] = useState<string | undefined>();
@@ -146,6 +180,7 @@ function NewTemplate({ org, secrets, onDone }: { org: string; secrets: boolean; 
   const [type, setType] = useState<CredentialType>('password');
   const [privileged, setPrivileged] = useState(false);
   const [description, setDescription] = useState('');
+  const perAsset = strategy === 'per_asset';
   return (
     <form
       className="pn"
@@ -160,8 +195,10 @@ function NewTemplate({ org, secrets, onDone }: { org: string; secrets: boolean; 
               privileged,
               ...(name.trim() ? { name: name.trim() } : {}),
               ...(description.trim() ? { description: description.trim() } : {}),
+              ...(perAsset ? { secret_strategy: strategy, ...(pushVia.trim() ? { push_via: pushVia.trim() } : {}) } : {}),
+              ...(type === 'password' && !rulesDefault(rules) ? { password_rules: rulesBody(rules) } : {}),
             },
-            secret: secrets ? secretBody(type, secret) : null,
+            secret: secrets && !perAsset ? secretBody(type, secret) : null,
             existing: made,
             made: setMade,
           },
@@ -179,9 +216,28 @@ function NewTemplate({ org, secrets, onDone }: { org: string; secrets: boolean; 
         <select id="nt-type" className="box" disabled={locked} value={type} onChange={(e) => { setType(credentialTypeOf(e.target.value)); }}>
           <option value="password">{t('accounts.password')}</option>
           <option value="ssh_key">{t('accounts.sshKey')}</option>
-          <option value="token">{t('accounts.token')}</option>
+          {!perAsset && <option value="token">{t('accounts.token')}</option>}
         </select>
-        {secrets && <SecretFields id="nt" type={type} value={secret} onChange={setSecret} />}
+        {secrets && (
+          <>
+            <label htmlFor="nt-strategy" className="d">{t('acct.strategy')}</label>
+            <StrategySelect
+              id="nt-strategy"
+              value={strategy}
+              disabled={locked}
+              entitled={entitled}
+              onChange={(v) => { setStrategy(v); if (v === 'per_asset' && type === 'token') setType('password'); }}
+            />
+          </>
+        )}
+        {perAsset && (
+          <>
+            <label htmlFor="nt-via" className="d">{t('acct.pushVia')}</label>
+            <input id="nt-via" className="box" maxLength={128} pattern="\S+" spellCheck={false} disabled={locked} placeholder={t('acct.pushViaAuto')} value={pushVia} onChange={(e) => { setPushVia(e.target.value); }} />
+          </>
+        )}
+        {type === 'password' && <RulesFields id="nt-rules" value={rules} disabled={locked} onChange={setRules} />}
+        {secrets && !perAsset && <SecretFields id="nt" type={type} value={secret} onChange={setSecret} />}
         <span />
         <label className="check">
           <input type="checkbox" checked={privileged} disabled={locked} onChange={(e) => { setPrivileged(e.target.checked); }} />
@@ -254,10 +310,62 @@ function Assigned({ org, template }: { org: string; template: AccountTemplate })
   );
 }
 
+/** The secret strategy, password rules and push account of a template, changed together. */
+function TemplateSettings({ org, template, secrets, onDone }: { org: string; template: AccountTemplate; secrets: boolean; onDone: () => void }) {
+  const t = useT();
+  const update = useUpdateTemplate(org);
+  const entitled = usePushEntitled(org);
+  const [strategy, setStrategy] = useState<Strategy>(template.secret_strategy);
+  const [rules, setRules] = useState<RulesInput>(rulesInput(template.password_rules));
+  const [pushVia, setPushVia] = useState(template.push_via);
+  const typed = template.credential_type === 'password' || template.credential_type === 'ssh_key';
+  return (
+    <form
+      className="form pad-top"
+      aria-label={t('acct.settings')}
+      onSubmit={(e) => {
+        e.preventDefault();
+        update.mutate(
+          {
+            id: template.id,
+            body: {
+              ...(strategy !== template.secret_strategy ? { secret_strategy: strategy } : {}),
+              ...(template.credential_type === 'password' ? { password_rules: rulesBody(rules) } : {}),
+              ...(strategy === 'per_asset' ? { push_via: pushVia.trim() } : {}),
+            },
+          },
+          { onSuccess: onDone },
+        );
+      }}
+    >
+      {secrets && typed && (
+        <>
+          <label htmlFor="ts-strategy" className="d">{t('acct.strategy')}</label>
+          <StrategySelect id="ts-strategy" value={strategy} entitled={entitled} onChange={setStrategy} />
+        </>
+      )}
+      {strategy === 'per_asset' && (
+        <>
+          <label htmlFor="ts-via" className="d">{t('acct.pushVia')}</label>
+          <input id="ts-via" className="box" maxLength={128} pattern="\S*" spellCheck={false} placeholder={t('acct.pushViaAuto')} value={pushVia} onChange={(e) => { setPushVia(e.target.value); }} />
+        </>
+      )}
+      {template.credential_type === 'password' && <RulesFields id="ts-rules" value={rules} onChange={setRules} />}
+      {update.isError && <div className="full"><ErrorLine error={update.error} /></div>}
+      <div className="full actions">
+        <button className="btn pri" type="submit" disabled={update.isPending}>{t('common.save')} ↵</button>
+        <button className="btn" type="button" onClick={onDone}>{t('common.cancel')}</button>
+      </div>
+    </form>
+  );
+}
+
 function TemplatePanel({ template }: { template: AccountTemplate }) {
   const t = useT();
   const fmt = useDateFormat();
   const p = usePerms();
+  const [settings, setSettings] = useState(false);
+  const perAsset = template.secret_strategy === 'per_asset';
   const update = useUpdateTemplate(p.org);
   const del = useDeleteTemplate(p.org);
   const [, setParams] = useSearchParams();
@@ -279,12 +387,31 @@ function TemplatePanel({ template }: { template: AccountTemplate }) {
         <span>{t(credentialKey(template.credential_type))}{template.privileged ? ` · ${t('accounts.privileged')}` : ''}</span>
         <span className="d">{t('acct.secret')}</span>
         <span>
-          {template.has_secret ? t('acct.secretSet', { at: template.secret_updated_at ? fmt.dateTime(template.secret_updated_at) : '' }) : <span className="hi">{t('acct.none')}</span>}
+          {perAsset ? (
+            t('acct.strategyPerAsset')
+          ) : template.has_secret ? (
+            t('acct.secretSet', { at: template.secret_updated_at ? fmt.dateTime(template.secret_updated_at) : '' })
+          ) : (
+            <span className="hi">{t('acct.none')}</span>
+          )}
         </span>
+        {perAsset && (
+          <>
+            <span className="d">{t('acct.pushVia')}</span>
+            <span className="b">{template.push_via || t('acct.pushViaAuto')}</span>
+          </>
+        )}
+        {template.credential_type === 'password' && (
+          <>
+            <span className="d">{t('acct.rules')}</span>
+            <span>{rulesSummary(t, template.password_rules)}</span>
+          </>
+        )}
         <span className="d">{t('acct.madeFrom')}</span>
         <span>{t('acct.following', { n: template.accounts, following: template.following })}</span>
       </div>
-      {p.secrets && (
+      {settings && <TemplateSettings org={p.org} template={template} secrets={p.secrets} onDone={() => { setSettings(false); }} />}
+      {p.secrets && !perAsset && (
         secret ? (
           <SecretForm org={p.org} account={template} template onDone={() => { setSecret(false); }} />
         ) : (
@@ -311,6 +438,11 @@ function TemplatePanel({ template }: { template: AccountTemplate }) {
       {p.write && (
         <div className="actions pad-top danger">
           <span className="d">{t('acct.manage')}</span>
+          {!settings && (
+            <button type="button" className="btn" onClick={() => { setSettings(true); }}>
+              {t('acct.settings')}
+            </button>
+          )}
           <button
             type="button"
             className="btn"

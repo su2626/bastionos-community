@@ -56,6 +56,7 @@ run_upgrade() {  # VERSION LATEST_URL [env...] -> output; status in $rc
       eval "$src"
       check_prerequisites() { :; }
       link_command() { :; }
+      ntp_units() { :; }
       upgrade_backup() { echo "WOULD-UPGRADE"; exit 0; }
       enterprise_fetch() { :; }
       cmd_upgrade --no-backup' 2>&1) || rc=$?
@@ -125,4 +126,45 @@ ghcr.io/su2626/bastionos-premium/access-workflow 1.2.0 $B/tags/v1.2.0 no
 ghcr.io/su2626/bastionos-premium/access-workflow 1.2.0 $P/tags/v1.1.0 no
 PAIRS
 done
+# enterprise_fetch then enterprise_load (ADR-0158): Docker's ID of a loaded
+# image is accepted when it is the manifest's config digest (classic image
+# store) or the ID the control plane read from the checked archive for that
+# image (containerd image store); any other is refused, and so is a store
+# ID given for another image.
+cfg1=sha256:$(printf 1%.0s {1..64}) cfg2=sha256:$(printf 2%.0s {1..64})
+idx1=sha256:$(printf a%.0s {1..64}) idx2=sha256:$(printf b%.0s {1..64})
+cat >"$t/bin/docker" <<'EOF2'
+#!/bin/sh
+case "$1" in
+  load) exit 0 ;;
+  image) [ "$2" = inspect ] || exit 1; eval "printf '%s\n' \"\$ID_$(printf '%s' "$5" | tr -c 'a-z0-9\n' _)\"" ;;
+  *) exit 0 ;;
+esac
+EOF2
+chmod +x "$t/bin/docker"
+run_load() {  # STORE-LINES ID-CP ID-GW -> status in $rc
+  printf 'BASTION_VERSION=1.6.3\n' >"$h/deploy/compose/.env"
+  rc=0
+  out=$(PATH="$t/bin:$PATH" HOME="$t" LANG=C BASTION_HOME="$h" STORE="$1" \
+    ID_bastionos_controlplane_enterprise_1_6_3="$2" ID_bastionos_ssh_gateway_enterprise_1_6_3="$3" \
+    CFG1=$cfg1 CFG2=$cfg2 bash -c '
+      src=$(sed "s/^main \"\$@\"; exit \$?$//" "$BASTION_HOME/bastionos")
+      eval "$src"
+      compose() { printf "1.6.3 bastionos-enterprise-1.6.3.tar.gz\nbastionos/controlplane-enterprise:1.6.3 %s\nbastionos/ssh-gateway-enterprise:1.6.3 %s\n%b" "$CFG1" "$CFG2" "$STORE"; }
+      d=$(mktemp -d); : >"$d/bastionos-enterprise-1.6.3.tar.gz"
+      enterprise_fetch 1.6.3 "$d" && enterprise_load && echo LOADED' 2>&1) || rc=$?
+}
+st="store bastionos/controlplane-enterprise:1.6.3 $idx1\nstore bastionos/ssh-gateway-enterprise:1.6.3 $idx2\n"
+run_load "" "$cfg1" "$cfg2"
+[ $rc = 0 ] && grep -q LOADED <<<"$out" || fail "classic store: $rc $out"
+run_load "$st" "$cfg1" "$cfg2"
+[ $rc = 0 ] && grep -q LOADED <<<"$out" || fail "classic store, store lines: $rc $out"
+run_load "$st" "$idx1" "$idx2"
+[ $rc = 0 ] && grep -q LOADED <<<"$out" || fail "containerd store: $rc $out"
+run_load "" "$idx1" "$idx2"
+[ $rc != 0 ] && grep -q "not the manifest's: bastionos/controlplane" <<<"$out" || fail "containerd store, no store lines: $rc $out"
+run_load "$st" "$idx1" "$idx1"
+[ $rc != 0 ] && grep -q "not the manifest's: bastionos/ssh-gateway" <<<"$out" || fail "another image's store ID: $rc $out"
+run_load "$st" "$cfg1" ""
+[ $rc != 0 ] && grep -q "not the manifest's: bastionos/ssh-gateway" <<<"$out" || fail "image missing: $rc $out"
 echo "installer versions: ok"

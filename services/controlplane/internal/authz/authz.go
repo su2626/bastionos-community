@@ -125,6 +125,10 @@ const (
 	// High availability (ADR-0144): see the hosts, make join tokens,
 	// accept or refuse a host and forget one.
 	InstallHAManage Permission = "installation:ha:manage"
+	// The hosts' system settings (ADR-0156): see them and the hosts'
+	// reports; change them.
+	InstallSystemRead  Permission = "installation:system:read"
+	InstallSystemWrite Permission = "installation:system:write"
 )
 
 // Role is a built-in role name.
@@ -166,9 +170,10 @@ var (
 	systemRolePerms = map[Role][]Permission{
 		RoleOrgAdmin: {InstallOrgsRead, InstallOrgsWrite, InstallUsersRead, InstallUsersWrite, InstallAuditRead, InstallLicenseRead, InstallLicenseWrite,
 			InstallBrandingWrite, InstallPanicFreeze, InstallPanicRead, InstallPanicConfigure, InstallAuditExportRead, InstallAuditExportWrite,
-			InstallOperationsRead, InstallOperationsManage, InstallAlertsRead, InstallAlertsWrite, InstallHAManage},
+			InstallOperationsRead, InstallOperationsManage, InstallAlertsRead, InstallAlertsWrite, InstallHAManage,
+			InstallSystemRead, InstallSystemWrite},
 		RoleOrgAuditor: {InstallOrgsRead, InstallUsersRead, InstallAuditRead, InstallLicenseRead, InstallPanicRead,
-			InstallAuditExportRead, InstallOperationsRead, InstallAlertsRead},
+			InstallAuditExportRead, InstallOperationsRead, InstallAlertsRead, InstallSystemRead},
 		RoleOrgResponder: {InstallPanicFreeze, InstallPanicRead},
 	}
 )

@@ -80,7 +80,7 @@ describe('console rail', () => {
     await waitFor(() => {
       expect(within(nav()).getByRole('button', { name: 'CON' })).toHaveAttribute('aria-pressed', 'true');
     });
-    expect(codes()).toEqual(['TAB', 'AST', 'CPT', 'ZON', 'CNX', 'RLS', 'UTI', 'GRP', 'POL', 'CMD', 'MSQ', 'PAR']);
+    expect(codes()).toEqual(['TAB', 'AST', 'CPT', 'ZON', 'CNX', 'RLS', 'UTI', 'GRP', 'POL', 'CMD', 'MSQ', 'PPR', 'PAR']);
     expect(within(nav()).getByText('Identités')).toBeInTheDocument();
 
     await user.click(within(nav()).getByRole('button', { name: 'AUD' }));

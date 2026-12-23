@@ -19,6 +19,12 @@ type Request struct {
 	// SourceIP is the client address; the zero value means unknown.
 	SourceIP netip.Addr
 	At       time.Time
+	// Internal is a connection BastionOS makes for itself on a service
+	// account (ADR-0153): a rotation through it, or of it. The policies
+	// are not asked, as none may grant a service account; the state
+	// checks are made. Set by the control plane, never from a request.
+	// On any other account it changes nothing.
+	Internal bool
 }
 
 // Facts are what the evaluator needs to know about the request, loaded by
@@ -31,6 +37,38 @@ type Facts struct {
 	// Groups maps the groups the user belongs to, to whether each is
 	// active. A disabled group still carries its denies, never its allows.
 	Groups map[uuid.UUID]bool
+	// User holds the attributes of the user for the user filters
+	// (ADR-0160), the names of their active groups as AttrGroup; UserAll
+	// is the same with every group, for the denies. Target holds those of
+	// the account and its asset. Loaded only when a policy has a filter or
+	// names accounts by username.
+	User, UserAll, Target Attrs
+}
+
+// UserAttrs builds the attributes of a user.
+func userAttrs(username, displayName, email string, groups []string) Attrs {
+	a := Attrs{AttrUsername: {username}, AttrDisplayName: {displayName}, AttrGroup: groups}
+	if email != "" {
+		a[AttrEmail] = []string{email}
+	}
+	return a
+}
+
+// TargetAttrs builds the attributes of an account on an asset: nodes are
+// the names of its node and of every parent.
+func TargetAttrs(account, name, address, platform string, tags, nodes []string) Attrs {
+	return Attrs{AttrAccount: {account}, AttrName: {name}, AttrAddress: {address}, AttrPlatform: {platform},
+		AttrTag: tags, AttrNode: nodes}
+}
+
+// needsAttrs reports whether one of policies tests attributes of the user
+// (users) or of the target (targets).
+func needsAttrs(policies []Policy) (users, targets bool) {
+	for i := range policies {
+		users = users || len(policies[i].UserFilter) > 0
+		targets = targets || len(policies[i].AssetFilter) > 0 || len(policies[i].AccountNames) > 0
+	}
+	return users, targets
 }
 
 // Reasons of a decision.
@@ -44,6 +82,12 @@ const (
 	ReasonAccountDisabled  = "account_disabled"
 	ReasonAssetDisabled    = "asset_disabled"
 	ReasonProtocolDisabled = "protocol_not_enabled"
+	// ReasonServiceAccount: the account is a service account (ADR-0153),
+	// which no person connects to.
+	ReasonServiceAccount = "service_account"
+	// ReasonInternal: BastionOS's own connection on a service account
+	// (ADR-0153), allowed by no policy.
+	ReasonInternal = "internal"
 )
 
 // Decision is the result of an evaluation.
@@ -118,15 +162,28 @@ func confirmOf(allows []*Policy, granted map[string]bool) *Confirm {
 // to. Where a condition cannot be evaluated (an unknown source address, an
 // unknown time zone), an allow does not apply and a deny does: uncertainty
 // never grants access.
+//
+// Priorities (ADR-0160): of the policies that apply, only those of the
+// best (lowest) priority decide; the others are set aside. Policies that
+// all have the default priority thus decide together, as before.
 func Evaluate(policies []Policy, req Request, f Facts) Decision {
-	var allows, denies []*Policy
+	var matched []*Policy
+	best := MaxPriority + 1
 	for i := range policies {
 		p := &policies[i]
 		deny := p.Effect == EffectDeny
 		if p.Status != StatusActive || !p.covers(req, f, deny) || !p.holds(req, deny) {
 			continue
 		}
-		if deny {
+		matched = append(matched, p)
+		best = min(best, p.priority())
+	}
+	var allows, denies []*Policy
+	for _, p := range matched {
+		if p.priority() != best {
+			continue
+		}
+		if p.Effect == EffectDeny {
 			denies = append(denies, p)
 		} else {
 			allows = append(allows, p)
@@ -185,22 +242,45 @@ func Evaluate(policies []Policy, req Request, f Facts) Decision {
 	return Decision{Reason: ReasonNoMatch, Actions: []string{}, Policies: []uuid.UUID{}}
 }
 
+// priority is the policy's priority, DefaultPriority when unset (a
+// policy built in code).
+func (p *Policy) priority() int {
+	if p.Priority == 0 {
+		return DefaultPriority
+	}
+	return p.Priority
+}
+
 // covers reports whether the policy names the user and the account.
 func (p *Policy) covers(req Request, f Facts, deny bool) bool {
-	subject := slices.Contains(p.Users, req.User)
+	subject := p.AllUsers || slices.Contains(p.Users, req.User)
 	for _, g := range p.Groups {
 		if active, member := f.Groups[g]; member && (active || deny) {
 			subject = true
 		}
 	}
+	if len(p.UserFilter) > 0 {
+		attrs := f.User
+		if deny {
+			attrs = f.UserAll
+		}
+		subject = attrs != nil && p.UserFilter.Match(attrs)
+	}
 	if !subject {
 		return false
 	}
-	target := slices.Contains(p.Accounts, req.Account) || slices.Contains(p.Assets, f.Asset)
+	target := p.AllAssets || slices.Contains(p.Accounts, req.Account) || slices.Contains(p.Assets, f.Asset)
 	for _, n := range p.Nodes {
 		if f.Nodes[n] {
 			target = true
 		}
+	}
+	if len(p.AssetFilter) > 0 {
+		target = f.Target != nil && p.AssetFilter.Match(f.Target)
+	}
+	if target && len(p.AccountNames) > 0 {
+		name := f.Target[AttrAccount]
+		target = len(name) == 1 && HasAccountName(p.AccountNames, name[0])
 	}
 	return target && (len(p.Protocols) == 0 || slices.Contains(p.Protocols, req.Protocol))
 }
@@ -215,12 +295,12 @@ func (p *Policy) holds(req Request, deny bool) bool {
 	}
 	// A condition that cannot be evaluated counts as met for a deny and
 	// unmet for an allow; the other conditions still apply.
-	if len(p.SourceCIDRs) > 0 {
+	if len(p.SourceCIDRs)+len(p.SourceRanges) > 0 {
 		if !req.SourceIP.IsValid() {
 			if !deny {
 				return false
 			}
-		} else if !slices.ContainsFunc(p.SourceCIDRs, func(c netip.Prefix) bool { return containsAddr(c, req.SourceIP) }) {
+		} else if !FromAddress(p.SourceCIDRs, p.SourceRanges, req.SourceIP) {
 			return false
 		}
 	}

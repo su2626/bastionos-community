@@ -39,6 +39,7 @@ import (
 	"github.com/su2626/bastionos/services/controlplane/internal/audit"
 	"github.com/su2626/bastionos/services/controlplane/internal/auth"
 	"github.com/su2626/bastionos/services/controlplane/internal/authz"
+	"github.com/su2626/bastionos/services/controlplane/internal/clippolicy"
 	"github.com/su2626/bastionos/services/controlplane/internal/commandpolicy"
 	"github.com/su2626/bastionos/services/controlplane/internal/connect"
 	"github.com/su2626/bastionos/services/controlplane/internal/directory"
@@ -50,6 +51,7 @@ import (
 	"github.com/su2626/bastionos/services/controlplane/internal/inventory"
 	"github.com/su2626/bastionos/services/controlplane/internal/leases"
 	"github.com/su2626/bastionos/services/controlplane/internal/licensing"
+	"github.com/su2626/bastionos/services/controlplane/internal/mailnotify"
 	"github.com/su2626/bastionos/services/controlplane/internal/maskpolicy"
 	"github.com/su2626/bastionos/services/controlplane/internal/mfa"
 	"github.com/su2626/bastionos/services/controlplane/internal/moduleapi"
@@ -57,9 +59,11 @@ import (
 	"github.com/su2626/bastionos/services/controlplane/internal/panicmode"
 	"github.com/su2626/bastionos/services/controlplane/internal/radius"
 	"github.com/su2626/bastionos/services/controlplane/internal/signin"
+	"github.com/su2626/bastionos/services/controlplane/internal/sshkey"
 	"github.com/su2626/bastionos/services/controlplane/internal/sso"
 	"github.com/su2626/bastionos/services/controlplane/internal/store"
 	"github.com/su2626/bastionos/services/controlplane/internal/tasks"
+	"github.com/su2626/bastionos/services/controlplane/internal/timesync"
 	"github.com/su2626/bastionos/services/controlplane/internal/updates"
 	"github.com/su2626/bastionos/services/controlplane/internal/usagereport"
 	"github.com/su2626/bastionos/services/controlplane/internal/vault"
@@ -224,6 +228,9 @@ const Name = "controlplane"
 //   - BASTION_PUBLIC_URL: the address users reach the console at (https://,
 //     or http:// on a loopback address); single sign-on needs it for its
 //     redirect URI (ADR-0031). Empty: single sign-on is off.
+//   - BASTION_SMTP_CA_FILE: PEM certificates added to the system's roots to
+//     check the SMTP relay's certificate, for a relay signed by a private
+//     authority (ADR-0157). The relay itself is set in the console.
 //   - BASTION_SSO_ALLOW_HTTP_ISSUERS (default false): accept http://
 //     identity providers beyond loopback. Demonstration only.
 //   - BASTION_UPDATE_CHECK (default true): twice a day, the control plane
@@ -364,6 +371,7 @@ func setup(a *app.App, x ext.Extensions) error {
 		dir := iam.New(db)
 		srv.Auth, srv.Directory, srv.IAM = svc, dir, dir
 		srv.APITokens = apitoken.New(db)
+		srv.SSHKeys = sshkey.New(db)
 		az = authz.New(db)
 		srv.Authz, srv.Idempotency, srv.Audit = az, idempotency.New(db), audit.NewStore(db)
 		srv.Inventory = inventory.New(db)
@@ -400,6 +408,7 @@ func setup(a *app.App, x ext.Extensions) error {
 		a.Go(func(ctx context.Context) { signIn.ExpireDueEvery(ctx, a.Logger.WarnContext) })
 		srv.CommandPolicies = commandpolicy.New(db)
 		srv.MaskingPolicies = maskpolicy.New(db)
+		srv.ClipboardPolicies = clippolicy.New(db)
 		a.Health.Register("database", func(ctx context.Context) error {
 			if err := db.Ping(ctx); err != nil {
 				return errors.New("unreachable")
@@ -464,6 +473,25 @@ func setup(a *app.App, x ext.Extensions) error {
 		// RADIUS as the second factor (ADR-0102): its shared secret is
 		// sealed like the seeds.
 		srv.RADIUS = radius.New(db, seal)
+		// The hosts' clock (ADR-0156): applied by the bastionos command.
+		srv.TimeSync = timesync.New(db)
+		// E-mail notifications (ADR-0157): the relay's password is sealed
+		// like the seeds; BASTION_SMTP_CA_FILE adds the authority of a
+		// relay with a private certificate.
+		srv.Mail = mailnotify.New(db, seal, targetguard.DialContext, publicURL)
+		srv.Mail.Log = a.Logger.WarnContext
+		if f := a.Config.String("SMTP_CA_FILE", ""); f != "" {
+			pem, err := os.ReadFile(f) // #nosec G304 -- a path the operator sets
+			if err != nil {
+				return fmt.Errorf("BASTION_SMTP_CA_FILE: %w", err)
+			}
+			roots, err := mailnotify.RootsFrom(pem)
+			if err != nil {
+				return fmt.Errorf("BASTION_SMTP_CA_FILE: %w", err)
+			}
+			srv.Mail.SetRoots(roots)
+		}
+		a.Go(srv.Mail.Run)
 		srv.MFA.SetRemote(srv.RADIUS)
 		svc.RemoteFactor = srv.RADIUS.Active
 		if a.Config.String("MFA_SEAL", "local") == "openbao" {
@@ -496,6 +524,9 @@ func setup(a *app.App, x ext.Extensions) error {
 		// (ADR-0030); users of an identity provider have no local password
 		// (ADR-0031).
 		svc.External = ExternalPassword(srv.Directories, func() sso.Service { return srv.SSO }, srv.Features)
+		// Those who sign in with an SSH key must still be in it, or have
+		// used their identity provider lately (ADR-0161).
+		svc.Present = KeyHolderPresent(srv.Directories, sshkey.New(db), func() sso.Service { return srv.SSO }, srv.Features)
 		// Signed audit checkpoints (EP-AUD-04, ADR-0054): with OpenBao
 		// only, the signing key stays there.
 		every := a.Config.Duration("AUDIT_CHECKPOINT_EVERY", audit.DefaultCheckpointEvery)
@@ -593,7 +624,7 @@ func setup(a *app.App, x ext.Extensions) error {
 			// Gateways authenticate users and get connections here (EP-SSH-01).
 			(&gatewayapi.Handler{Auth: svc, MFA: srv.MFA, Connect: srv.Connections, Authz: srv.Authz, Connectors: srv.Inventory,
 				Relays: srv.Inventory, LossLimit: srv.Panic.GatewayLossLimit, Leases: gatewayLeases(instances), Log: a.Logger,
-				SignIn: srv.SignIn}).Register(internal)
+				SignIn: srv.SignIn, SSHKeys: srv.SSHKeys, Users: srv.IAM, Access: srv.Access}).Register(internal)
 			// Premium modules grant access and read what their rules name
 			// here (ADR-0075).
 			(&moduleapi.Handler{DB: db, Access: srv.Access, License: entitlements{srv.License}, Log: a.Logger,
@@ -803,6 +834,38 @@ func ExternalPassword(dirs *directory.Store, providers func() sso.Service, featu
 			return false, err
 		}
 		return true, &sso.Refusal{Reason: sso.RefusedUseSSO}
+	}
+}
+
+// KeyHolderPresent decides for users who sign in with an SSH key and whose
+// password is not local (ADR-0161): a directory is asked whether it still
+// holds its user; an identity provider cannot be, so it must be active and
+// have signed its user in within sshkey.SSOWindow. Like ExternalPassword, it
+// leaves alone the users of a provider while single sign-on is closed.
+func KeyHolderPresent(dirs *directory.Store, keys *sshkey.Service, providers func() sso.Service, features api.FeatureGate) func(context.Context, uuid.UUID) (bool, error) {
+	return func(ctx context.Context, user uuid.UUID) (bool, error) {
+		held, err := dirs.Present(ctx, user)
+		if held || err != nil {
+			return held, err
+		}
+		if features != nil {
+			if open, err := features.Opens(ctx, license.FeatureSSO); err != nil || !open {
+				return false, err
+			}
+		}
+		if providers() == nil { // Community build: no identity provider
+			return false, nil
+		}
+		linked, active, last, err := keys.SSOLogin(ctx, user)
+		switch {
+		case err != nil || !linked:
+			return false, err
+		case !active:
+			return true, &sso.Refusal{Reason: sso.RefusedProviderDisabled}
+		case time.Since(last) > sshkey.SSOWindow:
+			return true, &sso.Refusal{Reason: sso.RefusedSSOTooOld}
+		}
+		return true, nil
 	}
 }
 

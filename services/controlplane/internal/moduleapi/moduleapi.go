@@ -437,13 +437,16 @@ type Account struct {
 	Protocols []string `json:"protocols"`
 	// CredentialType is the account's: password, key, token...
 	CredentialType string `json:"credential_type"`
+	// ServiceAccount: BastionOS's own account on the asset (ADR-0153),
+	// which no person is given.
+	ServiceAccount bool `json:"service_account"`
 	// Nodes are the asset's node and every ancestor of it.
 	Nodes []uuid.UUID `json:"nodes"`
 }
 
 const accountColumns = `ac.id, ac.username, a.id, a.name, a.platform, ac.status = 'active' AND a.status = 'active',
 	coalesce((SELECT array_agg(p.protocol ORDER BY p.protocol) FROM asset_protocols p WHERE p.org_id = a.org_id AND p.asset_id = a.id), '{}'),
-	ac.credential_type`
+	ac.credential_type, ac.service_account`
 
 func (h *Handler) account(w http.ResponseWriter, r *http.Request, c call) {
 	id, err := uuid.Parse(r.PathValue("id"))
@@ -456,7 +459,7 @@ func (h *Handler) account(w http.ResponseWriter, r *http.Request, c call) {
 		var node *uuid.UUID
 		if err := tx.QueryRow(r.Context(), "SELECT "+accountColumns+`, a.node_id
 			FROM accounts ac JOIN assets a ON a.org_id = ac.org_id AND a.id = ac.asset_id
-			WHERE ac.org_id = $1 AND ac.id = $2`, c.org, id).Scan(&a.ID, &a.Username, &a.AssetID, &a.AssetName, &a.Platform, &a.Active, &a.Protocols, &a.CredentialType, &node); err != nil {
+			WHERE ac.org_id = $1 AND ac.id = $2`, c.org, id).Scan(&a.ID, &a.Username, &a.AssetID, &a.AssetName, &a.Platform, &a.Active, &a.Protocols, &a.CredentialType, &a.ServiceAccount, &node); err != nil {
 			return err
 		}
 		a.Nodes = []uuid.UUID{}
@@ -508,6 +511,9 @@ type CatalogRequest struct {
 	// Platforms, when set, keeps only the accounts of assets of these
 	// platforms (at most 20).
 	Platforms []string `json:"platforms,omitempty"`
+	// ServiceAccounts includes the service accounts (ADR-0153), left out
+	// otherwise: no person is ever offered one.
+	ServiceAccounts bool `json:"service_accounts,omitempty"`
 }
 
 // CatalogPage is a page of active accounts, by ID.
@@ -571,13 +577,15 @@ func (h *Handler) catalog(w http.ResponseWriter, r *http.Request, c call) {
 			  AND ($9 = '' OR ac.credential_type = $9)
 			  AND ($10 = '' OR EXISTS (SELECT 1 FROM asset_protocols p WHERE p.org_id = a.org_id AND p.asset_id = a.id AND p.protocol = $10))
 			  AND (cardinality($11::text[]) = 0 OR a.platform = ANY($11))
-			ORDER BY ac.id LIMIT $8`, c.org, all, nodes, assets, accounts, after, pattern, limit+1, in.CredentialType, in.Protocol, platforms)
+			  AND ($12 OR NOT ac.service_account)
+			ORDER BY ac.id LIMIT $8`, c.org, all, nodes, assets, accounts, after, pattern, limit+1, in.CredentialType, in.Protocol, platforms,
+			in.ServiceAccounts)
 		if err != nil {
 			return err
 		}
 		out.Items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (Account, error) {
 			a := Account{Nodes: []uuid.UUID{}}
-			err := row.Scan(&a.ID, &a.Username, &a.AssetID, &a.AssetName, &a.Platform, &a.Active, &a.Protocols, &a.CredentialType)
+			err := row.Scan(&a.ID, &a.Username, &a.AssetID, &a.AssetName, &a.Platform, &a.Active, &a.Protocols, &a.CredentialType, &a.ServiceAccount)
 			return a, err
 		})
 		return err
@@ -685,6 +693,11 @@ type RotationCreate struct {
 	// same asset, creating the account on the target first (ADR-0086).
 	Via    uuid.UUID `json:"via_account_id,omitempty"`
 	Create bool      `json:"create_account,omitempty"`
+	// ViaServiceAccount pushes the secret through the service account of
+	// the account's asset (ADR-0153), when it has an active one with a
+	// stored secret; otherwise, and for the service account itself, the
+	// account rotates by itself. Not with Via.
+	ViaServiceAccount bool `json:"via_service_account,omitempty"`
 }
 
 func (h *Handler) createRotation(w http.ResponseWriter, r *http.Request, c call) {
@@ -698,7 +711,7 @@ func (h *Handler) createRotation(w http.ResponseWriter, r *http.Request, c call)
 	if in.Account == uuid.Nil || in.User == uuid.Nil || in.Reference == "" || len(in.Reference) > 128 ||
 		strings.ContainsFunc(in.Reference, unicode.IsControl) ||
 		(in.Length != 0 && (in.Length < inventory.MinPasswordLength || in.Length > inventory.MaxPasswordLength)) ||
-		(in.Create && in.Via == uuid.Nil) || in.Via == in.Account {
+		(in.Create && in.Via == uuid.Nil) || in.Via == in.Account || (in.ViaServiceAccount && in.Via != uuid.Nil) {
 		fail(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
 	}
@@ -734,6 +747,14 @@ func (h *Handler) createRotation(w http.ResponseWriter, r *http.Request, c call)
 	if !perms.Has(authz.SecretsWrite) {
 		fail(w, http.StatusForbidden, "USER_NOT_ALLOWED")
 		return
+	}
+	if in.ViaServiceAccount {
+		via, err := serviceAccountOf(ctx, h.DB, c.org, in.Account)
+		if err != nil {
+			h.internal(w, r, err)
+			return
+		}
+		in.Via = via
 	}
 	rot, err := h.Rotations.BeginModuleRotation(ctx, c.org, in.Account, user, inventory.RotationOptions{Length: in.Length,
 		Via: in.Via, Create: in.Create, Module: c.module, Reference: in.Reference})
@@ -926,4 +947,29 @@ func (h *Handler) lookupAssets(w http.ResponseWriter, r *http.Request, c call) {
 		}
 		write(w, http.StatusOK, out)
 	}
+}
+
+// serviceAccountOf returns the active service account, with a stored
+// secret or an SSH certificate, of the asset of account (ADR-0153); uuid.Nil when there is none,
+// when account is it, when account is not in org, or when its asset is not
+// one a secret is pushed to (a database: its own gateway rotates it).
+func serviceAccountOf(ctx context.Context, db *store.DB, org, account uuid.UUID) (uuid.UUID, error) {
+	var via uuid.UUID
+	var platform string
+	err := db.InOrg(ctx, org, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `SELECT s.id, a.platform FROM accounts ac
+			JOIN assets a ON a.org_id = ac.org_id AND a.id = ac.asset_id
+			JOIN accounts s ON s.org_id = ac.org_id AND s.asset_id = ac.asset_id
+			WHERE ac.org_id = $1 AND ac.id = $2 AND s.id <> ac.id AND s.service_account AND s.status = 'active'
+			  AND (s.secret_ref IS NOT NULL OR s.credential_type = 'certificate')`,
+			org, account).Scan(&via, &platform)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	if m := inventory.RotationMethod(platform); err != nil || (m != inventory.RotationPasswd && m != inventory.RotationWindows) {
+		return uuid.Nil, err
+	}
+	return via, nil
 }

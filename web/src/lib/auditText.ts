@@ -73,6 +73,7 @@ const RESOURCES: Record<string, Key> = {
   directory: 'aud.r.directory',
   identity_provider: 'aud.r.identityProvider',
   api_token: 'aud.r.apiToken',
+  ssh_key: 'aud.r.sshKey',
   secret: 'aud.r.secret',
   license: 'aud.r.license',
   user_mfa: 'aud.r.mfa',

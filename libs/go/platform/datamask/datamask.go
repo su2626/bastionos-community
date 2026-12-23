@@ -47,6 +47,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/su2626/bastionos/libs/go/platform/cmdpolicy"
@@ -97,6 +98,37 @@ type Rule struct {
 	// KeepStart and KeepEnd are the characters MethodPartial keeps.
 	KeepStart int `json:"keep_start,omitempty"`
 	KeepEnd   int `json:"keep_end,omitempty"`
+	// MaskText is what a redacted value shows, Redacted when empty; its
+	// first character fills what a partial or e-mail mask hides
+	// (ADR-0160).
+	MaskText string `json:"mask_text,omitempty"`
+}
+
+// MaxMaskText is the most bytes of a mask text.
+const MaxMaskText = 32
+
+// ValidMaskText reports whether t can be a rule's mask text: 1 to
+// MaxMaskText bytes of valid UTF-8 without control characters.
+func ValidMaskText(t string) bool {
+	return t != "" && len(t) <= MaxMaskText && utf8.ValidString(t) &&
+		!strings.ContainsFunc(t, func(r rune) bool { return unicode.IsControl(r) })
+}
+
+// redacted is what r shows instead of a whole value.
+func (r *Rule) redacted() string {
+	if r.MaskText == "" {
+		return Redacted
+	}
+	return r.MaskText
+}
+
+// fill is the character r hides each character with.
+func (r *Rule) fill() string {
+	if r.MaskText == "" {
+		return "*"
+	}
+	first, _ := utf8.DecodeRuneInString(r.MaskText)
+	return string(first)
 }
 
 // ErrInvalid wraps every validation error.
@@ -123,6 +155,9 @@ func (r Rule) Validate() error {
 	}
 	if r.Method != MethodPartial && r.KeepStart+r.KeepEnd != 0 {
 		return fmt.Errorf("%w: only a partial mask keeps characters", ErrInvalid)
+	}
+	if r.MaskText != "" && !ValidMaskText(r.MaskText) {
+		return fmt.Errorf("%w: a mask text has 1 to %d bytes, no control character", ErrInvalid, MaxMaskText)
 	}
 	return nil
 }
@@ -286,38 +321,38 @@ func (s *Set) Refused(query string, k cmdpolicy.Kind) *Rule {
 func (r *Rule) Mask(v string) string {
 	switch r.Method {
 	case MethodPartial:
-		return partial(v, r.KeepStart, r.KeepEnd)
+		return r.partial(v, r.KeepStart, r.KeepEnd)
 	case MethodEmail:
 		local, domain, ok := strings.Cut(v, "@")
 		if !ok || local == "" || domain == "" || strings.Contains(domain, "@") {
-			return Redacted
+			return r.redacted()
 		}
 		first, _ := utf8.DecodeRuneInString(local)
-		return string(first) + "***@" + domain
+		return string(first) + strings.Repeat(r.fill(), 3) + "@" + domain
 	case MethodHash:
 		sum := sha256.Sum256([]byte(r.ID + "\x00" + v))
 		return fmt.Sprintf("%x", sum[:8])
 	}
-	return Redacted
+	return r.redacted()
 }
 
 // partial keeps start and end runes of v, at most a third of them each,
-// and replaces the others with *.
-func partial(v string, start, end int) string {
+// and replaces the others with the fill character.
+func (r *Rule) partial(v string, start, end int) string {
 	runes := []rune(v)
 	n := len(runes)
 	if n < 3 {
-		return Redacted
+		return r.redacted()
 	}
 	// Never show more than two thirds of a value.
 	limit := n / 3
 	start, end = min(start, limit), min(end, limit)
 	if start+end == 0 {
-		return strings.Repeat("*", n)
+		return strings.Repeat(r.fill(), n)
 	}
 	var b strings.Builder
 	b.WriteString(string(runes[:start]))
-	b.WriteString(strings.Repeat("*", n-start-end))
+	b.WriteString(strings.Repeat(r.fill(), n-start-end))
 	b.WriteString(string(runes[n-end:]))
 	return b.String()
 }

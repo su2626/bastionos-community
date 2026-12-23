@@ -13,5 +13,5 @@ import (
 )
 
 func main() {
-	os.Exit(app.Main(service.Name, service.Setup, service.MigrateCommand, service.AdminCommand, openbao.Command(service.Name), service.LicenseCommand, service.AuditCommand, service.RecordingsCommand))
+	os.Exit(app.Main(service.Name, service.Setup, service.MigrateCommand, service.AdminCommand, openbao.Command(service.Name), service.LicenseCommand, service.AuditCommand, service.RecordingsCommand, service.BackupTargetCommand, service.TimeSyncCommand))
 }

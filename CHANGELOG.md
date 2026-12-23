@@ -10,6 +10,94 @@ How to cut a version: [docs/deployment/RELEASING.md](docs/deployment/RELEASING.m
 
 ## [Unreleased]
 
+## [1.6.3] - 2026-12-23
+
+The hosts' time, e-mail, off-host backups, SSH keys and the terminal menu,
+service accounts and rules by attribute. Upgrade with `sudo bastionos
+upgrade 1.6.3` (database migrations 0104 to 0109, applied by the upgrade).
+The description of an asset is now shown to the users who may open it.
+
+### Security
+- Second-factor codes: from the 15th wrong code of a user, from any session
+  or address, the next ones are refused for 10 minutes, on the console and
+  the SSH gateway. No account is locked (ADR-0019 amended).
+
+### Added
+- SSH keys (Settings > SSH keys, Community): each user pastes a public key
+  or has one made by their browser, which downloads the private key once;
+  BastionOS stores the public key only. The key replaces the password on
+  the SSH gateway, and the authenticator code is still asked. A new
+  password removes the user's keys; those of a single sign-on user need a
+  sign-in through the provider within 7 days (ADR-0161, migration 0109).
+- Terminal menu: `ssh -p 2222 alice@bastion`, without a target, lists the
+  machines the user may open, with their platform and remarks. Type to
+  search, choose with the arrows, Enter to connect; leaving the machine
+  comes back to the list. Right shows a machine's details, Tab the folders
+  (ADR-0161).
+- Rules: users and targets chosen by attributes (username, e-mail, group;
+  name, address, platform, tag, node, account) in sign-in rules, access
+  policies, masking and clipboard policies; address ranges `a-b` next to
+  networks; access policies for every user or every asset, accounts by
+  name, and priorities (ADR-0160). Use them once every node runs this
+  version.
+- Sign-in rules: the action "Notify" lets the sign-in through and tells
+  the chosen users (Sign-ins to confirm, view "Notices").
+- Data masking: the text a masked value shows can be chosen.
+- Clipboard policies (Console > Access control > Clipboard): copy and
+  paste on remote desktops allowed or refused per user, asset and
+  account, with limits.
+- Schedules are drawn on a week grid of half hours.
+- The hosts' NTP sources chosen in the console (Settings > time,
+  Community): each host left as it is (default), public pools, or 1 to 10
+  internal servers. The `bastionos` command applies them every minute to
+  chrony or systemd-timesyncd, and the page shows each host's state,
+  source and offset (`bastionos ntp status` on the host) (ADR-0156).
+- E-mail (Community): the installation's SMTP server (Settings > e-mail,
+  STARTTLS or TLS always; for a private authority, `BASTION_SMTP_CA_FILE`
+  in `.env` or `controlplane.smtpCAConfigMap` in the Helm chart)
+  with a test message, and 14 notifications each organization sets in
+  Console > Notifications: security events to the administrators, requests
+  to approve to their reviewers, access granted, refused, about to expire
+  or expired to the person concerned. Messages are in French or English
+  (ADR-0157).
+- Service accounts: one privileged account per asset, kept for BastionOS
+  to set the secrets of the others. No access policy can give it to a
+  person and My access never shows it. It signs in with an SSH certificate
+  signed for each connection, or with a password or key of its own, rotated
+  as soon as it is stored. Rotations through it are Enterprise Standard
+  (Secrets Autopilot) (ADR-0153).
+- Reusable accounts (account templates) can give each asset a secret of
+  its own (Standard, Secrets Autopilot): applying the template creates the
+  account on each machine through the asset's privileged account and sets
+  a generated password or key, with what could not be pushed listed per
+  asset. Any template can set password rules (length, symbols, symbols left
+  out) that every password generated for its accounts follows. The new
+  asset form can give templates to the asset it creates (ADR-0154).
+- Scheduled backups copied off the host (ADR-0155, Community):
+  `bastionos backup target s3|sftp|dir` (an S3-compatible bucket, an SFTP
+  server whose key is confirmed once then pinned, or a mounted directory),
+  `bastionos backup schedule hourly|daily|weekly` (systemd timer or cron)
+  with a retention by count on both sides, and `bastionos backup list` /
+  `fetch` to bring an archive back for `bastionos restore`. Each copy is
+  the whole backup encrypted with the passphrase, so the storage sees
+  nothing in clear. The content can be chosen (`--only database,data,
+  config,logs,recordings`); backups now also save the configuration
+  (encrypted) and the services' logs. The passphrase is kept on the host
+  for unattended runs, after the operator confirms it is stored in a
+  vault.
+
+### Fixed
+- Command policies and command records on a terminal: a line typed while
+  the terminal displays something else (the messages of a login, a
+  background job) is checked and recorded whole (ADR-0034).
+- Docker Compose: `BASTION_LOGIN_BLOCK_AFTER` and `BASTION_LOGIN_BLOCK_MAX`
+  set in `.env` now reach the control plane, as they did with Helm.
+- Enterprise: on a host whose Docker uses the containerd image store (the
+  default of a recent Docker installed from scratch), `bastionos upgrade
+  --edition enterprise` refused a sound archive ("the loaded image is not
+  the manifest's"). Both image stores are now accepted, each image still
+  bound to the signed manifest (ADR-0158).
+
 ## [1.6.2] - 2026-12-21
 
 Fixes found by running 1.6.1 in high availability on three hosts and by

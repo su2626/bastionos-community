@@ -75,7 +75,7 @@ Columns:
 | Capability | JS | BastionOS edition | Phase | Status | Notes |
 |---|---|---|---|---|---|
 | Web terminal SSH | CE | Community | P1 | done | xterm.js; per-user colour themes picked from a list, as in PuTTY (product owner, 2026-11-17) |
-| Native SSH client through gateway | CE | Community | P1 | done | |
+| Native SSH client through gateway | CE | Community | P1 | done | By password or by the user's own SSH key, straight to a target or through a terminal menu of the user's machines ([ADR-0161](../adr/0161-ssh-keys-and-terminal-menu.md)) |
 | SFTP | CE | Community | P1 | done | |
 | SCP | CE | Community | P2 | done | Through SFTP; legacy `scp -O` needs `connect` and is not audited per file |
 | SSH jump hosts / remote relays | CE | Community | P2 | done | Jump hosts, site gateways ([ADR-0042](../adr/0042-site-connectors.md)) and external access portals ([ADR-0043](../adr/0043-access-relay.md)) |

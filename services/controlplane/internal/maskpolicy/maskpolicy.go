@@ -28,6 +28,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/su2626/bastionos/libs/go/platform/datamask"
+	"github.com/su2626/bastionos/services/controlplane/internal/access"
 	"github.com/su2626/bastionos/services/controlplane/internal/audit"
 	"github.com/su2626/bastionos/services/controlplane/internal/iam"
 	"github.com/su2626/bastionos/services/controlplane/internal/store"
@@ -66,6 +67,12 @@ type Policy struct {
 	Method    string
 	KeepStart int
 	KeepEnd   int
+	// MaskText is what a redacted value shows (ADR-0160).
+	MaskText string
+	// UserFilter and AssetFilter name users and targets by attributes;
+	// AccountNames keeps only the accounts of these usernames (ADR-0160).
+	UserFilter, AssetFilter access.Filter
+	AccountNames            []string
 	// Protocols it applies to; empty for every SQL protocol.
 	Protocols []string
 	// Users and Groups it applies to.
@@ -83,7 +90,7 @@ type Policy struct {
 // Rule is what the gateway receives of p.
 func (p Policy) Rule() datamask.Rule {
 	return datamask.Rule{ID: p.ID.String(), Name: p.Name, Version: p.Version, Priority: p.Priority,
-		Columns: slices.Clone(p.Columns), Method: p.Method, KeepStart: p.KeepStart, KeepEnd: p.KeepEnd}
+		Columns: slices.Clone(p.Columns), Method: p.Method, KeepStart: p.KeepStart, KeepEnd: p.KeepEnd, MaskText: p.MaskText}
 }
 
 // Rules are the gateway's form of policies.
@@ -103,6 +110,9 @@ type Input struct {
 	Columns                   []string
 	Method                    string
 	KeepStart, KeepEnd        int
+	MaskText                  string // empty: datamask.Redacted
+	UserFilter, AssetFilter   access.Filter
+	AccountNames              []string
 	Protocols                 []string
 	Users, Groups             []uuid.UUID
 	Nodes, Assets, Accounts   []uuid.UUID
@@ -151,10 +161,26 @@ func (in Input) normalize() (Policy, error) {
 		Name: strings.TrimSpace(in.Name), Description: strings.TrimSpace(in.Description), Status: in.Status,
 		Priority: in.Priority, Columns: []string{}, Method: in.Method, KeepStart: in.KeepStart, KeepEnd: in.KeepEnd,
 		Users: sorted(in.Users), Groups: sorted(in.Groups), Nodes: sorted(in.Nodes), Assets: sorted(in.Assets), Accounts: sorted(in.Accounts),
-		Protocols: []string{},
+		Protocols: []string{}, MaskText: in.MaskText,
+	}
+	if p.MaskText == "" {
+		p.MaskText = datamask.Redacted
+	}
+	var err error
+	if p.UserFilter, err = access.NormalizeFilter(in.UserFilter, access.UserAttrs); err != nil {
+		return Policy{}, iam.ErrInvalid
+	}
+	if p.AssetFilter, err = access.NormalizeFilter(in.AssetFilter, access.AssetAttrs); err != nil {
+		return Policy{}, iam.ErrInvalid
+	}
+	if p.AccountNames, err = access.NormalizeAccountNames(in.AccountNames); err != nil {
+		return Policy{}, iam.ErrInvalid
 	}
 	subjects, targets := len(p.Users)+len(p.Groups), len(p.Nodes)+len(p.Assets)+len(p.Accounts)
+	p.Everyone = subjects == 0 && len(p.UserFilter) == 0
 	switch {
+	case subjects > 0 && len(p.UserFilter) > 0, targets > 0 && len(p.AssetFilter) > 0:
+		return Policy{}, iam.ErrInvalid
 	case !validName(p.Name), len([]rune(p.Description)) > 1000,
 		p.Status != "" && p.Status != StatusActive && p.Status != StatusDisabled,
 		p.Priority < datamask.MinPriority || p.Priority > datamask.MaxPriority,
@@ -238,7 +264,7 @@ func (s *Store) inOrg(ctx context.Context, org uuid.UUID, fn func(pgx.Tx) error)
 }
 
 const columns = `p.id, p.org_id, p.name, p.description, p.status, p.priority, p.columns, p.method, p.keep_start, p.keep_end,
-	p.protocols, p.everyone, p.version, p.created_at, p.updated_at,
+	p.protocols, p.everyone, p.version, p.created_at, p.updated_at, p.mask_text, p.user_filter, p.asset_filter, p.account_names,
 	coalesce((SELECT array_agg(s.user_id ORDER BY s.user_id) FROM masking_policy_subjects s WHERE s.org_id = p.org_id AND s.policy_id = p.id AND s.user_id IS NOT NULL), '{}'),
 	coalesce((SELECT array_agg(s.group_id ORDER BY s.group_id) FROM masking_policy_subjects s WHERE s.org_id = p.org_id AND s.policy_id = p.id AND s.group_id IS NOT NULL), '{}'),
 	coalesce((SELECT array_agg(t.node_id ORDER BY t.node_id) FROM masking_policy_targets t WHERE t.org_id = p.org_id AND t.policy_id = p.id AND t.node_id IS NOT NULL), '{}'),
@@ -250,8 +276,17 @@ const order = "p.priority, lower(p.name), p.id"
 
 func scan(row pgx.CollectableRow) (Policy, error) {
 	var p Policy
+	var uf, af []byte
 	err := row.Scan(&p.ID, &p.OrgID, &p.Name, &p.Description, &p.Status, &p.Priority, &p.Columns, &p.Method, &p.KeepStart, &p.KeepEnd,
-		&p.Protocols, &p.Everyone, &p.Version, &p.CreatedAt, &p.UpdatedAt, &p.Users, &p.Groups, &p.Nodes, &p.Assets, &p.Accounts)
+		&p.Protocols, &p.Everyone, &p.Version, &p.CreatedAt, &p.UpdatedAt, &p.MaskText, &uf, &af, &p.AccountNames,
+		&p.Users, &p.Groups, &p.Nodes, &p.Assets, &p.Accounts)
+	if err != nil {
+		return Policy{}, err
+	}
+	if p.UserFilter, err = access.DecodeFilter(uf); err != nil {
+		return Policy{}, err
+	}
+	p.AssetFilter, err = access.DecodeFilter(af)
 	return p, err
 }
 
@@ -325,7 +360,9 @@ func changed(ctx context.Context, tx pgx.Tx, org uuid.UUID, action string, p Pol
 		Data: audit.Change("masking_policy", action, p.ID, map[string]any{
 			"name": p.Name, "status": p.Status, "priority": p.Priority, "columns": p.Columns, "method": p.Method,
 			"keep_start": p.KeepStart, "keep_end": p.KeepEnd, "protocols": p.Protocols, "version": p.Version,
-			"subjects": len(p.Users) + len(p.Groups), "targets": len(p.Nodes) + len(p.Assets) + len(p.Accounts)}),
+			"subjects": len(p.Users) + len(p.Groups), "targets": len(p.Nodes) + len(p.Assets) + len(p.Accounts),
+			"mask_text": p.MaskText, "user_filter": len(p.UserFilter), "asset_filter": len(p.AssetFilter),
+			"account_names": len(p.AccountNames)}),
 	})
 }
 
@@ -341,12 +378,16 @@ func CreateTx(ctx context.Context, tx pgx.Tx, org uuid.UUID, in Input) (Policy, 
 	if err := checkReferences(ctx, tx, org, p); err != nil {
 		return Policy{}, mapError(err)
 	}
+	uf, af, err := filters(p)
+	if err != nil {
+		return Policy{}, err
+	}
 	id := uuid.Must(uuid.NewV7())
 	if _, err := tx.Exec(ctx, `INSERT INTO masking_policies (id, org_id, name, description, status, priority, columns, method,
-			keep_start, keep_end, protocols, everyone)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+			keep_start, keep_end, protocols, everyone, mask_text, user_filter, asset_filter, account_names)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
 		id, org, p.Name, p.Description, p.Status, p.Priority, p.Columns, p.Method, p.KeepStart, p.KeepEnd, p.Protocols,
-		len(p.Users)+len(p.Groups) == 0); err != nil {
+		p.Everyone, p.MaskText, uf, af, p.AccountNames); err != nil {
 		return Policy{}, mapError(err)
 	}
 	if err := writeMembers(ctx, tx, org, id, p); err != nil {
@@ -433,17 +474,21 @@ func (s *Store) Replace(ctx context.Context, org, id uuid.UUID, in Input) (Polic
 		if err := checkReferences(ctx, tx, org, p); err != nil {
 			return err
 		}
+		uf, af, err := filters(p)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `UPDATE masking_policies SET name = $3, description = $4, status = $5, priority = $6, columns = $7,
-				method = $8, keep_start = $9, keep_end = $10, protocols = $11, everyone = $13, version = version + 1, updated_at = $12
+				method = $8, keep_start = $9, keep_end = $10, protocols = $11, everyone = $13, version = version + 1, updated_at = $12,
+				mask_text = $14, user_filter = $15, asset_filter = $16, account_names = $17
 			WHERE org_id = $1 AND id = $2`,
 			org, id, p.Name, p.Description, p.Status, p.Priority, p.Columns, p.Method, p.KeepStart, p.KeepEnd, p.Protocols,
-			time.Now().UTC(), len(p.Users)+len(p.Groups) == 0); err != nil {
+			time.Now().UTC(), p.Everyone, p.MaskText, uf, af, p.AccountNames); err != nil {
 			return err
 		}
 		if err := writeMembers(ctx, tx, org, id, p); err != nil {
 			return err
 		}
-		var err error
 		if out, err = get(ctx, tx, org, id); err != nil {
 			return err
 		}
@@ -512,7 +557,7 @@ func ApplicableTx(ctx context.Context, tx pgx.Tx, org uuid.UUID, sc Scope) ([]Po
 	rows, err := tx.Query(ctx, "SELECT "+columns+` FROM masking_policies p
 		WHERE p.org_id = $1 AND (p.status = 'active' OR $8)
 		  AND (cardinality(p.protocols) = 0 OR $2 = ANY(p.protocols))
-		  AND (p.everyone
+		  AND (p.everyone OR p.user_filter <> '[]'
 		       OR EXISTS (SELECT 1 FROM masking_policy_subjects s WHERE s.org_id = p.org_id AND s.policy_id = p.id
 		           AND ($3::uuid IS NULL OR s.user_id = $3 OR s.group_id = ANY($4::uuid[]))))
 		  AND ($5::uuid IS NULL
@@ -524,7 +569,51 @@ func ApplicableTx(ctx context.Context, tx pgx.Tx, org uuid.UUID, sc Scope) ([]Po
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, scan)
+	all, err := pgx.CollectRows(rows, scan)
+	if err != nil {
+		return nil, err
+	}
+	// The attribute filters and account names (ADR-0160). Without a user
+	// or an account to test, a filter holds: masking more never shows
+	// more. A disabled group still masks.
+	var user, target access.Attrs
+	out := make([]Policy, 0, len(all))
+	for _, p := range all {
+		if len(p.UserFilter) > 0 && sc.User != uuid.Nil {
+			if user == nil {
+				if _, user, err = access.UserAttrsTx(ctx, tx, org, sc.User); err != nil {
+					return nil, err
+				}
+			}
+			if !p.UserFilter.Match(user) {
+				continue
+			}
+		}
+		if (len(p.AssetFilter) > 0 || len(p.AccountNames) > 0) && sc.Account != uuid.Nil {
+			if target == nil {
+				if target, err = access.TargetAttrsTx(ctx, tx, org, sc.Account); err != nil {
+					return nil, err
+				}
+			}
+			if !p.AssetFilter.Match(target) {
+				continue
+			}
+			if len(p.AccountNames) > 0 && !access.HasAccountName(p.AccountNames, target[access.AttrAccount][0]) {
+				continue
+			}
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// filters returns the stored form of the filters of p.
+func filters(p Policy) (users, assets []byte, err error) {
+	if users, err = access.EncodeFilter(p.UserFilter); err != nil {
+		return nil, nil, err
+	}
+	assets, err = access.EncodeFilter(p.AssetFilter)
+	return users, assets, err
 }
 
 func nullable(id uuid.UUID) *uuid.UUID {

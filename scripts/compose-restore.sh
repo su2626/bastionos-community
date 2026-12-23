@@ -78,7 +78,7 @@ fi
 pgx() { "${compose[@]}" exec -T ${pg_env[@]+"${pg_env[@]}"} postgres "$@"; }
 
 [ -d "$in" ] || fail "$in: not a directory"
-[ -s "$in/postgres.dump" ] || fail "$in: postgres.dump missing"
+[ -s "$in/postgres.dump" ] || fail "$in: postgres.dump missing (a backup taken without the database part, --only, cannot restore BastionOS)"
 # secrets.tar.gpg, encrypted with the backup's passphrase; a clear
 # secrets.tar (backups taken before the secrets were encrypted) only when
 # the operator asks for it: nothing says who wrote it.
@@ -143,6 +143,20 @@ if $encrypted; then
   backup_decrypt "$in/secrets.tar.gpg" >"$check/secrets.tar"
 else
   cp -- "$in/secrets.tar" "$check/secrets.tar"
+fi
+# The configuration (ADR-0155), decrypted aside too: it is never applied
+# (the new machine's addresses may differ), only handed to the operator at
+# the end. Plain file names only.
+config=false
+if [ -s "$in/config.tar.gpg" ]; then
+  backup_decrypt "$in/config.tar.gpg" >"$check/config.tar"
+  names=$(tar -tf "$check/config.tar" 2>/dev/null) || fail "$in: the configuration is not a tar archive"
+  ! grep -qvxE '\.?[A-Za-z0-9_][A-Za-z0-9_.-]*' <<<"$names" || fail "$in: the configuration holds an entry that is not a plain file name"
+  [ -z "$(tar -tvf "$check/config.tar" | cut -c1 | tr -d -- '-\n')" ] || fail "$in: the configuration holds something that is not a plain file"
+  mkdir "$check/config"
+  (umask 077 && tar -C "$check/config" --no-same-owner --no-same-permissions -xf "$check/config.tar")
+  rm -f "$check/config.tar"
+  config=true
 fi
 unset backup_pass
 tar -tf "$check/secrets.tar" >"$check/names" 2>/dev/null || fail "$in: the secrets are not a tar archive"
@@ -311,3 +325,8 @@ fi
 log "starting the stack"
 "${compose[@]}" up -d --wait --wait-timeout 300 >/dev/null
 log "restored from $in"
+if $config; then
+  kept="$root/deploy/compose/restored-config-$(date -u +%Y%m%dT%H%M%SZ)"
+  (umask 077 && mkdir "$kept" && cp -- "$check/config"/* "$check/config"/.[!.]* "$kept"/ 2>/dev/null || true)
+  log "configuration of the backup (not applied): $kept; compare it with deploy/compose/.env, then bastionos apply"
+fi

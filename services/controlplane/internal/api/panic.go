@@ -116,6 +116,12 @@ func (s *Server) secondFactor(ctx context.Context, p auth.Principal, code *strin
 	if code == nil {
 		return nil, "", &panicCodeNeeded, nil
 	}
+	release, held := s.beginCode(ctx, p)
+	if held != nil {
+		problem := panicProblem(*held)
+		return nil, "", &problem, nil
+	}
+	defer release()
 	if !s.Auth.AllowAttempt(clientFrom(ctx)) {
 		return nil, "", &panicAttempts, nil
 	}
@@ -138,6 +144,7 @@ func (s *Server) secondFactor(ctx context.Context, p auth.Principal, code *strin
 	case err != nil:
 		return nil, "", nil, err
 	}
+	s.Auth.CodeAccepted(p)
 	return proof, proof.Method, nil, nil
 }
 

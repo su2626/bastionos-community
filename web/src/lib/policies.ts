@@ -122,6 +122,15 @@ export function splitList(text: string): string[] {
 }
 
 /**
+ * Client addresses as typed, one field for both forms (ADR-0160): networks
+ * (`10.0.0.0/8`, a single address) and ranges (`10.0.0.1-10.0.0.50`).
+ */
+export function splitAddresses(text: string): { cidrs: string[]; ranges: string[] } {
+  const all = splitList(text.replace(/\s*-\s*/g, '-'));
+  return { cidrs: all.filter((x) => !x.includes('-')), ranges: all.filter((x) => x.includes('-')) };
+}
+
+/**
  * Days as the shortest readable runs: mon,tue,wed,thu,fri → "mon–fri";
  * label maps a day to its display name.
  */

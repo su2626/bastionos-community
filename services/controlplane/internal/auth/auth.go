@@ -18,6 +18,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/netip"
 	"strings"
@@ -30,6 +31,7 @@ import (
 	"github.com/su2626/bastionos/services/controlplane/internal/audit"
 	"github.com/su2626/bastionos/services/controlplane/internal/iam"
 	"github.com/su2626/bastionos/services/controlplane/internal/signin"
+	"github.com/su2626/bastionos/services/controlplane/internal/sso"
 	"github.com/su2626/bastionos/services/controlplane/internal/store"
 )
 
@@ -74,6 +76,11 @@ type Config struct {
 	BlockAfter  int
 	BlockFor    time.Duration
 	BlockForMax time.Duration
+	// CodeBlockAfter is the number of wrong second-factor codes of a user,
+	// from any session or address, after which their next ones are refused
+	// for CodeBlockFor, again after each further one (BeginCode); 0 never.
+	CodeBlockAfter int
+	CodeBlockFor   time.Duration
 	// AttemptsPerMinute bounds the failed login attempts per client
 	// address and replica (a successful one is given back).
 	AttemptsPerMinute int
@@ -107,6 +114,8 @@ func DefaultConfig() Config {
 		BlockAfter:        5,
 		BlockFor:          time.Minute,
 		BlockForMax:       15 * time.Minute,
+		CodeBlockAfter:    15,
+		CodeBlockFor:      10 * time.Minute,
 		AttemptsPerMinute: 20,
 		HashConcurrency:   2,
 		HashWait:          5 * time.Second,
@@ -156,7 +165,10 @@ type Service struct {
 	cfg     Config
 	hasher  *hasher
 	limiter *limiter
-	slow    slowdown
+	slow    slowdown // of passwords, by username
+	// codes is slow for second-factor codes, by user: apart, so that failed
+	// logins of made-up usernames cannot fill it.
+	codes slowdown
 	// sleep waits before a refused login (slowdown); tests replace it.
 	sleep func(ctx context.Context, d time.Duration)
 	log   *slog.Logger
@@ -174,6 +186,10 @@ type Service struct {
 	// password and a *directory.Refusal (any error with a Reason) refuses
 	// it. nil means no directory.
 	External func(ctx context.Context, user uuid.UUID, password string) (bool, error)
+	// Present is External for a user who signs in with an SSH key
+	// (ADR-0161): whether the directory that owns them still accepts them.
+	// nil means no directory.
+	Present func(ctx context.Context, user uuid.UUID) (bool, error)
 	// RemoteFactor reports whether a second factor checked elsewhere
 	// (RADIUS, ADR-0102) is asked of every user who signs in with a
 	// password, whether or not they have an authenticator app. nil means
@@ -572,6 +588,36 @@ func (s *Service) OpenExternal(ctx context.Context, user iam.User, method string
 	return cookie, Principal{Session: sess, User: user, MFA: approvalState(state, sess)}, nil
 }
 
+// ErrSSOFirst is ErrInvalidCredentials for a user who holds one of their SSH
+// keys but must first sign in to the console through their identity provider
+// (ADR-0161).
+var ErrSSOFirst = fmt.Errorf("%w: single sign-on needed first", ErrInvalidCredentials)
+
+// MethodSSHKey is the sign-in method of an SSH key (ADR-0161).
+const MethodSSHKey = "ssh_key"
+
+// LoginKey opens the session of user, who proved to the SSH gateway that
+// they hold one of their registered SSH keys (ADR-0161). The key stands for
+// the password only: the second factor, the sign-in rules and the checks of
+// a relay apply as after one. A user of a directory must still be there,
+// enabled. extra, the key's name and fingerprint, goes into the audit event.
+func (s *Service) LoginKey(ctx context.Context, user iam.User, extra map[string]any, c Client) (string, Principal, error) {
+	if s.Present != nil && user.Status == iam.StatusActive {
+		_, err := s.Present(ctx, user.ID)
+		var r refusal
+		if errors.As(err, &r) {
+			err := s.Refused(ctx, MethodSSHKey, r.RefusalReason(), &user, "", extra, c)
+			if errors.Is(err, ErrInvalidCredentials) && r.RefusalReason() == sso.RefusedSSOTooOld {
+				err = ErrSSOFirst // what they can do about it; they proved the key
+			}
+			return "", Principal{}, err
+		} else if err != nil {
+			return "", Principal{}, err
+		}
+	}
+	return s.OpenExternal(ctx, user, MethodSSHKey, false, extra, c)
+}
+
 // Refused audits a login refused by method for reason (user when known,
 // display otherwise) and returns ErrInvalidCredentials.
 func (s *Service) Refused(ctx context.Context, method, reason string, user *iam.User, display string, extra map[string]any, c Client) error {
@@ -950,7 +996,7 @@ func (s *Service) CompleteMFA(ctx context.Context, p Principal, c Client, method
 		return "", Principal{}, err
 	}
 	s.log.Info("second factor completed", "user_id", p.User.ID, "session_id", sess.ID, "method", method)
-	s.slow.reset(codeKey(p.User.ID))
+	s.CodeAccepted(p)
 	next := Principal{Session: sess, User: p.User}
 	if next.MFA, err = s.mfaState(ctx, p.User.ID, sess, nil); err != nil {
 		return "", Principal{}, err
@@ -959,11 +1005,32 @@ func (s *Service) CompleteMFA(ctx context.Context, p Principal, c Client, method
 	return base64.RawURLEncoding.EncodeToString(token), next, nil
 }
 
+// BeginCode asks to check a second-factor code of the user of p. From
+// Config.CodeBlockAfter wrong codes on, whatever the client addresses and the
+// sessions, the user's next codes are refused for a while (*WaitError),
+// the right one too, without being checked: as for passwords (Login). When
+// it returns no error, the caller calls release once the code is checked
+// and, if it was wrong, SecondFactorFailed has returned.
+func (s *Service) BeginCode(p Principal, c Client) (release func(), err error) {
+	key := codeKey(p.User.ID)
+	if d := s.codes.admit(key, s.now(), s.cfg.CodeBlockAfter); d > 0 {
+		s.log.Warn("second factor refused: too many wrong codes for this user", "user_id", p.User.ID,
+			"client_address", c.Address, "retry_in", d.Round(time.Second).String())
+		return nil, &WaitError{Wait: d}
+	}
+	return func() { s.codes.release(key) }, nil
+}
+
+// CodeAccepted forgets the wrong codes of the user of p after a right one.
+// CompleteMFA does it by itself.
+func (s *Service) CodeAccepted(p Principal) { s.codes.reset(codeKey(p.User.ID)) }
+
 // SecondFactorFailed records a wrong code given by the session of p and
 // answers it more slowly than the previous one, like a wrong password: no
-// number of wrong codes locks the account (recette of 2026-12-10). The
-// count is kept by user, so that opening another session with the
-// password does not start it again.
+// number of wrong codes locks the account (recette of 2026-12-10), but from
+// Config.CodeBlockAfter on the user's next codes wait (BeginCode). The count is
+// kept by user, so that opening another session with the password does not
+// start it again.
 func (s *Service) SecondFactorFailed(ctx context.Context, p Principal, c Client) error {
 	now := s.now()
 	err := s.db.InSystem(ctx, func(tx pgx.Tx) error {
@@ -988,7 +1055,10 @@ func (s *Service) SecondFactorFailed(ctx context.Context, p Principal, c Client)
 		})
 	})
 	if err == nil {
-		if d := s.slow.fail(codeKey(p.User.ID), now, s.cfg.FailureDelay, s.cfg.FailureDelayMax); d > 0 {
+		key := codeKey(p.User.ID)
+		d := s.codes.fail(key, now, s.cfg.FailureDelay, s.cfg.FailureDelayMax)
+		s.codes.block(key, now, s.cfg.CodeBlockAfter, s.cfg.CodeBlockFor, s.cfg.CodeBlockFor)
+		if d > 0 {
 			s.sleep(ctx, d)
 		}
 	}
@@ -1131,8 +1201,8 @@ func (s *Service) Logout(ctx context.Context, sess Session) error {
 
 // SetPassword sets a user's local password after checking the policy,
 // unlocks the account and revokes all of its sessions, with the database
-// connection tokens and terminal tickets they handed out, and its API
-// tokens.
+// connection tokens and terminal tickets they handed out, its API tokens
+// and its SSH keys.
 func (s *Service) SetPassword(ctx context.Context, user iam.User, password string) error {
 	if err := CheckPolicy(user.Username, password); err != nil {
 		return err
@@ -1165,11 +1235,17 @@ func (s *Service) SetPassword(ctx context.Context, user iam.User, password strin
 		if err != nil {
 			return err
 		}
+		// And the SSH keys that stood for the old one (ADR-0161).
+		sshKeys, err := tx.Exec(ctx, "DELETE FROM user_ssh_keys WHERE user_id = $1", user.ID)
+		if err != nil {
+			return err
+		}
 		return audit.Append(ctx, tx, audit.Event{
 			Schema: audit.AdminChange, Org: store.SystemOrgID, Outcome: audit.Success,
 			Target: map[string]string{"user_id": user.ID.String()},
 			Data: audit.Change("user", "set_password", user.ID, map[string]any{"sessions_revoked": tag.RowsAffected(),
-				"database_tokens_revoked": tokens, "terminal_tickets_revoked": tickets, "api_tokens_revoked": apiTokens.RowsAffected()}),
+				"database_tokens_revoked": tokens, "terminal_tickets_revoked": tickets, "api_tokens_revoked": apiTokens.RowsAffected(),
+				"ssh_keys_removed": sshKeys.RowsAffected()}),
 		})
 	})
 }
@@ -1276,6 +1352,11 @@ func (s *Service) signInRule(ctx context.Context, user iam.User, method string, 
 		return nil, s.Refused(ctx, method, reasonSignInRule, &user, "", data, c)
 	case signin.ActionReview:
 		return d.Rule, nil
+	case signin.ActionNotify:
+		h := signin.Held{User: user, Client: c.signInClient(), ClientAddress: c.Address, UserAgent: c.UserAgent, Method: method}
+		if err := s.Rules.Notify(ctx, d.Rule, h); err != nil {
+			return nil, err
+		}
 	}
 	return nil, nil
 }

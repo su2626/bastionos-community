@@ -37,6 +37,8 @@ function rule(over: Record<string, unknown> = {}) {
     priority: 100,
     action: 'deny',
     all_users: true,
+    user_filter: [],
+    source_ranges: [],
     users: [],
     groups: [],
     clients: [],
@@ -132,7 +134,7 @@ describe('sign-in rules', () => {
     const form = screen.getByRole('form', { name: 'Nouvelle règle' });
     await user.type(within(form).getByLabelText('nom'), 'Nuit');
     await user.click(within(form).getByRole('button', { name: 'Refuser' }));
-    await user.click(within(form).getByRole('checkbox', { name: 'tout le monde' }));
+    await user.click(within(form).getByRole('button', { name: 'tous les utilisateurs' }));
     await user.type(within(form).getByLabelText('réseaux source'), '0.0.0.0/0');
     await user.click(within(form).getByRole('button', { name: /enregistrer/ }));
     await waitFor(() => {
@@ -153,7 +155,7 @@ describe('sign-in rules', () => {
     const form = screen.getByRole('form', { name: 'Nouvelle règle' });
     await user.type(within(form).getByLabelText('nom'), 'Tout fermer');
     await user.click(within(form).getByRole('button', { name: 'Refuser' }));
-    await user.click(within(form).getByRole('checkbox', { name: 'tout le monde' }));
+    await user.click(within(form).getByRole('button', { name: 'tous les utilisateurs' }));
     await user.click(within(form).getByRole('button', { name: /enregistrer/ }));
     expect(await screen.findByText('Refusé : cette règle vous empêcherait vous-même de vous connecter.')).toBeInTheDocument();
   });

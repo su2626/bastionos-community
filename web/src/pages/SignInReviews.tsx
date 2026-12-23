@@ -3,11 +3,11 @@
 
 import { useState } from 'react';
 import { ErrorLine, Loading } from '../components/ui';
-import { REVIEW_STATUSES, type CommandReviewStatus } from '../lib/commandReviews';
+import { REVIEW_STATUSES } from '../lib/commandReviews';
 import { useDateFormat, useT } from '../lib/i18n';
 import type { Key } from '../lib/messages';
 import { useSession } from '../lib/session';
-import { useDecideSignIn, useSignInReviews, type SignInReview, type SignInView } from '../lib/signIn';
+import { useDecideSignIn, useSignInReviews, type SignInReview, type SignInReviewStatus, type SignInView } from '../lib/signIn';
 import { ReviewStatus } from './CommandReviews';
 import { ConnectionReviewsList } from './ConnectionReviews';
 
@@ -15,6 +15,12 @@ import { ConnectionReviewsList } from './ConnectionReviews';
 function left(expires: string, now: number): string {
   const s = Math.max(0, Math.round((Date.parse(expires) - now) / 1000));
   return `${String(Math.floor(s / 60))}:${String(s % 60).padStart(2, '0')}`;
+}
+
+/** A sign-in's state; `notified` is a sign-in a notify rule let in (ADR-0160). */
+function SignInStatus({ status }: { status: SignInReviewStatus }) {
+  const t = useT();
+  return status === 'notified' ? <span className="st st-amb">{t('srev.status.notified')}</span> : <ReviewStatus status={status} />;
 }
 
 function Detail({ review: r, onClose }: { review: SignInReview; onClose: () => void }) {
@@ -26,7 +32,7 @@ function Detail({ review: r, onClose }: { review: SignInReview; onClose: () => v
   return (
     <section aria-label={title} className="form">
       <div className="full sec">
-        <b>{title}</b> <ReviewStatus status={r.status} />
+        <b>{title}</b> <SignInStatus status={r.status} />
       </div>
       <span className="d">{t('srev.from')}</span>
       <span className="mono">{r.client_address}</span>
@@ -126,7 +132,7 @@ function SignInReviewsList() {
   const { permissions } = useSession();
   const readsAll = permissions.has('installation:users:read');
   const [view, setView] = useState<SignInView>('to_review');
-  const [status, setStatus] = useState<CommandReviewStatus | ''>('');
+  const [status, setStatus] = useState<SignInReviewStatus | ''>('');
   const [open, setOpen] = useState<string | null>(null);
   const list = useSignInReviews(view, view === 'to_review' ? '' : status);
   const items = list.data?.pages.flatMap((p) => p.items) ?? [];
@@ -135,6 +141,7 @@ function SignInReviewsList() {
   const views: { id: SignInView; label: Key }[] = [
     { id: 'to_review', label: 'crev.view.toReview' },
     { id: 'mine', label: 'crev.view.mine' },
+    { id: 'notices', label: 'srev.view.notices' },
     ...(readsAll ? [{ id: 'all' as const, label: 'crev.view.all' as Key }] : []),
   ];
   return (
@@ -152,16 +159,17 @@ function SignInReviewsList() {
             </button>
           ))}
         </span>
-        {view !== 'to_review' && (
+        {view !== 'to_review' && view !== 'notices' && (
           <label>
             <span className="d">{t('crev.statusFilter')} </span>
-            <select className="box" value={status} onChange={(e) => { setStatus(e.target.value as CommandReviewStatus | ''); }}>
+            <select className="box" value={status} onChange={(e) => { setStatus(e.target.value as SignInReviewStatus | ''); }}>
               <option value="">{t('crev.anyStatus')}</option>
               {REVIEW_STATUSES.map((s) => (
                 <option key={s} value={s}>
                   {t(`crev.status.${s}` as Key)}
                 </option>
               ))}
+              <option value="notified">{t('srev.status.notified')}</option>
             </select>
           </label>
         )}
@@ -193,7 +201,7 @@ function SignInReviewsList() {
               {items.map((r) => (
                 <tr key={r.id} className={`row${open === r.id ? ' sel' : ''}`} onClick={() => { setOpen(r.id); }}>
                   <td>
-                    <ReviewStatus status={r.status} />
+                    <SignInStatus status={r.status} />
                     {r.status === 'pending' && <span className="f num"> {left(r.expires_at, now)}</span>}
                   </td>
                   <td>

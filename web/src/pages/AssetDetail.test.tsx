@@ -33,6 +33,7 @@ const account = (id: string, username: string, has_secret: boolean) => ({
   username,
   credential_type: 'password',
   privileged: false,
+  service_account: false,
   description: '',
   has_secret,
   status: 'active',
@@ -433,6 +434,35 @@ describe('asset page', () => {
     expect(calls.filter((c) => c.method === 'PUT').map((c) => c.body)).toEqual([{ password: 'Une-Phrase-Longue' }, { password: 'Une-Phrase-Longue' }]);
   });
 
+  it('creates a service account, privileged, and marks it in the list (ADR-0153)', async () => {
+    const made = '0193a9b0-0000-7000-8000-00000000d00a';
+    let items: ReturnType<typeof account>[] = [];
+    const calls = server([
+      on('GET', `${base}/assets/${asset.id}`, () => ({ status: 200, body: asset })),
+      on('GET', `${base}/assets/${asset.id}/accounts?limit=500`, () => ({ status: 200, body: { items } })),
+      on('POST', `${base}/assets/${asset.id}/accounts`, () => {
+        items = [{ ...account(made, 'bastionos', true), privileged: true, service_account: true }];
+        return { status: 201, body: items[0] };
+      }),
+      on('PUT', `${base}/accounts/${made}/secret`, () => ({ status: 204 })),
+    ]);
+    const user = userEvent.setup();
+    renderApp(`/admin/assets/${asset.id}`);
+    await user.click(await screen.findByRole('button', { name: '+ nouveau compte' }));
+    const form = screen.getByRole('form', { name: 'nouveau compte' });
+    await user.type(within(form).getByLabelText('compte'), 'bastionos');
+    await user.type(within(form).getByLabelText('mot de passe'), 'Une-Phrase-Longue');
+    await user.click(within(form).getByLabelText(/compte de service/));
+    expect(within(form).getByLabelText('compte à privilèges')).toBeChecked();
+    expect(within(form).getByLabelText('compte à privilèges')).toBeDisabled();
+    await user.click(within(form).getByRole('button', { name: /créer/ }));
+    await waitFor(() => {
+      expect(screen.queryByRole('form', { name: 'nouveau compte' })).not.toBeInTheDocument();
+    });
+    expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ username: 'bastionos', credential_type: 'password', privileged: true, service_account: true });
+    expect(await screen.findByText('service')).toBeInTheDocument();
+  });
+
   it('creates a token account with its token and the cluster authority', async () => {
     const made = '0193a9b0-0000-7000-8000-00000000d00a';
     const calls = server([
@@ -629,6 +659,49 @@ describe('asset page', () => {
     expect(calls.filter((c) => c.method === 'POST').map((c) => c.path)).toEqual([`${base}/assets`, `${base}/assets/${asset.id}/accounts`]);
     expect(calls.find((c) => c.method === 'POST' && c.path.endsWith('/accounts'))?.body).toEqual({ username: 'deploy', credential_type: 'password', privileged: false });
     expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ password: 'Une-Phrase-Longue' });
+  });
+
+  it('stores the first secret again on retry, and says which template pushes did not queue', async () => {
+    const made = '0193a9b0-0000-7000-8000-00000000d009';
+    let puts = 0;
+    const calls = server([
+      on('POST', `${base}/assets`, () => ({ status: 201, body: asset })),
+      on('GET', `${base}/assets/${asset.id}`, () => ({ status: 200, body: asset })),
+      on('GET', `${base}/assets/${asset.id}/accounts?limit=500`, () => ({ status: 200, body: { items: [account(made, 'deploy', true)] } })),
+      on('POST', `${base}/assets/${asset.id}/accounts`, () => ({ status: 201, body: account(made, 'deploy', false) })),
+      on('PUT', `${base}/accounts/${made}/secret`, () => {
+        puts++;
+        return puts === 1 ? { status: 503, body: { type: 'about:blank', title: 'Unavailable', status: 503, code: 'VAULT_UNAVAILABLE' } } : { status: 204 };
+      }),
+      on('GET', `${base}/account-templates`, () => ({
+        status: 200,
+        body: { items: [{ id: 't-app', org_id: ORG.id, name: 'app', username: 'app', credential_type: 'password', privileged: false, description: '', has_secret: false, status: 'active', accounts: 0, following: 0, secret_strategy: 'per_asset', password_rules: { length: 0, symbols: true, exclude: '' }, push_via: '', created_at: asset.created_at, updated_at: asset.created_at }] },
+      })),
+      on('POST', `${base}/account-templates/t-app/apply`, () => ({
+        status: 200,
+        body: { items: [{ asset_id: asset.id, account_id: 'c-app', outcome: 'created', push: { status: 'no_privileged_account' } }] },
+      })),
+    ]);
+    const user = userEvent.setup();
+    renderApp('/admin/assets');
+    await user.click(await screen.findByRole('button', { name: '+ nouvel asset' }));
+    const form = screen.getByRole('form', { name: 'nouvel asset' });
+    await user.type(within(form).getByLabelText('nom'), 'prd-web-01');
+    await user.type(within(form).getByLabelText('adresse'), '10.0.0.11');
+    await user.type(within(form).getByLabelText('compte'), 'deploy');
+    await user.type(within(form).getByLabelText('mot de passe'), 'Une-Phrase-Longue');
+    await user.click(await within(form).findByRole('checkbox', { name: 'app' }));
+    await user.click(within(form).getByRole('button', { name: /créer/ }));
+    await user.click(await within(form).findByRole('button', { name: /reprendre/ }));
+    // The account is not made twice; its secret is stored this time.
+    await waitFor(() => {
+      expect(puts).toBe(2);
+    });
+    expect(calls.filter((c) => c.method === 'POST' && c.path.endsWith('/accounts'))).toHaveLength(1);
+    expect(await within(form).findByText(/1 compte\(s\) sans secret : aucun compte privilégié avec secret/)).toBeInTheDocument();
+    await user.click(within(form).getByRole('button', { name: /fermer/ }));
+    expect(await screen.findByText('deploy')).toBeInTheDocument();
+    expect(calls.filter((c) => c.method === 'POST' && c.path.endsWith('/apply'))).toHaveLength(1);
   });
 
   it('offers no delete without the permission on secrets', async () => {

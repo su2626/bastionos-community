@@ -78,7 +78,50 @@ type fakeCP struct {
 	// (ADR-0138); confirmed is set once it was approved.
 	confirm   string
 	confirmed bool
+	// userKey is alice's SSH key, and keyState the state of the session it
+	// opens (ADR-0161); targets is what the menu lists.
+	userKey  ssh.PublicKey
+	keyState string
+	targets  []TargetItem
+	// expired: the session of the menu is over.
+	expired bool
 }
+
+func (f *fakeCP) CheckKey(_ context.Context, username string, key ssh.PublicKey, _, _ string) error {
+	f.record("key-check:" + username)
+	if username != "alice" || f.userKey == nil || !bytes.Equal(key.Marshal(), f.userKey.Marshal()) {
+		return &APIError{Status: 401, Code: "INVALID_CREDENTIALS"}
+	}
+	return nil
+}
+
+func (f *fakeCP) LoginKey(ctx context.Context, username string, key ssh.PublicKey, client, relay string) (Session, error) {
+	f.record("key-login:" + username)
+	if err := f.CheckKey(ctx, username, key, client, relay); err != nil {
+		return Session{}, err
+	}
+	switch f.keyState {
+	case "enroll":
+		return Session{}, &APIError{Status: 403, Code: "MFA_ENROLL_REQUIRED"}
+	case "sso":
+		return Session{}, &APIError{Status: 403, Code: "SSO_REQUIRED"}
+	case "verify":
+		return Session{Token: "partial", MFAState: "verify", Username: "alice"}, nil
+	}
+	return Session{Token: "full", MFAState: f.keyState, Username: "alice"}, nil
+}
+
+func (f *fakeCP) Targets(_ context.Context, session, _, _ string) (TargetList, error) {
+	f.record("targets")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if session != "full" || f.expired {
+		return TargetList{}, &APIError{Status: 401, Code: "UNAUTHENTICATED"}
+	}
+	return TargetList{Items: f.targets}, nil
+}
+
+func (f *fakeCP) InUse(context.Context, string, string, string) error { return nil }
 
 func (f *fakeCP) Commands(_ context.Context, _ Grant, items []CommandItem) error {
 	f.mu.Lock()
@@ -216,7 +259,10 @@ func (f *fakeCP) Authorize(_ context.Context, session string, t Target, _ string
 	} else {
 		f.record("authorize:" + t.Account + "@" + t.Asset)
 	}
-	if session != "full" {
+	f.mu.Lock()
+	expired := f.expired
+	f.mu.Unlock()
+	if session != "full" || expired {
 		return Grant{}, &APIError{Status: 401, Code: "UNAUTHENTICATED"}
 	}
 	if t.Account != "root" || t.Asset != "web-01" {
@@ -241,6 +287,9 @@ func (f *fakeCP) ConfirmationWait(_ context.Context, session, org, review string
 		return ConfirmationState{Status: reviewApproved, Reviewer: "bob"}, nil
 	case reviewDenied:
 		return ConfirmationState{Status: reviewDenied, Reviewer: "bob", Comment: "not now"}, nil
+	case reviewPending:
+		time.Sleep(20 * time.Millisecond)
+		return ConfirmationState{Status: reviewPending}, nil
 	}
 	return ConfirmationState{Status: reviewExpired}, nil
 }
@@ -658,8 +707,8 @@ func mustSession(t *testing.T, c *ssh.Client) *ssh.Session {
 func TestRefusals(t *testing.T) {
 	g := startGateway(t, grantFor(t, targetServer(t, signer(t))))
 	var shown strings.Builder
-	if _, err := g.dial("alice", "alice-pw", "123456", &shown); err == nil {
-		t.Fatal("login without a target accepted")
+	if _, err := g.dial("alice#", "alice-pw", "123456", &shown); err == nil {
+		t.Fatal("malformed login accepted")
 	}
 	if !strings.Contains(shown.String(), "<user>#<account>@<asset>") {
 		t.Errorf("usage not shown: %q", shown.String())

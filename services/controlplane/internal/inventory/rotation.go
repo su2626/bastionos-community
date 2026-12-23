@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"math/big"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -129,14 +130,72 @@ var passwordClasses = []string{
 	"abcdefghijkmnopqrstuvwxyz",
 	"ABCDEFGHJKLMNPQRSTUVWXYZ",
 	"23456789",
-	"!#%+-.:=@_",
+	GeneratorSymbols,
+}
+
+// GeneratorSymbols are the symbols a generated password may hold.
+const GeneratorSymbols = "!#%+-.:=@_"
+
+// PasswordRules narrow how a password is generated (ADR-0154): its
+// length (0: the default) and the symbols it may hold. A reusable
+// account sets them for the accounts made from it, for systems that
+// refuse some symbols.
+type PasswordRules struct {
+	Length int
+	// NoSymbols: letters and digits only.
+	NoSymbols bool
+	// Exclude: symbols of GeneratorSymbols left out.
+	Exclude string
+}
+
+// Valid reports whether the rules can be used: a length of 0 or 16 to
+// 64, and symbols left out from GeneratorSymbols only.
+func (r PasswordRules) Valid() bool {
+	if r.Length != 0 && (r.Length < MinPasswordLength || r.Length > MaxPasswordLength) || len(r.Exclude) > len(GeneratorSymbols) {
+		return false
+	}
+	for _, c := range r.Exclude {
+		if !strings.ContainsRune(GeneratorSymbols, c) {
+			return false
+		}
+	}
+	return true
+}
+
+// symbols returns the symbols the rules let a password hold.
+func (r PasswordRules) symbols() string {
+	if r.NoSymbols {
+		return ""
+	}
+	return strings.Map(func(c rune) rune {
+		if strings.ContainsRune(r.Exclude, c) {
+			return -1
+		}
+		return c
+	}, GeneratorSymbols)
 }
 
 // GeneratePassword returns a random password of n characters
 // (MinPasswordLength to MaxPasswordLength) with every class in it.
 func GeneratePassword(n int) (string, error) {
-	if n < MinPasswordLength || n > MaxPasswordLength {
+	return GeneratePasswordWith(PasswordRules{Length: n})
+}
+
+// GeneratePasswordWith returns a random password drawn under r (its
+// length: DefaultPasswordLength when 0), with a lower-case letter, an
+// upper-case letter, a digit and, unless r leaves every symbol out, a
+// symbol.
+func GeneratePasswordWith(r PasswordRules) (string, error) {
+	n := r.Length
+	if n == 0 {
+		n = DefaultPasswordLength
+	}
+	if !r.Valid() || n < MinPasswordLength || n > MaxPasswordLength {
 		return "", iam.ErrInvalid
+	}
+	classes := passwordClasses[:3:3]
+	if sym := r.symbols(); sym != "" {
+		classes = append(classes, sym)
 	}
 	pick := func(set string) (byte, error) {
 		i, err := rand.Int(rand.Reader, big.NewInt(int64(len(set))))
@@ -145,15 +204,12 @@ func GeneratePassword(n int) (string, error) {
 		}
 		return set[i.Int64()], nil
 	}
-	all := ""
-	for _, c := range passwordClasses {
-		all += c
-	}
+	all := strings.Join(classes, "")
 	out := make([]byte, n)
 	for i := range out {
 		set := all
-		if i < len(passwordClasses) {
-			set = passwordClasses[i]
+		if i < len(classes) {
+			set = classes[i]
 		}
 		b, err := pick(set)
 		if err != nil {
@@ -226,7 +282,8 @@ func supersedeRotation(ctx context.Context, tx pgx.Tx, org, account uuid.UUID) (
 
 // BeginRotation writes a new secret as a pending version of the
 // account's secret and records a pending rotation requested by user: a
-// random password of o.Length characters (0: DefaultPasswordLength) for
+// random password of o.Length characters (0: its template's length, else
+// DefaultPasswordLength), drawn under its template's rules (ADR-0154), for
 // a password account, a new Ed25519 key for an SSH key account
 // (ADR-0085). The account must be active, have no rotation in progress,
 // and have a secret unless the new one is pushed through o.Via
@@ -238,10 +295,7 @@ func (s *Store) BeginRotation(ctx context.Context, v Vault, org, account, user u
 	if (module == "") != (reference == "") || len(reference) > 128 || (o.Create && o.Via == uuid.Nil) || o.Via == account {
 		return Rotation{}, iam.ErrInvalid
 	}
-	if length == 0 {
-		length = DefaultPasswordLength
-	}
-	if length < MinPasswordLength || length > MaxPasswordLength {
+	if length != 0 && (length < MinPasswordLength || length > MaxPasswordLength) {
 		return Rotation{}, iam.ErrInvalid
 	}
 	var via *uuid.UUID
@@ -257,10 +311,21 @@ func (s *Store) BeginRotation(ctx context.Context, v Vault, org, account, user u
 		var status, platform string
 		var ref *string
 		var asset uuid.UUID
-		if err := tx.QueryRow(ctx, `SELECT ac.status, ac.secret_ref, ac.asset_id, a.platform FROM accounts ac
-			JOIN assets a ON a.org_id = ac.org_id AND a.id = ac.asset_id WHERE ac.org_id = $1 AND ac.id = $2`, org, account).
-			Scan(&status, &ref, &asset, &platform); err != nil {
+		// The passwords of an account made from a template follow the
+		// template's rules (ADR-0154); a length asked for wins over its.
+		var rules PasswordRules
+		var ruleLength *int
+		if err := tx.QueryRow(ctx, `SELECT ac.status, ac.secret_ref, ac.asset_id, a.platform,
+				t.password_length, coalesce(NOT t.password_symbols, false), coalesce(t.password_exclude, '')
+			FROM accounts ac JOIN assets a ON a.org_id = ac.org_id AND a.id = ac.asset_id
+			LEFT JOIN account_templates t ON t.org_id = ac.org_id AND t.id = ac.template_id
+			WHERE ac.org_id = $1 AND ac.id = $2`, org, account).
+			Scan(&status, &ref, &asset, &platform, &ruleLength, &rules.NoSymbols, &rules.Exclude); err != nil {
 			return err
+		}
+		rules.Length = length
+		if rules.Length == 0 && ruleLength != nil {
+			rules.Length = *ruleLength
 		}
 		if (credentialType != CredentialPassword && credentialType != CredentialSSHKey) || (ref == nil && via == nil) || status != iam.StatusActive ||
 			!methodRotates(RotationMethod(platform), credentialType, via != nil, module != "") {
@@ -276,7 +341,7 @@ func (s *Store) BeginRotation(ctx context.Context, v Vault, org, account, user u
 		} else if open != "" {
 			return ErrRotationOpen
 		}
-		next, err := newRotationSecret(credentialType, length)
+		next, err := newRotationSecret(credentialType, rules)
 		if err != nil {
 			return err
 		}
@@ -330,7 +395,7 @@ func methodRotates(method, credentialType string, push, module bool) bool {
 
 // pushVia checks that via can push a secret to an account of asset: an
 // active, privileged password or SSH key account of the same asset with
-// a stored secret. Its row is locked, after the rotated account's.
+// a stored secret, or an SSH certificate account (ADR-0153). Its row is locked, after the rotated account's.
 func pushVia(ctx context.Context, tx pgx.Tx, org, asset, via uuid.UUID) error {
 	var viaAsset uuid.UUID
 	var status, credentialType string
@@ -343,17 +408,21 @@ func pushVia(ctx context.Context, tx pgx.Tx, org, asset, via uuid.UUID) error {
 	} else if err != nil {
 		return err
 	}
-	if viaAsset != asset || status != iam.StatusActive || !privileged || ref == nil ||
-		(credentialType != CredentialPassword && credentialType != CredentialSSHKey) {
+	// A certificate account (ADR-0120) signs in with an SSH certificate
+	// OpenBao issues for the connection: it needs no stored secret, and
+	// its sudo no password (ADR-0153).
+	certificate := credentialType == CredentialCertificate
+	if viaAsset != asset || status != iam.StatusActive || !privileged || (ref == nil && !certificate) ||
+		(credentialType != CredentialPassword && credentialType != CredentialSSHKey && !certificate) {
 		return ErrPushVia
 	}
 	return nil
 }
 
-// newRotationSecret returns the secret a rotation writes: a password of
-// length characters, or an Ed25519 private key in the OpenSSH format
+// newRotationSecret returns the secret a rotation writes: a password
+// drawn under rules, or an Ed25519 private key in the OpenSSH format
 // without a passphrase (it lives in OpenBao only).
-func newRotationSecret(credentialType string, length int) (map[string]any, error) {
+func newRotationSecret(credentialType string, rules PasswordRules) (map[string]any, error) {
 	if credentialType == CredentialSSHKey {
 		_, key, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
@@ -365,7 +434,7 @@ func newRotationSecret(credentialType string, length int) (map[string]any, error
 		}
 		return map[string]any{"private_key": string(pem.EncodeToMemory(block))}, nil
 	}
-	password, err := GeneratePassword(length)
+	password, err := GeneratePasswordWith(rules)
 	if err != nil {
 		return nil, err
 	}

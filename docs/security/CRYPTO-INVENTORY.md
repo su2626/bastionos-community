@@ -15,6 +15,7 @@ done yet.
 | MFA recovery codes | 120 random bits, single use, stored as SHA-256 (unsalted: the input is random, not a password) | None | `services/controlplane/internal/mfa/mfa.go` |
 | TOTP seeds and RADIUS shared secret | `BASTION_MFA_SEAL=local`: AES-256-GCM, random nonce, purpose bound as associated data. `openbao`: Transit key `mfa-seeds` | A 32-byte key file given by the operator, or OpenBao Transit | `services/controlplane/internal/mfa/seal.go`, `internal/service/mfaseal.go` |
 | Security keys and passkeys | WebAuthn (signatures of the authenticator, verified by the server) | Private key in the user's authenticator | `services/controlplane/internal/mfa` |
+| SSH keys of users (sign-in to the SSH gateway) | Ed25519, ECDSA P-256/P-384/P-521, RSA from 2048 bits with SHA-2; a key made by the console is an Ed25519 key of the browser's WebCrypto | Private key held by the user alone; public key in PostgreSQL | `services/controlplane/internal/sshkey`, `web/src/lib/sshKeys.ts` |
 | Account secrets (passwords, SSH keys), directory, SSO and export secrets | OpenBao KV v2 (`bastionos-kv`), encrypted by OpenBao's storage barrier (AES-256-GCM) | OpenBao; unseal key or auto-unseal of the installation | `libs/go/platform/openbao` |
 | Session recordings | Tink streaming AEAD AES-GCM-HKDF, one data key per recording, metadata as associated data (envelope encryption) | Data key wrapped by the Transit key `recordings` (OpenBao); its ciphertext travels with the object | `libs/go/platform/recording` |
 | Audit trail | SHA-256 hash chain per organization; checkpoints signed with Ed25519 | Transit key `audit-checkpoints` (type `ed25519`), never exported | `services/controlplane/internal/audit`, `internal/vault/signer.go` |
@@ -59,6 +60,7 @@ the target for it: BastionOS then uses it.
 | Secrets of privileged accounts (passwords, SSH keys) | Rotated by BastionOS, on demand or on a schedule (rotation, Secrets Autopilot) |
 | Database client certificates | Issued per connection by OpenBao PKI, valid for minutes |
 | Let's Encrypt certificate of the console | Renewed automatically by the HTTPS front |
+| SSH keys of users | Replaced by their user in the console; removed by a new password |
 | Sessions | Expire (idle and absolute lifetimes); revoked on password change |
 | OpenBao Transit keys (`recordings`, `mfa-seeds`, `audit-checkpoints`) | Manual: an operator can rotate them in OpenBao (`bao write -f bastionos-transit/keys/<name>/rotate`); older versions keep decrypting and verifying. No automatic period is set |
 | Local MFA seal key file | Manual. There is no re-encryption tool: seeds sealed under the previous key can no longer be opened, and their users enrol again |

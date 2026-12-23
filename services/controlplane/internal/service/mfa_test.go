@@ -186,10 +186,10 @@ func TestAdministratorsEnrolAndSignInWithTOTP(t *testing.T) {
 	}
 
 	// Wrong codes never lock the account (recette of 2026-12-10): they are
-	// counted and slowed down, and the right code still opens a session,
-	// in this one or another.
+	// counted and slowed down, and from the 15th on the next ones wait ten
+	// minutes, the right one too, in this session or another.
 	other := a.loginState(t, "root", "verify")
-	for range 40 {
+	for range 14 { // and the used recovery code above
 		// Recovery-code shaped: refused when its use commits, which must
 		// still count against the user.
 		expect(t, partial.do(http.MethodPost, "/api/v1/auth/mfa/verify", `{"code":"aaaa-bbbb-cccc-dddd"}`), http.StatusUnauthorized, "INVALID_CODE")
@@ -197,9 +197,20 @@ func TestAdministratorsEnrolAndSignInWithTOTP(t *testing.T) {
 	var failed int
 	if err := a.db.InSystem(t.Context(), func(tx pgx.Tx) error {
 		return tx.QueryRow(t.Context(), "SELECT failed_attempts FROM local_credentials lc JOIN users u ON u.id = lc.user_id WHERE u.username = 'root'").Scan(&failed)
-	}); err != nil || failed < 40 {
+	}); err != nil || failed < 15 {
 		t.Fatalf("wrong codes counted: %d, %v", failed, err)
 	}
+	for _, s := range []*session{partial, other} {
+		expect(t, s.do(http.MethodPost, "/api/v1/auth/mfa/verify", `{"code":"`+conf.Codes[1]+`"}`), http.StatusTooManyRequests, "RATE_LIMITED")
+	}
+	// Confirming an action from a full session waits with them.
+	expect(t, full.do(http.MethodPost, "/api/v1/me/mfa/recovery-codes", `{"code":"000000"}`), http.StatusTooManyRequests, "RATE_LIMITED")
+	// A right code forgets them.
+	p, err := a.auth.Authenticate(t.Context(), full.cookie.Value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.auth.CodeAccepted(p)
 	expect(t, other.do(http.MethodPost, "/api/v1/auth/mfa/verify", `{"code":"`+conf.Codes[1]+`"}`), http.StatusOK, "")
 	expect(t, full.do(http.MethodGet, "/api/v1/orgs", ""), http.StatusOK, "")
 	expect(t, a.do(nil, http.MethodPost, "/api/v1/auth/login", `{"username":"root","password":"password of root"}`, nil), http.StatusOK, "")

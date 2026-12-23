@@ -43,10 +43,12 @@ premium modules and the control center can consume it.
 - Editions ([ADR-0098](../adr/0098-community-core-and-enterprise-build.md)):
   `community`, `basic`, `standard`, `ultimate`; the legacy `pro`,
   `business` and `enterprise` are still read as Basic, Standard and
-  Ultimate. `max_assets` (signed) must be the edition's cap: 50 for Basic,
-  500 for Standard, 0 (unlimited) for Community, Ultimate and the legacy
-  editions, which then take the cap of the edition they read as (`pro` 50,
-  `business` 500). The assets and privileged users counted are those of
+  Ultimate. `max_assets` (signed) is the edition's cap by default: 50 for
+  Basic, 500 for Standard, 0 (unlimited) for Ultimate; a Basic, Standard or
+  Ultimate license may sign another, 0 (unlimited) to 1 000 000
+  ([ADR-0159](../adr/0159-asset-cap-chosen-at-issuance.md)). Community and
+  the legacy editions sign 0; the legacy ones take the cap of the edition
+  they read as (`pro` 50, `business` 500). The assets and privileged users counted are those of
   every organization, the system organization included. A Basic, Standard or Ultimate license must carry
   `instance_binding`. The Enterprise features an edition opens are a table
   compiled into the library (`license.Features`), not a list in the

@@ -219,6 +219,9 @@ const (
 	// RefusedUseSSO refuses a local password to a user who logs in through
 	// an identity provider.
 	RefusedUseSSO = "use_single_sign_on"
+	// The user has not signed in through their provider for a while: their
+	// SSH key does not open by itself (ADR-0161).
+	RefusedSSOTooOld = "single_sign_on_too_old"
 	// RefusedAssertion: a SAML response that does not verify.
 	RefusedAssertion = "invalid_assertion"
 	// RefusedTransient: a transient NameID changes at each login and

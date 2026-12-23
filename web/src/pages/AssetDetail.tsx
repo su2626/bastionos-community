@@ -66,6 +66,8 @@ function NewAccount({ org, asset, secrets, ssh, onDone }: { org: string; asset: 
   const [username, setUsername] = useState('');
   const [type, setType] = useState<Account['credential_type']>('password');
   const [privileged, setPrivileged] = useState(false);
+  // A service account (ADR-0153) is privileged, with a password or a key.
+  const [service, setService] = useState(false);
   const [secret, setSecret] = useState<SecretInput>(noSecret);
   // Set once the account exists: a retry then only stores the secret.
   const [made, setMade] = useState<string | undefined>();
@@ -74,7 +76,7 @@ function NewAccount({ org, asset, secrets, ssh, onDone }: { org: string; asset: 
   const submit = (e: SyntheticEvent) => {
     e.preventDefault();
     create.mutate(
-      { asset, account: { username, credential_type: type, privileged }, secret: secrets ? secretBody(type, secret) : null, existing: made, made: setMade },
+      { asset, account: { username, credential_type: type, privileged: privileged || service, ...(service ? { service_account: true } : {}) }, secret: secrets ? secretBody(type, secret) : null, existing: made, made: setMade },
       { onSuccess: onDone },
     );
   };
@@ -87,7 +89,17 @@ function NewAccount({ org, asset, secrets, ssh, onDone }: { org: string; asset: 
       <label htmlFor="acc-type" className="d">
         {t('accounts.type')}
       </label>
-      <select id="acc-type" className="box" disabled={locked} value={type} onChange={(e) => { setType(e.target.value as Account['credential_type']); }}>
+      <select
+        id="acc-type"
+        className="box"
+        disabled={locked}
+        value={type}
+        onChange={(e) => {
+          const v = e.target.value as Account['credential_type'];
+          setType(v);
+          if (v === 'token') setService(false);
+        }}
+      >
         <option value="password">{t('accounts.password')}</option>
         <option value="ssh_key">{t('accounts.sshKey')}</option>
         <option value="token">{t('accounts.token')}</option>
@@ -96,9 +108,18 @@ function NewAccount({ org, asset, secrets, ssh, onDone }: { org: string; asset: 
       {secrets && <SecretFields id="acc" type={type} value={secret} onChange={setSecret} org={org} username={username} ssh={ssh} />}
       <span />
       <label className="check">
-        <input type="checkbox" checked={privileged} disabled={locked} onChange={(e) => { setPrivileged(e.target.checked); }} />
+        <input type="checkbox" checked={privileged || service} disabled={locked || service} onChange={(e) => { setPrivileged(e.target.checked); }} />
         {t('accounts.privileged')}
       </label>
+      {(type === 'password' || type === 'ssh_key' || type === 'certificate') && (
+        <>
+          <span />
+          <label className="check">
+            <input type="checkbox" checked={service} disabled={locked} onChange={(e) => { setService(e.target.checked); }} />
+            {t('accounts.serviceAccount')}
+          </label>
+        </>
+      )}
       {create.isError && (
         <div className="full">
           {made !== undefined && <p className="bad">{t('accounts.madeNoSecret')}</p>}
@@ -313,12 +334,14 @@ function EditAccount({ org, account, onDone }: { org: string; account: Account; 
   const update = useUpdateAccount(org);
   const [type, setType] = useState(account.credential_type);
   const [privileged, setPrivileged] = useState(account.privileged);
+  const [service, setService] = useState(account.service_account);
   const [description, setDescription] = useState(account.description);
   const submit = (e: SyntheticEvent) => {
     e.preventDefault();
     const body = {
       ...(type !== account.credential_type ? { credential_type: type } : {}),
-      ...(privileged !== account.privileged ? { privileged } : {}),
+      ...((privileged || service) !== account.privileged ? { privileged: privileged || service } : {}),
+      ...(service !== account.service_account ? { service_account: service } : {}),
       ...(description.trim() !== account.description ? { description: description.trim() } : {}),
     };
     if (Object.keys(body).length === 0) {
@@ -355,9 +378,18 @@ function EditAccount({ org, account, onDone }: { org: string; account: Account; 
       )}
       <span />
       <label className="check">
-        <input type="checkbox" checked={privileged} onChange={(e) => { setPrivileged(e.target.checked); }} />
+        <input type="checkbox" checked={privileged || service} disabled={service} onChange={(e) => { setPrivileged(e.target.checked); }} />
         {t('accounts.privileged')}
       </label>
+      {(type === 'password' || type === 'ssh_key' || type === 'certificate') && (
+        <>
+          <span />
+          <label className="check">
+            <input type="checkbox" checked={service} onChange={(e) => { setService(e.target.checked); }} />
+            {t('accounts.serviceAccount')}
+          </label>
+        </>
+      )}
       <label htmlFor="ec-desc" className="d">
         {t('assets.description')}
       </label>
@@ -454,12 +486,17 @@ export function AssetDetailPage() {
   const secretAccount = accounts.data?.items.find((c) => c.id === secretFor);
   const rotateAccount = accounts.data?.items.find((c) => c.id === rotateFor);
   // The accounts a secret can be pushed through: the other active,
-  // privileged accounts of the asset with a secret.
+  // privileged accounts of the asset with a secret, or its service account
+  // signed in with an SSH certificate (ADR-0153), the service account first.
   const pushVia = (id: string) =>
     pushEntitled
       ? (accounts.data?.items ?? []).filter(
-          (c) => c.id !== id && c.privileged && c.has_secret && c.status === 'active' && (c.credential_type === 'password' || c.credential_type === 'ssh_key'),
-        )
+          (c) =>
+            c.id !== id &&
+            c.privileged &&
+            c.status === 'active' &&
+            (((c.credential_type === 'password' || c.credential_type === 'ssh_key') && c.has_secret) || (c.service_account && c.credential_type === 'certificate')),
+        ).sort((x, y) => Number(y.service_account) - Number(x.service_account))
       : [];
   const editAccount = accounts.data?.items.find((c) => c.id === editFor);
 
@@ -603,7 +640,10 @@ export function AssetDetailPage() {
                     <td>
                       <StatusLabel status={c.status} />
                     </td>
-                    <td className="b">{c.username}</td>
+                    <td className="b">
+                      {c.username}
+                      {c.service_account && <span className="tag"> {t('accounts.serviceTag')}</span>}
+                    </td>
                     <td>{t(credentialKey(c.credential_type))}</td>
                     <td>{c.privileged ? <span className="hi">{t('common.yes')}</span> : <span className="d">{t('common.no')}</span>}</td>
                     <td>

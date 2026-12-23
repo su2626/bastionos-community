@@ -66,14 +66,18 @@ func (e Edition) rank() int {
 // AtLeast reports whether e contains the edition min.
 func (e Edition) AtLeast(min Edition) bool { return e.rank() >= min.rank() }
 
-// EditionMaxAssets is the asset cap each edition carries in max_assets, 0
-// meaning unlimited. The cap counts every asset of the bastion.
+// EditionMaxAssets is the asset cap each edition carries by default in
+// max_assets, 0 meaning unlimited; a Basic, Standard or Ultimate license may
+// sign another (ADR-0159). The cap counts every asset of the bastion.
 var EditionMaxAssets = map[Edition]int{
 	EditionCommunity: 0,
 	EditionBasic:     50,
 	EditionStandard:  500,
 	EditionUltimate:  0,
 }
+
+// MaxAssetsCap bounds the asset cap a license may sign.
+const MaxAssetsCap = 1_000_000
 
 // KnownModules lists the premium module identifiers (bastionos-premium/docs/MODULES.md).
 // It must match the control center's list: a license naming another module
@@ -127,7 +131,8 @@ type Payload struct {
 	Edition    Edition `json:"edition"`
 	// MaxAssets caps the assets of the bastion, every organization
 	// together; 0 is unlimited. It must be the edition's
-	// (EditionMaxAssets), and 0 for a legacy edition.
+	// (EditionMaxAssets) unless the license sets another (ADR-0159), and 0
+	// for a legacy edition.
 	MaxAssets               int        `json:"max_assets,omitempty"`
 	Modules                 []string   `json:"modules"`
 	IncludedPrivilegedUsers int        `json:"included_privileged_users"`
@@ -169,11 +174,17 @@ func (p *Payload) Validate() error {
 		}
 	}
 	switch p.Edition {
-	case EditionCommunity, EditionBasic, EditionStandard, EditionUltimate:
-		if p.MaxAssets != EditionMaxAssets[p.Edition] {
-			return invalid("max_assets %d is not the %s cap %d", p.MaxAssets, p.Edition, EditionMaxAssets[p.Edition])
+	case EditionCommunity:
+		if p.MaxAssets != 0 {
+			return invalid("max_assets on community")
 		}
-		if p.Edition != EditionCommunity && p.InstanceBinding == "" {
+	case EditionBasic, EditionStandard, EditionUltimate:
+		// The edition's cap is the default; the signer may set another,
+		// 0 being unlimited (ADR-0159).
+		if p.MaxAssets < 0 || p.MaxAssets > MaxAssetsCap {
+			return invalid("max_assets %d out of 0..%d", p.MaxAssets, MaxAssetsCap)
+		}
+		if p.InstanceBinding == "" {
 			// A license of the four editions is always bound to one
 			// installation: a copy is refused elsewhere (ADR-0098).
 			return invalid("instance_binding required for %s", p.Edition)

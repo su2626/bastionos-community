@@ -62,27 +62,29 @@ const REDACTED = '******';
  * What the gateway shows of value (package datamask): the preview of the
  * editor. Hash is shown as a placeholder, its digest being the gateway's.
  */
-export function maskPreview(method: MaskingMethod, value: string, keepStart: number, keepEnd: number): string {
+export function maskPreview(method: MaskingMethod, value: string, keepStart: number, keepEnd: number, maskText = REDACTED): string {
   const chars = Array.from(value); // code points, as the gateway counts runes
+  const redacted = maskText || REDACTED;
+  const fill = Array.from(redacted)[0] ?? '*';
   switch (method) {
     case 'partial': {
       const n = chars.length;
-      if (n < 3) return REDACTED;
+      if (n < 3) return redacted;
       const limit = Math.floor(n / 3);
       const s = Math.min(keepStart, limit);
       const e = Math.min(keepEnd, limit);
-      return chars.slice(0, s).join('') + '*'.repeat(n - s - e) + (e > 0 ? chars.slice(n - e).join('') : '');
+      return chars.slice(0, s).join('') + fill.repeat(n - s - e) + (e > 0 ? chars.slice(n - e).join('') : '');
     }
     case 'email': {
       const at = value.indexOf('@');
       const local = value.slice(0, at);
       const domain = value.slice(at + 1);
-      if (at <= 0 || domain === '' || domain.includes('@')) return REDACTED;
-      return `${Array.from(local)[0] ?? ''}***@${domain}`;
+      if (at <= 0 || domain === '' || domain.includes('@')) return redacted;
+      return `${Array.from(local)[0] ?? ''}${fill.repeat(3)}@${domain}`;
     }
     case 'hash':
       return '3f9a…(16)';
     default:
-      return REDACTED;
+      return redacted;
   }
 }

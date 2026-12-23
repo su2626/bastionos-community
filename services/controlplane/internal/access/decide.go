@@ -59,12 +59,15 @@ func decide(ctx context.Context, tx pgx.Tx, org uuid.UUID, req Request, d *Decis
 	var f Facts
 	var accountStatus, assetStatus string
 	var node *uuid.UUID
-	var protocolEnabled bool
-	if err := tx.QueryRow(ctx, `SELECT ac.status, a.status, a.id, a.node_id,
-			EXISTS (SELECT 1 FROM asset_protocols p WHERE p.org_id = a.org_id AND p.asset_id = a.id AND p.protocol = $3)
+	var protocolEnabled, service bool
+	var username, assetName, address, platform string
+	var tags []string
+	if err := tx.QueryRow(ctx, `SELECT ac.status, a.status, a.id, a.node_id, ac.service_account,
+			EXISTS (SELECT 1 FROM asset_protocols p WHERE p.org_id = a.org_id AND p.asset_id = a.id AND p.protocol = $3),
+			ac.username, a.name, a.address, a.platform, a.tags
 		FROM accounts ac JOIN assets a ON a.org_id = ac.org_id AND a.id = ac.asset_id
 		WHERE ac.org_id = $1 AND ac.id = $2`, org, req.Account, req.Protocol).
-		Scan(&accountStatus, &assetStatus, &f.Asset, &node, &protocolEnabled); err != nil {
+		Scan(&accountStatus, &assetStatus, &f.Asset, &node, &service, &protocolEnabled, &username, &assetName, &address, &platform, &tags); err != nil {
 		return err
 	}
 	var userStatus string
@@ -86,6 +89,12 @@ func decide(ctx context.Context, tx pgx.Tx, org uuid.UUID, req Request, d *Decis
 		*d = Decision{Reason: ReasonAccountDisabled}
 	case !protocolEnabled:
 		*d = Decision{Reason: ReasonProtocolDisabled}
+	case service && !req.Internal:
+		// No policy grants a service account (ADR-0153).
+		*d = Decision{Reason: ReasonServiceAccount}
+	case service:
+		*d = Decision{Allowed: true, Reason: ReasonInternal, Actions: []string{ActionConnect}, Policies: []uuid.UUID{}}
+		return nil
 	}
 	if d.Reason != "" {
 		d.Policies, d.Actions = []uuid.UUID{}, []string{}
@@ -93,26 +102,30 @@ func decide(ctx context.Context, tx pgx.Tx, org uuid.UUID, req Request, d *Decis
 	}
 
 	f.Nodes = map[uuid.UUID]bool{}
+	nodeNames := []string{}
 	if node != nil {
 		// Every ancestor, however deep: a missing one would drop its
 		// denies. UNION (not UNION ALL) discards rows already seen, so
 		// the walk ends even on a cycle.
-		rows, err := tx.Query(ctx, `WITH RECURSIVE up(id, parent_id) AS (
-				SELECT id, parent_id FROM nodes WHERE org_id = $1 AND id = $2
+		rows, err := tx.Query(ctx, `WITH RECURSIVE up(id, parent_id, name) AS (
+				SELECT id, parent_id, name FROM nodes WHERE org_id = $1 AND id = $2
 				UNION
-				SELECT n.id, n.parent_id FROM nodes n JOIN up ON n.org_id = $1 AND n.id = up.parent_id
-			) SELECT id FROM up`, org, *node)
+				SELECT n.id, n.parent_id, n.name FROM nodes n JOIN up ON n.org_id = $1 AND n.id = up.parent_id
+			) SELECT id, name FROM up`, org, *node)
 		if err != nil {
 			return err
 		}
-		ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
-		if err != nil {
-			return err
-		}
-		for _, id := range ids {
+		var id uuid.UUID
+		var name string
+		if _, err := pgx.ForEachRow(rows, []any{&id, &name}, func() error {
 			f.Nodes[id] = true
+			nodeNames = append(nodeNames, name)
+			return nil
+		}); err != nil {
+			return err
 		}
 	}
+	f.Target = TargetAttrs(username, assetName, address, platform, tags, nodeNames)
 	f.Groups = map[uuid.UUID]bool{}
 	rows, err := tx.Query(ctx, `SELECT DISTINCT g.id, g.status = 'active' FROM group_members m
 		JOIN groups g ON g.org_id = m.org_id AND g.id = m.group_id
@@ -139,10 +152,12 @@ func decide(ctx context.Context, tx pgx.Tx, org uuid.UUID, req Request, d *Decis
 	}
 	rows, err = tx.Query(ctx, "SELECT "+policyColumns+` FROM access_policies p
 		WHERE p.org_id = $1 AND p.status = 'active'
-		  AND EXISTS (SELECT 1 FROM access_policy_subjects s WHERE s.org_id = p.org_id AND s.policy_id = p.id
-		      AND (s.user_id = $2 OR s.group_id = ANY($3)))
-		  AND EXISTS (SELECT 1 FROM access_policy_targets t WHERE t.org_id = p.org_id AND t.policy_id = p.id
-		      AND (t.account_id = $4 OR t.asset_id = $5 OR t.node_id = ANY($6)))
+		  AND (p.all_users OR p.user_filter <> '[]'
+		       OR EXISTS (SELECT 1 FROM access_policy_subjects s WHERE s.org_id = p.org_id AND s.policy_id = p.id
+		           AND (s.user_id = $2 OR s.group_id = ANY($3))))
+		  AND (p.all_assets OR p.asset_filter <> '[]'
+		       OR EXISTS (SELECT 1 FROM access_policy_targets t WHERE t.org_id = p.org_id AND t.policy_id = p.id
+		           AND (t.account_id = $4 OR t.asset_id = $5 OR t.node_id = ANY($6))))
 		ORDER BY p.id`, org, req.User, groups, req.Account, f.Asset, nodes)
 	if err != nil {
 		return err
@@ -151,6 +166,75 @@ func decide(ctx context.Context, tx pgx.Tx, org uuid.UUID, req Request, d *Decis
 	if err != nil {
 		return err
 	}
+	if users, _ := needsAttrs(policies); users {
+		if f.User, f.UserAll, err = userAttrsTx(ctx, tx, org, req.User); err != nil {
+			return err
+		}
+	}
 	*d = Evaluate(policies, req, f)
 	return nil
+}
+
+// UserAttrsTx is userAttrsTx, for the rules of other packages (masking,
+// clipboard).
+func UserAttrsTx(ctx context.Context, tx pgx.Tx, org, user uuid.UUID) (active, all Attrs, err error) {
+	return userAttrsTx(ctx, tx, org, user)
+}
+
+// TargetAttrsTx loads the attributes of account in org, its asset's and
+// its nodes' (ADR-0160).
+func TargetAttrsTx(ctx context.Context, tx pgx.Tx, org, account uuid.UUID) (Attrs, error) {
+	var username, name, address, platform string
+	var tags []string
+	var node *uuid.UUID
+	if err := tx.QueryRow(ctx, `SELECT ac.username, a.name, a.address, a.platform, a.tags, a.node_id
+		FROM accounts ac JOIN assets a ON a.org_id = ac.org_id AND a.id = ac.asset_id
+		WHERE ac.org_id = $1 AND ac.id = $2`, org, account).Scan(&username, &name, &address, &platform, &tags, &node); err != nil {
+		return nil, err
+	}
+	nodes := []string{}
+	if node != nil {
+		rows, err := tx.Query(ctx, `WITH RECURSIVE up(id, parent_id, name) AS (
+				SELECT id, parent_id, name FROM nodes WHERE org_id = $1 AND id = $2
+				UNION
+				SELECT n.id, n.parent_id, n.name FROM nodes n JOIN up ON n.org_id = $1 AND n.id = up.parent_id
+			) SELECT name FROM up ORDER BY name`, org, *node)
+		if err != nil {
+			return nil, err
+		}
+		if nodes, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return nil, err
+		}
+	}
+	return TargetAttrs(username, name, address, platform, tags, nodes), nil
+}
+
+// userAttrsTx loads the attributes of user in org for the user filters
+// (ADR-0160): active holds the names of their active groups, all those of
+// every group.
+func userAttrsTx(ctx context.Context, tx pgx.Tx, org, user uuid.UUID) (active, all Attrs, err error) {
+	var username, display, email string
+	if err := tx.QueryRow(ctx, "SELECT username, display_name, coalesce(email, '') FROM users WHERE id = $1", user).
+		Scan(&username, &display, &email); err != nil {
+		return nil, nil, err
+	}
+	rows, err := tx.Query(ctx, `SELECT DISTINCT g.name, g.status = 'active' FROM group_members m
+		JOIN groups g ON g.org_id = m.org_id AND g.id = m.group_id
+		WHERE m.org_id = $1 AND m.user_id = $2 ORDER BY 1`, org, user)
+	if err != nil {
+		return nil, nil, err
+	}
+	var name string
+	var on bool
+	var activeGroups, allGroups []string
+	if _, err := pgx.ForEachRow(rows, []any{&name, &on}, func() error {
+		allGroups = append(allGroups, name)
+		if on {
+			activeGroups = append(activeGroups, name)
+		}
+		return nil
+	}); err != nil {
+		return nil, nil, err
+	}
+	return userAttrs(username, display, email, activeGroups), userAttrs(username, display, email, allGroups), nil
 }

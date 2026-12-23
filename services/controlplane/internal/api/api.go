@@ -40,6 +40,7 @@ import (
 	"github.com/su2626/bastionos/services/controlplane/internal/auth"
 	"github.com/su2626/bastionos/services/controlplane/internal/authz"
 	"github.com/su2626/bastionos/services/controlplane/internal/branding"
+	"github.com/su2626/bastionos/services/controlplane/internal/clippolicy"
 	"github.com/su2626/bastionos/services/controlplane/internal/commandpolicy"
 	"github.com/su2626/bastionos/services/controlplane/internal/connect"
 	"github.com/su2626/bastionos/services/controlplane/internal/directory"
@@ -49,6 +50,7 @@ import (
 	"github.com/su2626/bastionos/services/controlplane/internal/idempotency"
 	"github.com/su2626/bastionos/services/controlplane/internal/inventory"
 	"github.com/su2626/bastionos/services/controlplane/internal/licensing"
+	"github.com/su2626/bastionos/services/controlplane/internal/mailnotify"
 	"github.com/su2626/bastionos/services/controlplane/internal/maskpolicy"
 	"github.com/su2626/bastionos/services/controlplane/internal/mfa"
 	"github.com/su2626/bastionos/services/controlplane/internal/panicmode"
@@ -56,8 +58,10 @@ import (
 	"github.com/su2626/bastionos/services/controlplane/internal/scim"
 	"github.com/su2626/bastionos/services/controlplane/internal/signin"
 	"github.com/su2626/bastionos/services/controlplane/internal/smsalert"
+	"github.com/su2626/bastionos/services/controlplane/internal/sshkey"
 	"github.com/su2626/bastionos/services/controlplane/internal/sso"
 	"github.com/su2626/bastionos/services/controlplane/internal/tasks"
+	"github.com/su2626/bastionos/services/controlplane/internal/timesync"
 	"github.com/su2626/bastionos/services/controlplane/internal/updates"
 )
 
@@ -85,7 +89,9 @@ type Server struct {
 	Auth Authenticator
 	// APITokens are the users' API tokens (EP-IAM-07, ADR-0141); nil
 	// without a database: a bearer token is then refused.
-	APITokens   *apitoken.Service
+	APITokens *apitoken.Service
+	// SSHKeys are the users' SSH keys (ADR-0161); nil without a database.
+	SSHKeys     *sshkey.Service
 	Directory   Directory
 	IAM         *iam.Store
 	Authz       *authz.Service
@@ -108,6 +114,8 @@ type Server struct {
 	CommandPolicies *commandpolicy.Store
 	// MaskingPolicies serves the masking policies (ADR-0108).
 	MaskingPolicies *maskpolicy.Store
+	// ClipboardPolicies serves the clipboard policies (ADR-0160).
+	ClipboardPolicies *clippolicy.Store
 	// Connections is the connection history (EP-SSH-01, EP-SSH-05).
 	Connections *connect.Service
 	// MFA manages second factors; its operations answer 503 without
@@ -144,6 +152,10 @@ type Server struct {
 	Handover func()
 	// RADIUS is the RADIUS second factor (ADR-0102).
 	RADIUS *radius.Store
+	// TimeSync is the hosts' time synchronization (ADR-0156).
+	TimeSync *timesync.Store
+	// Mail is the SMTP relay and the e-mail notifications (ADR-0157).
+	Mail *mailnotify.Service
 	// SignIn holds the sign-in rules and their reviews (ADR-0137); nil
 	// without a database.
 	SignIn *signin.Store

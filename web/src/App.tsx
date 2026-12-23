@@ -18,6 +18,7 @@ import { ConfirmationPanel } from './pages/ConnectionReviews';
 import { SignInRulesPage } from './pages/SignInRules';
 import { AccountsPage } from './pages/Accounts';
 import { ApprovalWorkflowsPage } from './pages/ApprovalWorkflows';
+import { NotificationsPage } from './pages/Notifications';
 import { RotationSchedulesPage } from './pages/RotationSchedules';
 import { DiscoveryPage } from './pages/Discovery';
 import { AccessReviewPage, AccessReviewsPage, ComplianceCampaignPage, CompliancePage } from './pages/Compliance';
@@ -59,6 +60,7 @@ import { GuestPage } from './pages/Guest';
 import { GroupsPage, UsersPage } from './pages/Identities';
 import { CommandPoliciesPage } from './pages/CommandPolicies';
 import { MaskingPoliciesPage } from './pages/MaskingPolicies';
+import { ClipboardPoliciesPage } from './pages/ClipboardPolicies';
 import { OrganizationsPage } from './pages/Organizations';
 import { RolesPage } from './pages/Roles';
 import { SupervisionPage } from './pages/Supervision';
@@ -160,7 +162,9 @@ export function App() {
               <Route path="policies/:policyId" element={<PolicyEditPage />} />
               <Route path="command-policies" element={<CommandPoliciesPage />} />
               <Route path="masking-policies" element={<MaskingPoliciesPage />} />
+              <Route path="clipboard-policies" element={<ClipboardPoliciesPage />} />
               <Route path="approval-workflows" element={<ApprovalWorkflowsPage />} />
+              <Route path="notifications" element={<NotificationsPage />} />
               <Route path="rotation-schedules" element={<RotationSchedulesPage />} />
               <Route path="discovery" element={<DiscoveryPage />} />
               <Route path="compliance" element={<CompliancePage />} />

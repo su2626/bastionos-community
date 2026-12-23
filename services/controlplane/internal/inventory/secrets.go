@@ -77,6 +77,15 @@ var ErrAccountDisabled = errors.New("account is disabled")
 // that still has a secret: the stored secret would no longer match.
 var ErrHasSecret = errors.New("account has a secret")
 
+// ErrServiceAccount is returned when a service account would not be
+// privileged, or would not sign in with an SSH certificate or with a
+// password or an SSH key of its own, not a reusable account's (ADR-0153).
+var ErrServiceAccount = errors.New("a service account must be privileged, with an SSH certificate, or a password or an SSH key of its own")
+
+// ErrServiceAccountExists is returned when the asset already has an active
+// service account (ADR-0153).
+var ErrServiceAccountExists = errors.New("the asset already has a service account")
+
 // Secret is the material of one account. Exactly the fields of the
 // account's credential type are set.
 type Secret struct {

@@ -31,6 +31,14 @@ type Template struct {
 	HasSecret       bool
 	SecretUpdatedAt *time.Time
 	Status          string
+	// SecretStrategy: SecretShared or SecretPerAsset (ADR-0154).
+	SecretStrategy string
+	// Password are the rules of the passwords generated for the accounts
+	// made from the template (Length 0: the default).
+	Password PasswordRules
+	// PushVia is the username of the privileged account a push goes
+	// through on each asset; empty, the asset's own choice (templatePushVia).
+	PushVia string
 	// Accounts counts the accounts made from the template, and Following
 	// those of them that use its secret.
 	Accounts  int
@@ -39,6 +47,20 @@ type Template struct {
 	UpdatedAt time.Time
 }
 
+// TemplatePushModule is the origin of the pushes queued when a per-asset
+// template is applied (account_rotations.module, ADR-0154).
+const TemplatePushModule = "account-templates"
+
+// Secret strategies of a template (ADR-0154).
+const (
+	// SecretShared: the accounts made from the template use its secret
+	// (ADR-0028).
+	SecretShared = "shared"
+	// SecretPerAsset: each account made from the template gets its own
+	// secret, generated and set on the asset by a push (ADR-0086).
+	SecretPerAsset = "per_asset"
+)
+
 // TemplateCreate describes a new template; the username is immutable.
 type TemplateCreate struct {
 	Name           string
@@ -46,6 +68,9 @@ type TemplateCreate struct {
 	CredentialType string
 	Privileged     bool
 	Description    string
+	SecretStrategy string // empty: SecretShared
+	Password       PasswordRules
+	PushVia        string
 }
 
 // TemplateUpdate holds the fields to change; nil fields are kept. Changes
@@ -57,17 +82,25 @@ type TemplateUpdate struct {
 	Privileged     *bool
 	Description    *string
 	Status         *string
+	SecretStrategy *string
+	Password       *PasswordRules
+	PushVia        *string
 }
 
 // ErrTemplateInUse is returned when deleting a template that accounts
 // were made from: it can only be disabled.
 var ErrTemplateInUse = errors.New("accounts were made from the template")
 
+// ErrTemplatePerAsset is returned when giving a secret to a template
+// whose accounts each have their own (ADR-0154).
+var ErrTemplatePerAsset = errors.New("the accounts of the template have secrets of their own")
+
 // ErrTemplateDisabled is returned when applying a disabled template.
 var ErrTemplateDisabled = errors.New("the template is disabled")
 
 const templateColumns = `t.id, t.org_id, t.name, t.username, t.credential_type, t.privileged, t.description,
 	t.secret_ref IS NOT NULL, t.secret_updated_at, t.status,
+	t.secret_strategy, coalesce(t.password_length, 0), NOT t.password_symbols, t.password_exclude, t.push_via,
 	(SELECT count(*) FROM accounts a WHERE a.org_id = t.org_id AND a.template_id = t.id),
 	(SELECT count(*) FROM accounts a WHERE a.org_id = t.org_id AND a.template_id = t.id AND a.secret_from_template),
 	t.created_at, t.updated_at`
@@ -75,7 +108,8 @@ const templateColumns = `t.id, t.org_id, t.name, t.username, t.credential_type, 
 func scanTemplate(row pgx.CollectableRow) (Template, error) {
 	var t Template
 	err := row.Scan(&t.ID, &t.OrgID, &t.Name, &t.Username, &t.CredentialType, &t.Privileged, &t.Description,
-		&t.HasSecret, &t.SecretUpdatedAt, &t.Status, &t.Accounts, &t.Following, &t.CreatedAt, &t.UpdatedAt)
+		&t.HasSecret, &t.SecretUpdatedAt, &t.Status,
+		&t.SecretStrategy, &t.Password.Length, &t.Password.NoSymbols, &t.Password.Exclude, &t.PushVia, &t.Accounts, &t.Following, &t.CreatedAt, &t.UpdatedAt)
 	return t, err
 }
 
@@ -100,14 +134,20 @@ func (s *Store) CreateTemplate(ctx context.Context, org uuid.UUID, c TemplateCre
 	if c.Name == "" {
 		c.Name = c.Username
 	}
-	if !validName(c.Name, 128, true) || !validUsername(c.Username) || !validTemplateCredentialType(c.CredentialType) || !validDescription(c.Description) {
+	if c.SecretStrategy == "" {
+		c.SecretStrategy = SecretShared
+	}
+	if !validName(c.Name, 128, true) || !validUsername(c.Username) || !validTemplateCredentialType(c.CredentialType) || !validDescription(c.Description) ||
+		!validStrategy(c.SecretStrategy, c.CredentialType) || !c.Password.Valid() || !validPushVia(c.PushVia) {
 		return Template{}, iam.ErrInvalid
 	}
 	var t Template
 	err := s.inOrg(ctx, org, func(tx pgx.Tx) error {
 		id := newID()
-		if _, err := tx.Exec(ctx, `INSERT INTO account_templates (id, org_id, name, username, credential_type, privileged, description)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)`, id, org, c.Name, c.Username, c.CredentialType, c.Privileged, c.Description); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO account_templates (id, org_id, name, username, credential_type, privileged, description,
+				secret_strategy, password_length, password_symbols, password_exclude, push_via)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, 0), $10, $11, $12)`, id, org, c.Name, c.Username, c.CredentialType, c.Privileged, c.Description,
+			c.SecretStrategy, c.Password.Length, !c.Password.NoSymbols, c.Password.Exclude, c.PushVia); err != nil {
 			return err
 		}
 		var err error
@@ -115,7 +155,8 @@ func (s *Store) CreateTemplate(ctx context.Context, org uuid.UUID, c TemplateCre
 			return err
 		}
 		return changed(ctx, tx, org, "account_template", "create", id, map[string]any{
-			"name": t.Name, "username": t.Username, "credential_type": t.CredentialType, "privileged": t.Privileged})
+			"name": t.Name, "username": t.Username, "credential_type": t.CredentialType, "privileged": t.Privileged,
+			"secret_strategy": t.SecretStrategy})
 	})
 	return t, err
 }
@@ -147,7 +188,9 @@ func (s *Store) ListTemplates(ctx context.Context, org uuid.UUID) ([]Template, e
 // UpdateTemplate changes a template. Its credential type changes only
 // while it has no secret, as for an account.
 func (s *Store) UpdateTemplate(ctx context.Context, org, id uuid.UUID, up TemplateUpdate) (Template, error) {
-	if up == (TemplateUpdate{}) || (up.CredentialType != nil && !validTemplateCredentialType(*up.CredentialType)) || (up.Status != nil && !validStatus(*up.Status)) {
+	if up == (TemplateUpdate{}) || (up.CredentialType != nil && !validTemplateCredentialType(*up.CredentialType)) || (up.Status != nil && !validStatus(*up.Status)) ||
+		(up.SecretStrategy != nil && *up.SecretStrategy != SecretShared && *up.SecretStrategy != SecretPerAsset) ||
+		(up.Password != nil && !up.Password.Valid()) || (up.PushVia != nil && !validPushVia(*up.PushVia)) {
 		return Template{}, iam.ErrInvalid
 	}
 	if up.Name != nil {
@@ -164,13 +207,43 @@ func (s *Store) UpdateTemplate(ctx context.Context, org, id uuid.UUID, up Templa
 		}
 		up.Description = &v
 	}
+	var rules PasswordRules
+	if up.Password != nil {
+		rules = *up.Password
+	}
 	var t Template
 	err := s.inOrg(ctx, org, func(tx pgx.Tx) error {
-		var current string
+		var current, strategy string
 		var hasSecret bool
-		if err := tx.QueryRow(ctx, "SELECT credential_type, secret_ref IS NOT NULL FROM account_templates WHERE org_id = $1 AND id = $2 FOR UPDATE",
-			org, id).Scan(&current, &hasSecret); err != nil {
+		if err := tx.QueryRow(ctx, "SELECT credential_type, secret_strategy, secret_ref IS NOT NULL FROM account_templates WHERE org_id = $1 AND id = $2 FOR UPDATE",
+			org, id).Scan(&current, &strategy, &hasSecret); err != nil {
 			return err
+		}
+		credentialType := current
+		if up.CredentialType != nil {
+			credentialType = *up.CredentialType
+		}
+		if up.SecretStrategy != nil {
+			strategy = *up.SecretStrategy
+		}
+		if !validStrategy(strategy, credentialType) {
+			return iam.ErrInvalid
+		}
+		// Accounts that share the template's secret cannot be handed one
+		// of their own each by a change of the template: its secret goes
+		// first, and the accounts are pushed one by one.
+		if up.SecretStrategy != nil && *up.SecretStrategy == SecretPerAsset {
+			if hasSecret {
+				return ErrHasSecret
+			}
+			var followed bool
+			if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM accounts WHERE org_id = $1 AND template_id = $2 AND secret_from_template AND secret_ref IS NOT NULL)",
+				org, id).Scan(&followed); err != nil {
+				return err
+			}
+			if followed {
+				return ErrTemplateInUse
+			}
 		}
 		if up.CredentialType != nil && current != *up.CredentialType {
 			if hasSecret {
@@ -194,9 +267,15 @@ func (s *Store) UpdateTemplate(ctx context.Context, org, id uuid.UUID, up Templa
 				privileged = COALESCE($5, privileged),
 				description = COALESCE($6, description),
 				status = COALESCE($7, status),
+				secret_strategy = COALESCE($9, secret_strategy),
+				password_length = CASE WHEN $10::boolean THEN NULLIF($11::integer, 0) ELSE password_length END,
+				password_symbols = CASE WHEN $10::boolean THEN $12 ELSE password_symbols END,
+				password_exclude = CASE WHEN $10::boolean THEN $13 ELSE password_exclude END,
+				push_via = COALESCE($14, push_via),
 				updated_at = $8
 			WHERE org_id = $1 AND id = $2`,
-			org, id, up.Name, up.CredentialType, up.Privileged, up.Description, up.Status, now()); err != nil {
+			org, id, up.Name, up.CredentialType, up.Privileged, up.Description, up.Status, now(),
+			up.SecretStrategy, up.Password != nil, rules.Length, !rules.NoSymbols, rules.Exclude, up.PushVia); err != nil {
 			return err
 		}
 		var err error
@@ -205,7 +284,8 @@ func (s *Store) UpdateTemplate(ctx context.Context, org, id uuid.UUID, up Templa
 		}
 		return changed(ctx, tx, org, "account_template", "update", id, map[string]any{"fields": fieldNames(map[string]bool{
 			"name": up.Name != nil, "credential_type": up.CredentialType != nil, "privileged": up.Privileged != nil,
-			"description": up.Description != nil, "status": up.Status != nil})})
+			"description": up.Description != nil, "status": up.Status != nil, "secret_strategy": up.SecretStrategy != nil,
+			"password_rules": up.Password != nil, "push_via": up.PushVia != nil})})
 	})
 	return t, err
 }
@@ -267,10 +347,13 @@ func (s *Store) SetTemplateSecret(ctx context.Context, v Vault, org, id uuid.UUI
 	path := TemplateSecretPath(org, id)
 	var t Template
 	err := s.vaultTx(ctx, org, func(tx pgx.Tx) error {
-		var credentialType string
-		if err := tx.QueryRow(ctx, "SELECT credential_type FROM account_templates WHERE org_id = $1 AND id = $2 FOR UPDATE", org, id).
-			Scan(&credentialType); err != nil {
+		var credentialType, strategy string
+		if err := tx.QueryRow(ctx, "SELECT credential_type, secret_strategy FROM account_templates WHERE org_id = $1 AND id = $2 FOR UPDATE", org, id).
+			Scan(&credentialType, &strategy); err != nil {
 			return err
+		}
+		if strategy != SecretShared {
+			return ErrTemplatePerAsset
 		}
 		data, err := sec.data(credentialType)
 		if err != nil {
@@ -386,6 +469,12 @@ type ApplyResult struct {
 	AssetID   uuid.UUID
 	AccountID uuid.UUID
 	Outcome   string
+	// Push: the account is made from a per-asset template and has no
+	// secret yet: one is to be generated and pushed to the asset
+	// (ADR-0154), through PushVia (uuid.Nil: the asset has no account to
+	// push through).
+	Push    bool
+	PushVia uuid.UUID
 }
 
 // MaxApplyAssets bounds one application of a template.
@@ -405,16 +494,17 @@ func (s *Store) ApplyTemplate(ctx context.Context, org, id uuid.UUID, assets, no
 	var out []ApplyResult
 	err := s.inOrg(ctx, org, func(tx pgx.Tx) error {
 		var t struct {
-			username, credentialType, description, status string
-			privileged                                    bool
-			ref                                           *string
-			at                                            *time.Time
+			username, credentialType, description, status, strategy, pushVia string
+			privileged                                                       bool
+			ref                                                              *string
+			at                                                               *time.Time
 		}
-		if err := tx.QueryRow(ctx, `SELECT username, credential_type, description, status, privileged, secret_ref, secret_updated_at
+		if err := tx.QueryRow(ctx, `SELECT username, credential_type, description, status, secret_strategy, push_via, privileged, secret_ref, secret_updated_at
 			FROM account_templates WHERE org_id = $1 AND id = $2 FOR UPDATE`, org, id).
-			Scan(&t.username, &t.credentialType, &t.description, &t.status, &t.privileged, &t.ref, &t.at); err != nil {
+			Scan(&t.username, &t.credentialType, &t.description, &t.status, &t.strategy, &t.pushVia, &t.privileged, &t.ref, &t.at); err != nil {
 			return err
 		}
+		shared := t.strategy == SecretShared
 		if t.status != iam.StatusActive {
 			return ErrTemplateDisabled
 		}
@@ -439,9 +529,9 @@ func (s *Store) ApplyTemplate(ctx context.Context, org, id uuid.UUID, assets, no
 			r := ApplyResult{AssetID: asset}
 			var existing uuid.UUID
 			var template *uuid.UUID
-			var ownSecret bool
-			err := tx.QueryRow(ctx, `SELECT id, template_id, secret_ref IS NOT NULL FROM accounts
-				WHERE org_id = $1 AND asset_id = $2 AND username = $3 FOR UPDATE`, org, asset, t.username).Scan(&existing, &template, &ownSecret)
+			var ownSecret, service bool
+			err := tx.QueryRow(ctx, `SELECT id, template_id, secret_ref IS NOT NULL, service_account FROM accounts
+				WHERE org_id = $1 AND asset_id = $2 AND username = $3 FOR UPDATE`, org, asset, t.username).Scan(&existing, &template, &ownSecret, &service)
 			switch {
 			case errors.Is(err, pgx.ErrNoRows):
 				a, err := CreateAccountTx(ctx, tx, org, asset, AccountCreate{
@@ -449,29 +539,46 @@ func (s *Store) ApplyTemplate(ctx context.Context, org, id uuid.UUID, assets, no
 				if err != nil {
 					return err
 				}
-				if _, err := tx.Exec(ctx, `UPDATE accounts SET template_id = $3, secret_from_template = true,
-						secret_ref = $4, secret_updated_at = $5 WHERE org_id = $1 AND id = $2`, org, a.ID, id, t.ref, t.at); err != nil {
+				if shared {
+					_, err = tx.Exec(ctx, `UPDATE accounts SET template_id = $3, secret_from_template = true,
+						secret_ref = $4, secret_updated_at = $5 WHERE org_id = $1 AND id = $2`, org, a.ID, id, t.ref, t.at)
+				} else {
+					_, err = tx.Exec(ctx, `UPDATE accounts SET template_id = $3 WHERE org_id = $1 AND id = $2`, org, a.ID, id)
+				}
+				if err != nil {
 					return err
 				}
-				r.AccountID, r.Outcome = a.ID, ApplyCreated
+				r.AccountID, r.Outcome, r.Push = a.ID, ApplyCreated, !shared
 			case err != nil:
 				return err
+			case service:
+				// A service account is BastionOS's own (ADR-0153): never
+				// made from a template.
+				r.AccountID, r.Outcome = existing, ApplyConflict
 			case template != nil && *template == id:
-				r.AccountID, r.Outcome = existing, ApplyAlready
+				// One still without a secret is pushed again: a push that
+				// failed is retried by applying the template once more.
+				r.AccountID, r.Outcome, r.Push = existing, ApplyAlready, !shared && !ownSecret
 			case template != nil:
 				r.AccountID, r.Outcome = existing, ApplyConflict
 			default:
 				// An account made by hand keeps its own secret; without one
-				// it takes the template's, if its type matches.
+				// it takes the template's, if its type matches, or gets one
+				// pushed for a per-asset template.
 				if _, err := tx.Exec(ctx, `UPDATE accounts SET template_id = $3,
-						secret_from_template = (secret_ref IS NULL AND credential_type = $4),
-						secret_ref = CASE WHEN secret_ref IS NULL AND credential_type = $4 THEN $5 ELSE secret_ref END,
-						secret_updated_at = CASE WHEN secret_ref IS NULL AND credential_type = $4 THEN $6 ELSE secret_updated_at END,
+						secret_from_template = ($8 AND secret_ref IS NULL AND credential_type = $4),
+						secret_ref = CASE WHEN $8 AND secret_ref IS NULL AND credential_type = $4 THEN $5 ELSE secret_ref END,
+						secret_updated_at = CASE WHEN $8 AND secret_ref IS NULL AND credential_type = $4 THEN $6 ELSE secret_updated_at END,
 						updated_at = $7
-					WHERE org_id = $1 AND id = $2`, org, existing, id, t.credentialType, t.ref, t.at, at); err != nil {
+					WHERE org_id = $1 AND id = $2`, org, existing, id, t.credentialType, t.ref, t.at, at, shared); err != nil {
 					return err
 				}
-				r.AccountID, r.Outcome = existing, ApplyLinked
+				r.AccountID, r.Outcome, r.Push = existing, ApplyLinked, !shared && !ownSecret
+			}
+			if r.Push {
+				if r.PushVia, err = templatePushVia(ctx, tx, org, asset, r.AccountID, t.pushVia); err != nil {
+					return err
+				}
 			}
 			out = append(out, r)
 		}
@@ -484,6 +591,42 @@ func (s *Store) ApplyTemplate(ctx context.Context, org, id uuid.UUID, assets, no
 			"already": counts[ApplyAlready], "conflicts": counts[ApplyConflict]})
 	})
 	return out, err
+}
+
+// templatePushVia returns the account of asset a template's push goes
+// through (ADR-0154): an active, privileged password or SSH key account
+// with a stored secret, or a certificate account (ADR-0120), other than
+// the one pushed to; the one named username when given, else the asset's
+// service account (ADR-0153), else root, then by username. uuid.Nil when
+// the asset has none.
+func templatePushVia(ctx context.Context, tx pgx.Tx, org, asset, account uuid.UUID, username string) (uuid.UUID, error) {
+	var via uuid.UUID
+	err := tx.QueryRow(ctx, `SELECT id FROM accounts
+		WHERE org_id = $1 AND asset_id = $2 AND id <> $3 AND status = 'active' AND privileged
+			AND ((credential_type IN ('password', 'ssh_key') AND secret_ref IS NOT NULL) OR credential_type = 'certificate')
+			AND ($4 = '' OR username = $4)
+		ORDER BY NOT service_account, username <> 'root', username, id LIMIT 1`, org, asset, account, username).Scan(&via)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, nil
+	}
+	return via, err
+}
+
+// validStrategy reports whether strategy is known and fits credentialType:
+// a per-asset template generates passwords or SSH keys only.
+func validStrategy(strategy, credentialType string) bool {
+	switch strategy {
+	case SecretShared:
+		return true
+	case SecretPerAsset:
+		return credentialType == CredentialPassword || credentialType == CredentialSSHKey
+	}
+	return false
+}
+
+// validPushVia reports whether a push_via username is empty or a username.
+func validPushVia(username string) bool {
+	return username == "" || validUsername(username)
 }
 
 // AccountFilter narrows ListOrgAccounts.

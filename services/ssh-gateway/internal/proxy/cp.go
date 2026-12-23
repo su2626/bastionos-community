@@ -115,6 +115,9 @@ type Grant struct {
 	// tried (ADR-0034). A connection whose policies cannot be compiled is
 	// refused.
 	CommandPolicies []cmdpolicy.Rule `json:"command_policies,omitempty"`
+	// Clipboard is what the clipboard policies decide for a remote
+	// desktop (ADR-0160); nil: the clipboard follows the actions.
+	Clipboard *Clipboard `json:"clipboard,omitempty"`
 	// Jump is the zone's jump host the target is reached through
 	// (ADR-0040); nil when the gateway reaches it directly.
 	Jump *Jump `json:"jump,omitempty"`
@@ -150,6 +153,9 @@ type PushAccount struct {
 	CredentialType string `json:"credential_type"`
 	// Create: create the account on the target when it does not exist.
 	Create bool `json:"create,omitempty"`
+	// ServiceAccount: the account is a service account (ADR-0153): it is
+	// granted sudo on the target, by a file in /etc/sudoers.d.
+	ServiceAccount bool `json:"service_account,omitempty"`
 }
 
 // Jump is a zone's jump host: the gateway signs in on it as the jump
@@ -172,6 +178,85 @@ type Jump struct {
 
 // May reports whether the grant allows action.
 func (g Grant) May(action string) bool { return slices.Contains(g.Actions, action) }
+
+// ClipboardOp is what the clipboard policies decide for one operation
+// (ADR-0160).
+type ClipboardOp struct {
+	Decided  bool  `json:"decided"`
+	Allowed  bool  `json:"allowed"`
+	MaxChars int   `json:"max_chars,omitempty"`
+	MaxBytes int64 `json:"max_bytes,omitempty"`
+}
+
+// Clipboard is what the clipboard policies decide for a remote desktop:
+// copy is from the desktop to the user, paste from the user to it.
+type Clipboard struct {
+	Copy  ClipboardOp `json:"copy"`
+	Paste ClipboardOp `json:"paste"`
+}
+
+// MayCopy reports whether text copied on the desktop may reach the user:
+// as a clipboard policy decides, else with the download action.
+func (g Grant) MayCopy() bool {
+	if g.Clipboard != nil && g.Clipboard.Copy.Decided {
+		return g.Clipboard.Copy.Allowed
+	}
+	return g.May("download")
+}
+
+// MayPaste reports whether the user's text may be pasted on the desktop:
+// as a clipboard policy decides, else with the upload action.
+func (g Grant) MayPaste() bool {
+	if g.Clipboard != nil && g.Clipboard.Paste.Decided {
+		return g.Clipboard.Paste.Allowed
+	}
+	return g.May("upload")
+}
+
+// desktopActions are the actions the browser is told a desktop has. It
+// uses upload and download only for the clipboard, so they say what a
+// clipboard policy decided.
+func (g Grant) desktopActions() []string {
+	out := []string{}
+	for _, a := range g.Actions {
+		if a != "upload" && a != "download" {
+			out = append(out, a)
+		}
+	}
+	if g.MayCopy() {
+		out = append(out, "download")
+	}
+	if g.MayPaste() {
+		out = append(out, "upload")
+	}
+	return out
+}
+
+// MayDownload reports whether files of the exchange drive may reach the
+// user: with the download action, unless a clipboard policy refuses the
+// copy. A policy never gives files the access does not.
+func (g Grant) MayDownload() bool { return g.May("download") && g.MayCopy() }
+
+// MayUpload reports the same of the user's files: with the upload action,
+// unless a clipboard policy refuses the paste.
+func (g Grant) MayUpload() bool { return g.May("upload") && g.MayPaste() }
+
+// ClipLimits are the most characters of a copy and of a paste, and the
+// largest file downloaded and uploaded through the exchange drive, that
+// the clipboard policies set; 0 for the gateway's own limits.
+func (g Grant) ClipLimits() (copyChars, pasteChars int, downBytes, upBytes int64) {
+	if g.Clipboard == nil {
+		return 0, 0, 0, 0
+	}
+	c, p := g.Clipboard.Copy, g.Clipboard.Paste
+	if c.Decided && c.Allowed {
+		copyChars, downBytes = c.MaxChars, c.MaxBytes
+	}
+	if p.Decided && p.Allowed {
+		pasteChars, upBytes = p.MaxChars, p.MaxBytes
+	}
+	return copyChars, pasteChars, downBytes, upBytes
+}
 
 // APIError is a refusal of the control plane.
 type APIError struct {

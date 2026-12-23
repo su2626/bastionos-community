@@ -352,3 +352,22 @@ export function useAuditEvents(org: string, limit: number, cursor?: string, enab
     placeholderData: keepPreviousData,
   });
 }
+
+type PushStatus = NonNullable<Schemas['AccountTemplateApplyResult']['items'][number]['push']>['status'];
+
+/** The pushes of an application (ADR-0154): queued, and why the others were not. */
+export function pushCounts(items: Schemas['AccountTemplateApplyResult']['items']): { queued: number; failed: number; reasons: Exclude<PushStatus, 'queued'>[] } {
+  let queued = 0;
+  let failed = 0;
+  const reasons = new Set<Exclude<PushStatus, 'queued'>>();
+  for (const it of items) {
+    const st = it.push?.status;
+    if (st === undefined) continue;
+    if (st === 'queued') queued++;
+    else {
+      failed++;
+      reasons.add(st);
+    }
+  }
+  return { queued, failed, reasons: [...reasons] };
+}

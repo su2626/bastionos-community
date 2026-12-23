@@ -78,6 +78,20 @@ type lineScreen struct {
 	aheadKeys keyLine
 	keysEnded bool // Enter ended keys: the next key starts a line
 
+	// Output may end a row while the user types (the messages of a login,
+	// a background job): what was typed so far stays in the target's
+	// input and starts the line Enter accepts. The line is then cut:
+	// whole is all of it as typed, keys what was typed since the last cut,
+	// and echoed says that the terminal displayed each part before its
+	// cut. cutLine is the line Enter accepted, when it was cut.
+	cut     bool
+	echoed  bool
+	whole   keyLine
+	cutLine string
+	// carried: the editor started a line that keys typed before it may
+	// begin; the first key typed at it tells (settleCarried).
+	carried bool
+
 	// Parser state.
 	state  int
 	params []byte
@@ -176,6 +190,14 @@ func (t *lineScreen) Input(p []byte) {
 			// echoed, as for a password): a new line is being typed.
 			t.pending, t.typing = false, false
 		}
+		if !t.editorSeen && (b == 0x03 || b == 0x1c) {
+			// Ctrl-C, Ctrl-\: the terminal drops the line being typed.
+			t.typing, t.cut = false, false
+			continue
+		}
+		if t.carried && !enter {
+			t.settleCarried()
+		}
 		if !t.typing {
 			t.typing, t.start, t.prompt = true, t.pos(), ""
 			if !t.editorSeen || t.drawn {
@@ -190,18 +212,29 @@ func (t *lineScreen) Input(p []byte) {
 				t.keys.reset()
 			}
 			t.keys.add(b)
+			if t.cut {
+				t.whole.add(b)
+			}
 		}
 		t.keysEnded = enter
 		if enter {
-			if t.editorSeen && !t.editing && !t.pending {
+			t.cutLine = ""
+			if !t.editing && !t.pending {
 				// Another program reads the line, or the target keeps it
 				// for the shell.
-				if line, ok := t.programLine(); ok {
-					t.queue(line)
-				} else {
+				line, ok := t.programLine()
+				if t.cut {
+					line, ok = t.cutProgramLine()
+					t.cutLine = line
+				}
+				switch {
+				case !ok:
 					t.blind = min(t.blind+1, maxQueued)
+				case t.editorSeen:
+					t.queue(line)
 				}
 			}
+			t.cut = false
 			t.pending, t.answered = true, false
 		}
 	}
@@ -229,16 +262,93 @@ func (t *lineScreen) resume() {
 	t.keysEnded = false
 }
 
+// cutRow notes that a row ends while the user types a line.
+func (t *lineScreen) cutRow() {
+	if !t.typing || (len(t.keys.b) == 0 && !t.keys.odd) {
+		return
+	}
+	shown, _ := t.programLine()
+	keys := t.keys.String()
+	if !t.cut {
+		t.cut, t.echoed = true, strings.HasPrefix(shown, keys)
+		t.whole = keyLine{b: slices.Clone(t.keys.b), esc: t.keys.esc, odd: t.keys.odd}
+	} else {
+		t.echoed = t.echoed && strings.Contains(shown, keys)
+	}
+	t.keysEnded = false
+}
+
+// cutProgramLine is programLine for a line that was cut: the whole line
+// when the terminal displayed it, in one piece or in each part, otherwise
+// what the line displays since the user typed after the cut. Keys that
+// were not displayed (a password) are never returned.
+func (t *lineScreen) cutProgramLine() (string, bool) {
+	if whole := t.whole.String(); whole != "" && !t.whole.odd {
+		full, last := t.text(), ""
+		if t.typing {
+			last = t.keys.String()
+		}
+		if strings.HasSuffix(full, whole) || (t.echoed && strings.HasSuffix(full, last)) {
+			return whole, true
+		}
+	}
+	if !t.typing {
+		return "", false
+	}
+	return t.programLine()
+}
+
+// settleCarried tells, when the user types at a line editor for the first
+// time, whether keys typed before it began its line: if none of them is
+// displayed at the end of the line, another program read them, and what
+// is displayed is the prompt.
+func (t *lineScreen) settleCarried() {
+	t.carried = false
+	if !t.editing || !t.drawn || t.keys.odd {
+		return
+	}
+	full, keys := t.text(), t.keys.String()
+	for i := 1; i <= len(keys); i++ {
+		if strings.HasSuffix(full, keys[:i]) {
+			return
+		}
+	}
+	t.prompt, t.start = full, t.pos()
+	t.keys.reset()
+}
+
+// Whole is all that the user typed of a line that was cut, "" when the
+// line was not.
+func (t *lineScreen) Whole() string {
+	if !t.cut {
+		return ""
+	}
+	return t.whole.String()
+}
+
 // Keys is the line being entered as the user typed it.
-func (t *lineScreen) Keys() string { return t.keys.String() }
+func (t *lineScreen) Keys() string {
+	if t.cut {
+		if line, _ := t.cutProgramLine(); line == t.whole.String() {
+			return line
+		}
+		if !t.typing {
+			return ""
+		}
+	}
+	return t.keys.String()
+}
 
 // keyLine follows the printable keys of a line.
 type keyLine struct {
 	b   []byte
 	esc int // 0, 1 after ESC, 2 inside a control sequence
+	// odd: other controls were typed (a recalled line, completion, a
+	// cursor move): the line may hold what was not typed.
+	odd bool
 }
 
-func (k *keyLine) reset() { k.b, k.esc = k.b[:0], 0 }
+func (k *keyLine) reset() { k.b, k.esc, k.odd = k.b[:0], 0, false }
 
 func (k *keyLine) add(c byte) {
 	switch k.esc {
@@ -256,7 +366,7 @@ func (k *keyLine) add(c byte) {
 	}
 	switch {
 	case c == 0x1b:
-		k.esc = 1
+		k.esc, k.odd = 1, true
 	case c == 0x7f || c == '\b':
 		for len(k.b) > 0 {
 			last := k.b[len(k.b)-1]
@@ -273,10 +383,14 @@ func (k *keyLine) add(c byte) {
 	case c >= 0x20 || c == '\t':
 		if len(k.b) < maxLineCells {
 			if c == '\t' {
-				c = ' '
+				c, k.odd = ' ', true
 			}
 			k.b = append(k.b, c)
 		}
+	case c == 0x03, c == 0x04, c == 0x1a, c == 0x1c:
+		// Ctrl-C, Ctrl-D, Ctrl-Z, Ctrl-\ add nothing to a line.
+	default:
+		k.odd = true
 	}
 }
 
@@ -432,9 +546,15 @@ func (t *lineScreen) feed() (string, bool) {
 		if t.prompt == "" {
 			line = t.textFrom(t.start)
 		}
+		if t.cutLine != "" {
+			line = t.cutLine
+		}
 		ok = line != ""
 	}
-	t.pending, t.typing = false, false
+	if !t.pending {
+		t.cutRow()
+	}
+	t.pending, t.typing, t.cutLine = false, false, ""
 	t.clear()
 	t.resume()
 	return line, ok
@@ -448,6 +568,7 @@ func (t *lineScreen) accept() (string, bool) {
 	t.editing = false
 	defer func() {
 		t.pending, t.typing, t.drawn = false, false, false
+		t.cut, t.carried = false, false
 		t.resume()
 	}()
 	if !t.pending || !t.typing {
@@ -487,7 +608,10 @@ func (t *lineScreen) editorLine() (string, bool) {
 	if prompt == "" || !strings.HasPrefix(full, prompt) {
 		prompt = t.lastPrompt
 	}
-	guessed := t.prompt == "" && !strings.HasPrefix(full, prompt)
+	guessed := t.prompt == "" && (prompt == "" || !strings.HasPrefix(full, prompt))
+	if keys := t.keys.String(); guessed && t.typing && !t.keys.odd && keys != "" && strings.HasSuffix(full, keys) {
+		return keys, false // the prompt is what precedes the keys
+	}
 	return strings.TrimSpace(strings.TrimPrefix(full, prompt)), guessed
 }
 
@@ -519,7 +643,7 @@ func (t *lineScreen) Guessed() bool {
 }
 
 func (t *lineScreen) candidate() (string, bool, bool) {
-	if t.alt || t.inPaste || !t.typing || t.ahead {
+	if t.alt || t.inPaste || (!t.typing && !t.cut) || t.ahead {
 		return "", false, false
 	}
 	if t.editorSeen {
@@ -533,6 +657,9 @@ func (t *lineScreen) candidate() (string, bool, bool) {
 		return "", false, false // Enter was pressed and the line has not ended
 	}
 	line, ok := t.programLine()
+	if t.cut {
+		line, ok = t.cutProgramLine()
+	}
 	return line, ok, false
 }
 
@@ -541,8 +668,11 @@ func (t *lineScreen) candidate() (string, bool, bool) {
 // it, or the target keeps it and the shell reads it once the program
 // ends. Command policies check it too.
 func (t *lineScreen) Typeahead() (string, bool) {
-	if t.alt || t.inPaste || !t.typing || t.ahead || !t.editorSeen || t.editing || t.pending {
+	if t.alt || t.inPaste || (!t.typing && !t.cut) || t.ahead || !t.editorSeen || t.editing || t.pending {
 		return "", false
+	}
+	if t.cut {
+		return t.cutProgramLine()
 	}
 	return t.programLine()
 }
@@ -554,7 +684,7 @@ func (t *lineScreen) Typeahead() (string, bool) {
 // it, and nothing tells a command from a password. Command policies
 // check it; being very often a password, it is never recorded.
 func (t *lineScreen) Unechoed() (keys string, prompt, ok bool) {
-	if t.alt || t.inPaste || !t.typing || t.ahead || t.keysEnded {
+	if t.alt || t.inPaste || (!t.typing && !t.cut) || t.ahead || t.keysEnded {
 		return "", false, false
 	}
 	if _, shown, _ := t.candidate(); shown {
@@ -564,6 +694,9 @@ func (t *lineScreen) Unechoed() (keys string, prompt, ok bool) {
 		return "", false, false
 	}
 	keys = t.keys.String()
+	if t.cut {
+		keys = t.whole.String()
+	}
 	return keys, t.editorSeen && t.editing, keys != ""
 }
 
@@ -576,6 +709,7 @@ func (t *lineScreen) Editing() bool { return t.editorSeen && t.editing }
 func (t *lineScreen) Drop() {
 	t.typing, t.pending = false, false
 	t.ahead, t.aheadEnter = false, false
+	t.cut, t.carried = false, false
 }
 
 // Editor reports whether a line editor with bracketed paste was seen.
@@ -693,7 +827,12 @@ func (t *lineScreen) csi(final byte) (string, bool) {
 				// Keys typed while no editor read, without Enter, are
 				// still in the target's input: the editor reads them as
 				// the start of its line, after a prompt displayed later.
+				if t.cut {
+					t.keys, t.whole = t.whole, keyLine{}
+					t.typing, t.cut = true, false
+				}
 				keep := t.typing && !t.pending
+				t.carried = keep
 				t.editorSeen, t.editing, t.drawn = true, true, false
 				t.pending, t.typing = false, keep
 				if keep {

@@ -50,8 +50,10 @@ func fromAPIPolicy(b apigen.AccessPolicyInput) (access.Input, bool) {
 		Name: b.Name, Description: deref(b.Description), Effect: string(b.Effect), TimeZone: deref(b.TimeZone),
 		Users: ids(b.Subjects.Users), Groups: ids(b.Subjects.Groups),
 		Nodes: ids(b.Targets.Nodes), Assets: ids(b.Targets.Assets), Accounts: ids(b.Targets.Accounts),
-		Protocols: deref(b.Protocols), SourceCIDRs: deref(b.SourceCidrs),
+		Protocols: deref(b.Protocols), SourceCIDRs: deref(b.SourceCidrs), SourceRanges: deref(b.SourceRanges),
 		ValidFrom: b.ValidFrom, ValidUntil: b.ValidUntil,
+		Priority: deref(b.Priority), AllUsers: deref(b.AllUsers), UserFilter: fromAPIFilter(b.UserFilter),
+		AllAssets: deref(b.AllAssets), AssetFilter: fromAPIFilter(b.AssetFilter), AccountNames: deref(b.AccountNames),
 	}
 	// Absent actions take the effect's default; an empty list is refused,
 	// so that "nothing checked" never silently becomes the default.
@@ -98,6 +100,12 @@ func toAPIPolicy(p access.Policy) apigen.AccessPolicy {
 		Protocols: p.Protocols, SourceCidrs: cidrStrings(p.SourceCIDRs), TimeZone: p.TimeZone,
 		ValidFrom: p.ValidFrom, ValidUntil: p.ValidUntil, Schedule: []apigen.ScheduleWindow{},
 		Actions: policyActions(p.Actions), CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
+		Priority: p.Priority, AllUsers: p.AllUsers, UserFilter: toAPIFilter(p.UserFilter),
+		AllAssets: p.AllAssets, AssetFilter: toAPIFilter(p.AssetFilter), AccountNames: names(p.AccountNames),
+		SourceRanges: access.RangeStrings(p.SourceRanges),
+	}
+	if out.Priority == 0 {
+		out.Priority = access.DefaultPriority
 	}
 	if p.ManagedBy != "" {
 		out.ManagedBy, out.Reference = &p.ManagedBy, &p.Reference

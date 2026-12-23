@@ -23,7 +23,11 @@ const cards = {
   protocols: ['postgresql'],
   subjects: { users: [], groups: [support.id] },
   everyone: false,
+  user_filter: [],
   targets: { nodes: [], assets: [], accounts: [] },
+  asset_filter: [],
+  account_names: [],
+  mask_text: '******',
   version: 2,
   created_at: ts,
   updated_at: ts,
@@ -100,9 +104,13 @@ describe('masking policies', () => {
       method: 'partial',
       keep_start: 3,
       keep_end: 2,
+      mask_text: '******',
       protocols: ['sqlserver'],
       subjects: { users: [], groups: [] },
+      user_filter: [],
       targets: { nodes: [], assets: [], accounts: [] },
+      asset_filter: [],
+      account_names: [],
     });
   });
 

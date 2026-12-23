@@ -32,7 +32,8 @@ import (
 // account itself is never locked: the wait ends by itself, and sign-in by
 // security key or single sign-on is not held. A password set after the
 // last failure (an administrator's reset, controlplane admin set-password)
-// ends the wait.
+// ends the wait. Wrong second-factor codes are held the same way, by user
+// (Service.BeginCode).
 const (
 	slowdownForget = time.Hour
 	slowdownKeys   = 100_000
@@ -40,6 +41,7 @@ const (
 
 type slowEntry struct {
 	n     int
+	busy  int // attempts being checked now (admit)
 	last  time.Time
 	until time.Time // attempts refused before (block)
 }
@@ -68,7 +70,7 @@ func (d *slowdown) fail(key string, now time.Time, step, max time.Duration) time
 		d.m = map[string]*slowEntry{}
 	}
 	e := d.m[key]
-	if e != nil && now.Sub(e.last) >= slowdownForget {
+	if e != nil && e.busy == 0 && now.Sub(e.last) >= slowdownForget {
 		e = nil
 	}
 	if e == nil {
@@ -120,16 +122,68 @@ func (d *slowdown) blocked(key string, now time.Time) (time.Duration, time.Time)
 	return e.until.Sub(now), e.last
 }
 
+// admit reports whether an attempt of key may be checked now, and holds its
+// place until release: 0 when it may, otherwise how long it is refused.
+// Attempts checked at the same moment count as if they had failed, so that
+// sending many at once gives no more of them than one after the other:
+// after failures at most before the wait, one at a time once it is over.
+// after 0 always admits.
+func (d *slowdown) admit(key string, now time.Time, after int) time.Duration {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.m == nil {
+		d.m = map[string]*slowEntry{}
+	}
+	e := d.m[key]
+	if e != nil && e.busy == 0 && now.Sub(e.last) >= slowdownForget {
+		e = nil
+	}
+	if e == nil {
+		e = &slowEntry{last: now}
+		d.m[key] = e
+	}
+	if after > 0 {
+		if now.Before(e.until) {
+			return e.until.Sub(now)
+		}
+		if e.busy > 0 && e.n+e.busy >= after {
+			return time.Second
+		}
+	}
+	e.busy++
+	return 0
+}
+
+// release ends an attempt admitted by admit, once its failure is counted.
+func (d *slowdown) release(key string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	e := d.m[key]
+	if e == nil {
+		return
+	}
+	if e.busy > 0 {
+		e.busy--
+	}
+	if e.busy == 0 && e.n == 0 {
+		delete(d.m, key)
+	}
+}
+
 // reset forgets the failures under key after a successful sign-in.
 func (d *slowdown) reset(key string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if e := d.m[key]; e != nil && e.busy > 0 {
+		*e = slowEntry{busy: e.busy, last: e.last} // released later
+		return
+	}
 	delete(d.m, key)
 }
 
 func (d *slowdown) sweep(now time.Time) {
 	for k, e := range d.m {
-		if now.Sub(e.last) >= slowdownForget {
+		if e.busy == 0 && now.Sub(e.last) >= slowdownForget {
 			delete(d.m, k)
 		}
 	}

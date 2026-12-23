@@ -278,6 +278,9 @@ controlplane:
   # the redirect URI of single sign-on is <publicURL>/api/v1/auth/sso/callback
   # (ADR-0031). Empty: single sign-on is off.
   publicURL: ""
+  # ConfigMap (key ca.crt) with the authority of an SMTP relay whose
+  # certificate is private (ADR-0157), added to the system's roots.
+  smtpCAConfigMap: ""
   # Tell administrators that a newer release is out (ADR-0107): twice a
   # day the control plane reads BASTION_LATEST of the public installer
   # (https://, nothing about the installation in the request). false for a

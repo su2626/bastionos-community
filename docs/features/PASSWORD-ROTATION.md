@@ -27,7 +27,7 @@ Not through an external access portal. A gateway of a previous version refuses i
 
 | Operation | |
 |---|---|
-| `POST /orgs/{orgId}/accounts/{accountId}/rotations` (`{"length": 16..64}`, default 24) | begins a rotation: `201` with the rotation (`pending`) and a single-use ticket (30 s); `403 ACCESS_DENIED` without access to connect; `409 ROTATION_IN_PROGRESS`, `409 NOT_ROTATABLE` (not an active password account with a stored password); `503 SECRETS_UNAVAILABLE` |
+| `POST /orgs/{orgId}/accounts/{accountId}/rotations` (`{"length": 16..64}`; absent, the length of the account's template, else 24, ADR-0154) | begins a rotation: `201` with the rotation (`pending`) and a single-use ticket (30 s); `403 ACCESS_DENIED` without access to connect; `409 ROTATION_IN_PROGRESS`, `409 NOT_ROTATABLE` (not an active password account with a stored password); `503 SECRETS_UNAVAILABLE` |
 | `GET …/rotations` | the 20 latest, newest first |
 | `POST …/rotations/{rotationId}/resolve` (`{"password": "new" \| "old"}`) | which password the target holds after an `uncertain` rotation; `409 ROTATION_STATE` otherwise |
 
@@ -257,3 +257,37 @@ The method follows the asset's platform:
   authentication database.
 - Schedules: `systems` (`unix`, `windows`, `database`), `[unix]` for those
   saved before; a new schedule in the console ticks all three.
+
+## 12. Service accounts (ADR-0153)
+
+A **service account** is the account BastionOS keeps on an asset to set
+the secrets of its other accounts. Mark it on the account (**service
+account**, in the asset's accounts): privileged, one per asset. On a
+server that trusts the organization's SSH authority it signs in with a
+certificate OpenBao signs for each connection (type certificate,
+ADR-0120): nothing stored, nothing to rotate. Elsewhere it has a password
+or an SSH key of its own, in OpenBao like any account's.
+
+- Nobody opens it: every access decision refuses it, whatever the
+  policies say, and My access never lists it.
+- A rotation through it is decided for the account it changes (`connect`
+  on that account and `secrets:write`); its own rotation needs
+  `secrets:write` only.
+- When a person stores its password or key, BastionOS rotates it at once
+  by the account itself, so the one typed is not the one in use.
+- The rotation panel offers it first in **through**; Secrets Autopilot
+  schedules push through the service account of each asset that has one.
+- **Installing it**: declare it on the asset (username, key or password,
+  service account), then push to it through root or another privileged
+  account with **create the account on the target**: the gateway creates
+  it, writes `/etc/sudoers.d/bastionos-<name>` (sudo without a password),
+  then sets its secret. Or prepare it on the server by other means and
+  only declare it: always the case of a certificate service account (the
+  account, its sudoers line and `TrustedUserCAKeys`).
+
+Acceptance: `TestServiceAccount` (creation rules, My access, ticket
+refused, push decided for the changed account, its own rotation without
+any policy, catalog, installation through root, push through a
+certificate service account); the sudoers script was
+run against a host with `visudo`.
+

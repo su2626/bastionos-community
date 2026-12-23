@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Lefeuvre IT Systems
 
 import { Fragment, useMemo, useState, type SyntheticEvent } from 'react';
+import { FilterEditor } from '../components/FilterEditor';
+import { filterComplete, filterSummary, splitValues, type AttributeFilter } from '../lib/attrFilter';
 import { ErrorLine, Loading, StatusLabel } from '../components/ui';
 import { useT } from '../lib/i18n';
 import { useSession } from '../lib/session';
@@ -51,6 +53,12 @@ function MaskingPolicyEditor({ org, policy, labels, onDone }: { org: string; pol
   const [assets, setAssets] = useState<string[]>(policy?.targets.assets ?? []);
   const [accounts, setAccounts] = useState<string[]>(policy?.targets.accounts ?? []);
   const [pendingAccount, setPendingAccount] = useState<string | undefined>();
+  const [maskText, setMaskText] = useState(policy?.mask_text ?? '******');
+  const [byUser, setByUser] = useState((policy?.user_filter.length ?? 0) > 0);
+  const [userFilter, setUserFilter] = useState<AttributeFilter>(policy?.user_filter ?? []);
+  const [byAsset, setByAsset] = useState((policy?.asset_filter.length ?? 0) > 0);
+  const [assetFilter, setAssetFilter] = useState<AttributeFilter>(policy?.asset_filter ?? []);
+  const [accountNames, setAccountNames] = useState((policy?.account_names ?? []).join(', '));
   const [confirming, setConfirming] = useState(false);
   const busy = save.isPending || del.isPending;
   const list = splitColumns(columns);
@@ -60,7 +68,12 @@ function MaskingPolicyEditor({ org, policy, labels, onDone }: { org: string; pol
   const ke = Number(keepEnd);
   const keepValid = !partial || (Number.isInteger(ks) && Number.isInteger(ke) && ks >= 0 && ke >= 0 && ks <= 16 && ke <= 16 && ks + ke > 0);
   const onlyWildcards = list.some((c) => c.replace(/[*?]/g, '') === '');
-  const valid = list.length > 0 && list.length <= 50 && !onlyWildcards && Number.isInteger(prio) && prio >= 1 && prio <= 1000 && keepValid;
+  // Any printable text of 1 to 32 characters, as the gateway accepts it.
+  // eslint-disable-next-line no-control-regex
+  const textValid = /^[^\u0000-\u001f\u007f]{1,32}$/u.test(maskText);
+  const filtersValid = (!byUser || (userFilter.length > 0 && filterComplete(userFilter))) && (!byAsset || (assetFilter.length > 0 && filterComplete(assetFilter)));
+  const valid =
+    list.length > 0 && list.length <= 50 && !onlyWildcards && Number.isInteger(prio) && prio >= 1 && prio <= 1000 && keepValid && textValid && filtersValid;
   const shownSample = sample || SAMPLES[method];
 
   const submit = (e: SyntheticEvent) => {
@@ -75,9 +88,13 @@ function MaskingPolicyEditor({ org, policy, labels, onDone }: { org: string; pol
       columns: list,
       method,
       ...(partial ? { keep_start: ks, keep_end: ke } : {}),
+      ...(method !== 'hash' ? { mask_text: maskText } : {}),
       protocols: protocols as MaskingProtocol[],
-      subjects: { users, groups },
-      targets: { nodes, assets, accounts },
+      subjects: byUser ? { users: [], groups: [] } : { users, groups },
+      user_filter: byUser ? userFilter : [],
+      targets: byAsset ? { nodes: [], assets: [], accounts: [] } : { nodes, assets, accounts },
+      asset_filter: byAsset ? assetFilter : [],
+      account_names: splitValues(accountNames),
     };
     save.mutate({ ...(policy ? { id: policy.id } : {}), body }, { onSuccess: onDone });
   };
@@ -164,13 +181,21 @@ function MaskingPolicyEditor({ org, policy, labels, onDone }: { org: string; pol
           {!keepValid && <p className="full f bad">{t('mpol.keepInvalid')}</p>}
         </>
       )}
+      {method !== 'hash' && (
+        <>
+          <label htmlFor="mpol-text" className="d">
+            {t('mpol.maskText')}
+          </label>
+          <input id="mpol-text" className="box mono hm" maxLength={32} spellCheck={false} value={maskText} onChange={(e) => { setMaskText(e.target.value); }} />
+        </>
+      )}
       <label htmlFor="mpol-sample" className="d">
         {t('mpol.preview')}
       </label>
       <span>
         <input id="mpol-sample" className="box mono" spellCheck={false} placeholder={SAMPLES[method]} value={sample} onChange={(e) => { setSample(e.target.value); }} />
         <span className="f"> → </span>
-        <code aria-live="polite">{keepValid ? maskPreview(method, shownSample, ks, ke) : '…'}</code>
+        <code aria-live="polite">{keepValid ? maskPreview(method, shownSample, ks, ke, maskText) : '…'}</code>
       </span>
 
       <span className="d">{t('policies.protocols')}</span>
@@ -187,12 +212,36 @@ function MaskingPolicyEditor({ org, policy, labels, onDone }: { org: string; pol
       <div className="full sec">
         <b>{t('policies.who')}</b> <span className="f">{t('cpol.whoNote')}</span>
       </div>
-      <Picker id="mpol-users" label={t('policies.users')} options={labels.users} value={users} onChange={setUsers} labelOf={labels.label} />
-      <Picker id="mpol-groups" label={t('policies.groups')} options={labels.groups} value={groups} onChange={setGroups} labelOf={labels.label} />
+      <span />
+      <label className="check">
+        <input type="checkbox" checked={byUser} onChange={(e) => { setByUser(e.target.checked); }} />
+        {t('who.byFilter')}
+      </label>
+      {byUser ? (
+        <div className="full">
+          <FilterEditor id="mpol-user-filter" kind="user" value={userFilter} onChange={setUserFilter} />
+        </div>
+      ) : (
+        <>
+          <Picker id="mpol-users" label={t('policies.users')} options={labels.users} value={users} onChange={setUsers} labelOf={labels.label} />
+          <Picker id="mpol-groups" label={t('policies.groups')} options={labels.groups} value={groups} onChange={setGroups} labelOf={labels.label} />
+        </>
+      )}
 
       <div className="full sec">
         <b>{t('policies.what')}</b> <span className="f">{t('mpol.whatNote')}</span>
       </div>
+      <span />
+      <label className="check">
+        <input type="checkbox" checked={byAsset} onChange={(e) => { setByAsset(e.target.checked); }} />
+        {t('what.byFilter')}
+      </label>
+      {byAsset ? (
+        <div className="full">
+          <FilterEditor id="mpol-asset-filter" kind="asset" value={assetFilter} onChange={setAssetFilter} />
+        </div>
+      ) : (
+        <>
       <Picker id="mpol-nodes" label={t('policies.nodes')} options={labels.nodes} value={nodes} onChange={setNodes} labelOf={labels.label} />
       <Picker id="mpol-assets" label={t('policies.assets')} options={labels.assets} value={assets} onChange={setAssets} labelOf={labels.label} />
       <span className="d">{t('policies.accounts')}</span>
@@ -223,6 +272,13 @@ function MaskingPolicyEditor({ org, policy, labels, onDone }: { org: string; pol
           + {t('policies.addAccount')}
         </button>
       </span>
+
+        </>
+      )}
+      <label htmlFor="mpol-names" className="d">
+        {t('pol.accountNames')}
+      </label>
+      <input id="mpol-names" className="box" maxLength={2000} spellCheck={false} placeholder="postgres, sa" value={accountNames} onChange={(e) => { setAccountNames(e.target.value); }} />
 
       {save.isError && (
         <div className="full">
@@ -351,9 +407,16 @@ export function MaskingPoliciesPage() {
                     {p.protocols.length > 0 && <div className="f">{p.protocols.join(' ')}</div>}
                   </td>
                   <td>{methodLabel(t, p)}</td>
-                  <td>{[...list(p.subjects.users), ...list(p.subjects.groups).map((g) => `@${g}`)].join(', ') || <span className="f">{t(p.everyone ? 'cpol.everyone' : 'cpol.nobody')}</span>}</td>
+                  <td>
+                    {(p.user_filter.length > 0 ? filterSummary(p.user_filter, t) : [...list(p.subjects.users), ...list(p.subjects.groups).map((g) => `@${g}`)].join(', ')) || (
+                      <span className="f">{t(p.everyone ? 'cpol.everyone' : 'cpol.nobody')}</span>
+                    )}
+                  </td>
                   <td className="tag">
-                    {[...list(p.targets.nodes).map((n) => `${n}/`), ...list(p.targets.assets), ...list(p.targets.accounts)].join(', ') || (
+                    {[
+                      ...(p.asset_filter.length > 0 ? [filterSummary(p.asset_filter, t)] : [...list(p.targets.nodes).map((n) => `${n}/`), ...list(p.targets.assets), ...list(p.targets.accounts)]),
+                      ...(p.account_names.length > 0 ? [t('pol.sumAccounts', { names: p.account_names.join(', ') })] : []),
+                    ].join(', ') || (
                       <span className="f">{t('mpol.everywhere')}</span>
                     )}
                   </td>

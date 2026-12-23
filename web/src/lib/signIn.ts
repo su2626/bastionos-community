@@ -16,9 +16,10 @@ export type SignInRuleAction = Schemas['SignInRuleAction'];
 export type SignInClient = Schemas['SignInClient'];
 export type SignInReview = Schemas['SignInReview'];
 export type SignInRuleDecision = Schemas['SignInRuleDecision'];
-export type SignInView = 'to_review' | 'mine' | 'all';
+export type SignInView = 'to_review' | 'mine' | 'notices' | 'all';
+export type SignInReviewStatus = Schemas['SignInReviewStatus'];
 
-export const SIGN_IN_ACTIONS: readonly SignInRuleAction[] = ['allow', 'deny', 'review'];
+export const SIGN_IN_ACTIONS: readonly SignInRuleAction[] = ['allow', 'deny', 'review', 'notify'];
 export const SIGN_IN_CLIENTS: readonly SignInClient[] = ['console', 'ssh'];
 
 const rulesKey = ['installation', 'sign-in-rules'] as const;
@@ -69,7 +70,7 @@ export function useMySignInReview(enabled: boolean) {
 const PAGE = 50;
 
 /** Sign-in reviews of one view, newest first. */
-export function useSignInReviews(view: SignInView, status: Schemas['CommandReviewStatus'] | '', enabled = true) {
+export function useSignInReviews(view: SignInView, status: SignInReviewStatus | '', enabled = true) {
   return useInfiniteQuery({
     queryKey: ['sign-in-reviews', view, status],
     queryFn: ({ signal, pageParam }) =>

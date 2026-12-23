@@ -62,14 +62,36 @@ func TestEditionPayloads(t *testing.T) {
 		}
 	}
 	for name, p := range map[string]Payload{
-		"basic over its cap": func() Payload { p := editionPayload(EditionBasic); p.MaxAssets = 51; return p }(),
-		"standard unlimited": func() Payload { p := editionPayload(EditionStandard); p.MaxAssets = 0; return p }(),
-		"ultimate capped":    func() Payload { p := editionPayload(EditionUltimate); p.MaxAssets = 10; return p }(),
-		"unbound":            func() Payload { p := editionPayload(EditionStandard); p.InstanceBinding = ""; return p }(),
-		"legacy capped":      func() Payload { p := proPayload(); p.MaxAssets = 50; return p }(),
+		"negative cap":  func() Payload { p := editionPayload(EditionBasic); p.MaxAssets = -1; return p }(),
+		"cap too large": func() Payload { p := editionPayload(EditionStandard); p.MaxAssets = MaxAssetsCap + 1; return p }(),
+		"community capped": func() Payload {
+			p := editionPayload(EditionBasic)
+			p.Edition, p.InstanceBinding, p.MaxAssets = EditionCommunity, "", 10
+			return p
+		}(),
+		"unbound":       func() Payload { p := editionPayload(EditionStandard); p.InstanceBinding = ""; return p }(),
+		"legacy capped": func() Payload { p := proPayload(); p.MaxAssets = 50; return p }(),
 	} {
 		if err := p.Validate(); !errors.Is(err, ErrInvalidPayload) {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// TestChosenAssetCap: a Basic, Standard or Ultimate license may sign a cap
+// other than its edition's (ADR-0159).
+func TestChosenAssetCap(t *testing.T) {
+	for _, c := range []struct {
+		e   Edition
+		cap int
+	}{{EditionBasic, 51}, {EditionBasic, 0}, {EditionStandard, 0}, {EditionStandard, 1200}, {EditionUltimate, 10}, {EditionUltimate, MaxAssetsCap}} {
+		p := editionPayload(c.e)
+		p.MaxAssets = c.cap
+		if err := p.Validate(); err != nil {
+			t.Errorf("%s %d: %v", c.e, c.cap, err)
+		}
+		if p.AssetCap() != c.cap {
+			t.Errorf("%s %d: AssetCap %d", c.e, c.cap, p.AssetCap())
 		}
 	}
 }

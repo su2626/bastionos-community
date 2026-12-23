@@ -30,3 +30,17 @@ func sshAlgorithms() ssh.Config {
 		MACs: []string{ssh.HMACSHA256ETM, ssh.HMACSHA512ETM},
 	}
 }
+
+// userKeyAlgorithms is what the user's own key may sign with (ADR-0161):
+// never SHA-1 (ssh-rsa) nor DSA. ECDSA stays, unlike in the key exchange:
+// many hardware keys hold nothing else.
+var userKeyAlgorithms = []string{
+	ssh.KeyAlgoED25519,
+	ssh.KeyAlgoSKED25519,
+	ssh.KeyAlgoSKECDSA256,
+	ssh.KeyAlgoECDSA256,
+	ssh.KeyAlgoECDSA384,
+	ssh.KeyAlgoECDSA521,
+	ssh.KeyAlgoRSASHA256,
+	ssh.KeyAlgoRSASHA512,
+}

@@ -52,8 +52,9 @@ func (c *HTTPControlPlane) ConfirmationWait(ctx context.Context, session, org, r
 var errNotConfirmed = errors.New("connection not confirmed")
 
 // awaitConfirmation holds the connection until its confirmation is
-// approved. Anything else refuses it, and the user is told why.
-func (c *conn) awaitConfirmation(challenge ssh.KeyboardInteractiveChallenge, org, review string) error {
+// approved. Anything else refuses it, and the user is told why; the end of
+// parent stops the wait.
+func (c *conn) awaitConfirmation(parent context.Context, challenge ssh.KeyboardInteractiveChallenge, org, review string) error {
 	w, ok := c.s.CP.(ConfirmationWaiter)
 	if !ok || org == "" || review == "" {
 		say(challenge, msgUnavailable)
@@ -63,13 +64,16 @@ func (c *conn) awaitConfirmation(challenge ssh.KeyboardInteractiveChallenge, org
 	if c.extend != nil {
 		c.extend(signInWaitMax + time.Minute)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), signInWaitMax)
+	ctx, cancel := context.WithTimeout(parent, signInWaitMax)
 	defer cancel()
 	failures := 0
 	for {
 		st, err := w.ConfirmationWait(ctx, c.session, org, review, signInWait)
 		if err != nil {
 			failures++
+			if parent.Err() != nil {
+				return parent.Err()
+			}
 			if ctx.Err() != nil || failures >= signInFailures || Code(err) == "UNAUTHENTICATED" || Code(err) == "TARGET_NOT_FOUND" {
 				say(challenge, msgUnavailable)
 				return fmt.Errorf("waiting for the confirmation: %w", err)
@@ -83,6 +87,9 @@ func (c *conn) awaitConfirmation(challenge ssh.KeyboardInteractiveChallenge, org
 		failures = 0
 		switch st.Status {
 		case reviewPending:
+			if parent.Err() != nil {
+				return parent.Err()
+			}
 			continue
 		case reviewApproved:
 			say(challenge, fmt.Sprintf("Connection confirmed by %s.", st.Reviewer))

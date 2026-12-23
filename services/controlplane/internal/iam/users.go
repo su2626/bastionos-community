@@ -289,6 +289,11 @@ func UpdateUserTx(ctx context.Context, tx pgx.Tx, id uuid.UUID, up UserUpdate) (
 				return err
 			}
 			extra["api_tokens_revoked"] = tag.RowsAffected()
+			// So do the SSH keys (ADR-0161).
+			if tag, err = tx.Exec(ctx, "DELETE FROM user_ssh_keys WHERE user_id = $1", id); err != nil {
+				return err
+			}
+			extra["ssh_keys_removed"] = tag.RowsAffected()
 			// The scope is the system organization's here and is put back
 			// by RevokeConnectionTokens.
 			if extra["database_tokens_revoked"], extra["terminal_tickets_revoked"], err = RevokeConnectionTokens(ctx, tx, id, now()); err != nil {

@@ -36,6 +36,7 @@ export type IconName =
   | 'rules'
   | 'commands'
   | 'masking'
+  | 'clipboard'
   | 'history'
   | 'sessions'
   | 'audit'
@@ -130,6 +131,8 @@ export function useSpaces(): NavSpace[] {
   const providers = has('identity_providers:read');
   // Sign-in rules (ADR-0137): the installation's, for who reads its users.
   const signIn = permissions.has('installation:users:read');
+  // E-mail notifications (ADR-0157): who of the organization is told of what.
+  const notifications = has('organization:update');
   const panic = ['panic:freeze', 'panic:lift', 'installation:panic:read', 'installation:panic:freeze'].some((p) => permissions.has(p));
   // Access Workflow (premium, ADR-0075): shown when the installation
   // reaches the module, still readable once the license ends.
@@ -231,7 +234,9 @@ export function useSpaces(): NavSpace[] {
             policies && { code: 'POL', label: 'rail.rules', title: 'cls.rules', icon: 'rules', to: '/admin/policies' },
             policies && { code: 'CMD', label: 'rail.commandRules', title: 'cls.commandRules', icon: 'commands', to: '/admin/command-policies' },
             policies && { code: 'MSQ', label: 'rail.maskingRules', title: 'cls.maskingRules', icon: 'masking', to: '/admin/masking-policies' },
+            policies && { code: 'PPR', label: 'rail.clipboardRules', title: 'cls.clipboardRules', icon: 'clipboard', to: '/admin/clipboard-policies' },
             workflows && { code: 'APR', label: 'rail.workflows', title: 'cls.workflows', icon: 'workflows', to: '/admin/approval-workflows' },
+            notifications && { code: 'NOT', label: 'rail.notifications', title: 'cls.notifications', icon: 'alerts', to: '/admin/notifications' },
             compliance && { code: 'CNF', label: 'rail.compliance', title: 'cls.compliance', icon: 'compliance', to: '/admin/compliance' },
           ]),
         },

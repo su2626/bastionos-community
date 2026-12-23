@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/su2626/bastionos/libs/go/platform/openbao"
-	"github.com/su2626/bastionos/services/controlplane/internal/access"
 	"github.com/su2626/bastionos/services/controlplane/internal/audit"
 	"github.com/su2626/bastionos/services/controlplane/internal/authz"
 	"github.com/su2626/bastionos/services/controlplane/internal/iam"
@@ -48,6 +47,29 @@ const (
 // o.Via instead when the secret is pushed through it (ADR-0086).
 func (s *Service) BeginModuleRotation(ctx context.Context, org, account uuid.UUID, user iam.User,
 	o inventory.RotationOptions) (inventory.Rotation, error) {
+	if o.Module == inventory.TemplatePushModule {
+		return inventory.Rotation{}, iam.ErrInvalid
+	}
+	return s.beginQueuedRotation(audit.WithActor(ctx, moduleActor(o.Module)), org, account, user, o)
+}
+
+// BeginTemplatePush queues the push of a new secret to account, made
+// from template, through the privileged account via of the same asset,
+// creating the account on the target when missing (ADR-0154): asked by
+// user, the administrator who applied the template, whom the access
+// decision must allow to connect to via now. A gateway claims it as a
+// module's rotation; the audit names user.
+func (s *Service) BeginTemplatePush(ctx context.Context, org, account, via, template uuid.UUID, user iam.User) (inventory.Rotation, error) {
+	if via == uuid.Nil {
+		return inventory.Rotation{}, iam.ErrInvalid
+	}
+	return s.beginQueuedRotation(ctx, org, account, user, inventory.RotationOptions{
+		Via: via, Create: true, Module: inventory.TemplatePushModule, Reference: template.String()})
+}
+
+// beginQueuedRotation is BeginModuleRotation's and BeginTemplatePush's.
+func (s *Service) beginQueuedRotation(ctx context.Context, org, account uuid.UUID, user iam.User,
+	o inventory.RotationOptions) (inventory.Rotation, error) {
 	if s.rotations == nil || s.Secrets == nil || s.Vault == nil {
 		return inventory.Rotation{}, ErrRotationsUnavailable
 	}
@@ -79,8 +101,7 @@ func (s *Service) BeginModuleRotation(ctx context.Context, org, account uuid.UUI
 	}
 	// Decided for the protocol the gateway signs in with: a database's
 	// own for a database account (ADR-0139), SSH otherwise.
-	d, err := s.access.Decide(ctx, org, access.Request{User: user.ID, Account: signIn, Protocol: inventory.RotationProtocol(platform),
-		SourceIP: netip.Addr{}, At: s.now()})
+	d, err := s.rotationDecision(ctx, org, user.ID, account, signIn, inventory.RotationProtocol(platform), netip.Addr{}, s.now())
 	if errors.Is(err, iam.ErrNotFound) {
 		return inventory.Rotation{}, ErrTargetNotFound
 	} else if err != nil {
@@ -92,7 +113,6 @@ func (s *Service) BeginModuleRotation(ctx context.Context, org, account uuid.UUI
 	if !modeAllowed(ModeRotate, d.Actions) {
 		return inventory.Rotation{}, &DeniedError{Reason: "action_not_allowed"}
 	}
-	ctx = audit.WithActor(ctx, moduleActor(o.Module))
 	return s.rotations.BeginRotation(ctx, s.Secrets, org, account, user.ID, o)
 }
 
@@ -210,6 +230,13 @@ func (s *Service) ClaimRotation(ctx context.Context, r Request) (ClaimedRotation
 			signIn := rot.Account
 			if rot.Via != nil {
 				signIn = *rot.Via
+			}
+			// On a service account, BastionOS's own connection (ADR-0153).
+			if err := s.db.InOrg(ctx, rot.Org, func(tx pgx.Tx) (err error) {
+				req.Internal, req.DecideFor, err = internalRotation(ctx, tx, rot.Org, rot.Account, signIn)
+				return err
+			}); err != nil {
+				return ClaimedRotation{}, false, err
 			}
 			req.User, req.Session, req.Org, req.Account, req.Target = user, uuid.Nil, rot.Org, signIn, Target{}
 			req.Protocol, req.Client, req.Relay, req.NeedsConnect = kind.Protocol, netip.Addr{}, nil, true

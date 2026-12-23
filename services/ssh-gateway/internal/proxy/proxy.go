@@ -3,7 +3,7 @@
 
 // Package proxy is the SSH listener of the gateway (EP-SSH-01,
 // docs/features/SSH-GATEWAY.md): it signs the user in through the control
-// plane (password, then second factor), gets the connection decision with
+// plane (SSH key or password, then second factor), gets the connection decision with
 // the account's credential wrapped for this gateway, unwraps it once,
 // connects to the target as the account, and relays the user's sessions.
 //
@@ -119,7 +119,7 @@ type Server struct {
 // Messages shown to the user. They never say why access was refused, but
 // for a frozen asset (ADR-0046): the asset is suspect, not the user.
 const (
-	msgUsage            = "Log in as <user>#<account>@<asset>, for example: ssh 'alice#root@web-01'@bastion"
+	msgUsage            = "Log in as <user> for the menu, or as <user>#<account>@<asset>, for example: ssh 'alice#root@web-01'@bastion"
 	msgDenied           = "Access denied."
 	msgAssetFrozen      = "This asset is frozen by BastionOS panic mode: no new connection until an administrator lifts the freeze."
 	msgRelay            = "This account cannot sign in from outside. Ask your administrator."
@@ -127,6 +127,7 @@ const (
 	msgAmbiguous        = "This asset exists in several of your organizations: add #<organization> to the login name."
 	msgNoSecret         = "This account has no credential configured. Ask an administrator."
 	msgUnavailable      = "BastionOS is temporarily unavailable. Retry later."
+	msgSSOFirst         = "Sign in to the BastionOS web console with single sign-on, then retry."
 	msgEnroll           = "Set up your authenticator app in the BastionOS web console first."
 	msgApprovalWait     = "A reviewer must confirm this sign-in. Waiting..."
 	msgApprovalExpired  = "Nobody confirmed this sign-in in time."
@@ -179,6 +180,16 @@ type conn struct {
 	unrevoked []string
 	grant     Grant
 	granted   bool
+	// menu is the user who signed in for the terminal menu (ADR-0161),
+	// without naming a target; "" otherwise.
+	menu string
+	// tries counts the sign-ins that asked for a password or a code.
+	tries int
+	// key is the user's SSH key verified on this connection, once a second
+	// factor is asked for after it (keys.go).
+	key ssh.PublicKey
+	// banner shows text during a sign-in with a key; nil before.
+	banner func(string)
 	// extend moves the deadline of the connection, while a sign-in waits
 	// for a reviewer (ADR-0137); nil in tests.
 	extend func(time.Duration)
@@ -197,9 +208,32 @@ func say(challenge ssh.KeyboardInteractiveChallenge, text string) {
 	_, _ = challenge("", text, nil, nil)
 }
 
+// maxTries is how many times one connection may give a password or a code;
+// the SSH library allows more failures (maxAuthTries), for the keys a client
+// offers in turn.
+const (
+	maxTries     = 3
+	maxAuthTries = 6
+)
+
+var errTooManyTries = errors.New("too many sign-ins on this connection")
+
+// loginTarget reads a login name: a target, or the user's name alone for
+// the terminal menu (ADR-0161).
+func loginTarget(login string) (user string, target Target, menu, ok bool) {
+	if login != "" && !strings.Contains(login, "#") {
+		return login, Target{}, true, true
+	}
+	user, target, ok = ParseLogin(login)
+	return user, target, false, ok
+}
+
 // authenticate is the keyboard-interactive callback: password, code when
 // the user has a second factor, then the connection decision.
 func (c *conn) authenticate(meta ssh.ConnMetadata, challenge ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+	if c.tries++; c.tries > maxTries {
+		return nil, errTooManyTries
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), c.s.attemptTimeout())
 	defer cancel()
 	c.logout() // a previous attempt of this connection
@@ -208,7 +242,7 @@ func (c *conn) authenticate(meta ssh.ConnMetadata, challenge ssh.KeyboardInterac
 		// login name is a ticket of the console, nothing is asked.
 		return c.redeemNative(ctx, meta.User(), challenge)
 	}
-	user, target, ok := ParseLogin(meta.User())
+	user, _, _, ok := loginTarget(meta.User())
 	if !ok {
 		say(challenge, msgUsage)
 		return nil, errors.New("malformed login name")
@@ -222,6 +256,19 @@ func (c *conn) authenticate(meta ssh.ConnMetadata, challenge ssh.KeyboardInterac
 		return nil, c.refuse(challenge, "login", err)
 	}
 	c.session = sess.Token
+	return c.signedIn(ctx, meta.User(), sess, challenge)
+}
+
+// signedIn completes a sign-in once the control plane opened its session,
+// after a password or a key: code when the user has a second factor,
+// review when a rule asks for one, then the connection decision, or the
+// menu.
+func (c *conn) signedIn(ctx context.Context, login string, sess Session, challenge ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+	user, target, menu, ok := loginTarget(login)
+	if !ok {
+		c.logout()
+		return nil, errors.New("malformed login name")
+	}
 	state := sess.MFAState
 	if sess.MFAState == "verify" {
 		answers, err := challenge("", "", []string{"Authenticator code (or recovery code): "}, []bool{false})
@@ -249,29 +296,53 @@ func (c *conn) authenticate(meta ssh.ConnMetadata, challenge ssh.KeyboardInterac
 		defer acancel()
 		ctx = actx
 	}
-	target.Relay = c.relay
-	g, err := c.s.CP.Authorize(ctx, c.session, target, c.client)
-	var held *APIError
-	if errors.As(err, &held) && held.Code == codeConfirmationRequired {
-		// An access policy asks a reviewer to confirm the connection
-		// (ADR-0138): wait, then ask again.
-		if err := c.awaitConfirmation(challenge, held.OrgID, held.ReviewID); err != nil {
-			c.logout()
-			c.s.Log.Info("ssh connection not confirmed", "client_address", c.client, "relay_id", c.relay, "error", err.Error())
-			return nil, err
-		}
-		actx, acancel := context.WithTimeout(context.Background(), c.s.attemptTimeout())
-		defer acancel()
-		g, err = c.s.CP.Authorize(actx, c.session, target, c.client)
+	if menu {
+		// What is opened is decided from the menu, target by target.
+		c.menu = user
+		c.s.Log.Info("ssh menu opened", "user", user, "client_address", c.client, "relay_id", c.relay)
+		return &ssh.Permissions{}, nil
 	}
+	g, err := c.authorize(ctx, target, challenge)
 	if err != nil {
 		c.logout()
-		return nil, c.refuse(challenge, "authorize", err)
+		return nil, err
 	}
 	c.grant, c.granted = g, true
 	c.s.Log.Info("ssh connection authorized", "connection_id", g.ID, "user", user, "asset", g.AssetName,
 		"account", g.Username, "client_address", c.client, "relay_id", c.relay)
 	return &ssh.Permissions{}, nil
+}
+
+// authorize asks the control plane for a connection to target, waiting for
+// a reviewer when an access policy asks for one. A refusal has been told to
+// the user.
+func (c *conn) authorize(ctx context.Context, target Target, challenge ssh.KeyboardInteractiveChallenge) (Grant, error) {
+	target.Relay = c.relay
+	g, err := c.s.CP.Authorize(ctx, c.session, target, c.client)
+	var held *APIError
+	if errors.As(err, &held) && held.Code == codeConfirmationRequired {
+		// An access policy asks a reviewer to confirm the connection
+		// (ADR-0138): wait, then ask again. The wait outlasts a sign-in
+		// attempt: only the end of the connection interrupts it.
+		wctx, stop := context.WithCancel(context.WithoutCancel(ctx))
+		defer stop()
+		defer context.AfterFunc(ctx, func() {
+			if errors.Is(ctx.Err(), context.Canceled) {
+				stop()
+			}
+		})()
+		if err := c.awaitConfirmation(wctx, challenge, held.OrgID, held.ReviewID); err != nil {
+			c.s.Log.Info("ssh connection not confirmed", "client_address", c.client, "relay_id", c.relay, "error", err.Error())
+			return Grant{}, err
+		}
+		actx, acancel := context.WithTimeout(wctx, c.s.attemptTimeout())
+		defer acancel()
+		g, err = c.s.CP.Authorize(actx, c.session, target, c.client)
+	}
+	if err != nil {
+		return Grant{}, c.refuse(challenge, "authorize", err)
+	}
+	return g, nil
 }
 
 // redeemNative signs in a native SSH or SFTP client with a ticket of the
@@ -310,9 +381,11 @@ func (c *conn) refuse(challenge ssh.KeyboardInteractiveChallenge, step string, e
 	switch Code(err) {
 	case "INVALID_CREDENTIALS", "INVALID_CODE", "UNAUTHENTICATED":
 	case "RATE_LIMITED":
-		msg = "Too many attempts. Retry in a minute."
+		msg = "Too many attempts. Retry in a few minutes."
 	case "MFA_ENROLL_REQUIRED":
 		msg = msgEnroll
+	case "SSO_REQUIRED":
+		msg = msgSSOFirst
 	case "ACCESS_DENIED":
 		msg = msgDenied
 		if AssetFrozen(err) {
@@ -428,8 +501,14 @@ func (s *Server) serve(ctx context.Context, nc net.Conn, client, relay string) {
 	cfg := &ssh.ServerConfig{
 		Config:                      sshAlgorithms(),
 		KeyboardInteractiveCallback: c.authenticate,
-		MaxAuthTries:                3,
-		ServerVersion:               "SSH-2.0-BastionOS",
+		PublicKeyAuthAlgorithms:     userKeyAlgorithms,
+		PublicKeyCallback:           c.keyOffered,
+		VerifiedPublicKeyCallback:   c.keyVerified,
+		PreAuthConnCallback: func(pc ssh.ServerPreAuthConn) {
+			c.banner = func(text string) { _ = pc.SendAuthBanner(text + "\r\n") }
+		},
+		MaxAuthTries:  maxAuthTries,
+		ServerVersion: "SSH-2.0-BastionOS",
 		// Called once the key exchange is done, when the client first
 		// asks to sign in: from there, the sign-in has its own time.
 		BannerCallback: func(ssh.ConnMetadata) string {
@@ -455,38 +534,27 @@ func (s *Server) serve(ctx context.Context, nc net.Conn, client, relay string) {
 		return
 	}
 	_ = nc.SetDeadline(time.Time{})
+	c.extend = nil // signed in: nothing bounds the connection any more
 	defer func() { _ = sc.Close() }()
 	go ssh.DiscardRequests(reqs)
+	if c.menu != "" {
+		s.serveMenu(ctx, c, chans)
+		c.logout()
+		s.Log.Info("ssh menu closed", "user", c.menu, "client_address", c.client, "relay_id", c.relay)
+		return
+	}
 
 	g := c.grant
 	cctx, cancel := context.WithDeadline(ctx, g.ExpiresAt)
 	defer cancel()
-	policy, err := cmdpolicy.Compile(g.CommandPolicies)
-	if err != nil {
-		// A policy the gateway cannot read is never skipped.
-		s.Log.Error("command policies unreadable: connection refused", "connection_id", g.ID, "error", err.Error())
-		s.end(c.grant, true, "command_policy_invalid")
-		c.logout()
-		refuseChannels(chans, msgUnavailable)
-		return
-	}
-	target, err := s.connectShell(cctx, g)
-	if err != nil {
-		reason, _, msg := connectFailure(err)
-		s.Log.Warn("target connection failed", "connection_id", g.ID, "protocol", g.Protocol, "error", err.Error())
-		s.end(c.grant, true, reason)
+	o, msg := s.openGrant(cctx, g)
+	if o == nil {
 		c.logout()
 		refuseChannels(chans, msg)
 		return
 	}
+	target := o.target
 	defer func() { _ = target.Close() }()
-	if err := s.CP.Start(cctx, g); err != nil {
-		s.Log.Warn("ssh connection start refused", "connection_id", g.ID, "error", err.Error())
-		s.end(c.grant, true, "control_plane_refused")
-		c.logout()
-		refuseChannels(chans, msgUnavailable)
-		return
-	}
 	done := make(chan string, 3)
 	go func() { _ = sc.Wait(); done <- "client_disconnected" }()
 	go func() { _ = target.Wait(); done <- "target_closed" }()
@@ -506,28 +574,7 @@ func (s *Server) serve(ctx context.Context, nc net.Conn, client, relay string) {
 			sessions.Add(1)
 			go func() {
 				defer sessions.Done()
-				var rec ChannelRecording
-				if s.Recorder != nil {
-					var err error
-					if rec, err = s.Recorder.Begin(cctx, g, channel); err != nil {
-						s.Log.Error("session recording unavailable: channel refused", "connection_id", g.ID,
-							"channel", channel, "error", err.Error())
-						_ = nch.Reject(ssh.ResourceShortage, msgRecording)
-						return
-					}
-					defer rec.Finish()
-				}
-				pol := sessionPolicy{connect: g.May("connect"), log: s.Log.With("connection_id", g.ID, "channel", channel),
-					shellOnly: g.Protocol == ProtocolTelnet}
-				pol.commands = newCommandLog(channel, commandReporter(s.CP, g, pol.log), policy)
-				pol.commands.holdFor(s.CP, g, pol.log)
-				if (g.May("download") || g.May("upload")) && !pol.shellOnly {
-					report := transferReporter(s.CP, g, pol.log)
-					pol.sftp = func(toClient, toServer io.Writer) *sftpRelay {
-						return newSFTPRelay(g, channel, report, pol.log, toClient, toServer)
-					}
-				}
-				relaySession(nch, target, rec, pol)
+				s.relayChannel(cctx, nch, o, channel, false)
 			}()
 		}
 	}()
@@ -547,6 +594,68 @@ func (s *Server) serve(ctx context.Context, nc net.Conn, client, relay string) {
 	s.end(c.grant, false, reason)
 	c.logout()
 	s.Log.Info("ssh connection ended", "connection_id", g.ID, "reason", reason)
+}
+
+// openedGrant is a grant whose connection to the target is open and
+// recorded as started.
+type openedGrant struct {
+	grant  Grant
+	target shellConn
+	policy *cmdpolicy.Set
+}
+
+// openGrant opens the target of g. When it cannot, it records the end of the
+// connection and returns nil with what to tell the user.
+func (s *Server) openGrant(ctx context.Context, g Grant) (*openedGrant, string) {
+	policy, err := cmdpolicy.Compile(g.CommandPolicies)
+	if err != nil {
+		// A policy the gateway cannot read is never skipped.
+		s.Log.Error("command policies unreadable: connection refused", "connection_id", g.ID, "error", err.Error())
+		s.end(g, true, "command_policy_invalid")
+		return nil, msgUnavailable
+	}
+	target, err := s.connectShell(ctx, g)
+	if err != nil {
+		reason, _, msg := connectFailure(err)
+		s.Log.Warn("target connection failed", "connection_id", g.ID, "protocol", g.Protocol, "error", err.Error())
+		s.end(g, true, reason)
+		return nil, msg
+	}
+	if err := s.CP.Start(ctx, g); err != nil {
+		s.Log.Warn("ssh connection start refused", "connection_id", g.ID, "error", err.Error())
+		_ = target.Close()
+		s.end(g, true, "control_plane_refused")
+		return nil, msgUnavailable
+	}
+	return &openedGrant{grant: g, target: target, policy: policy}, ""
+}
+
+// relayChannel relays one session channel of an opened grant, recorded and
+// under its policies. menu: the terminal menu opened it.
+func (s *Server) relayChannel(ctx context.Context, nch ssh.NewChannel, o *openedGrant, channel int, menu bool) {
+	g := o.grant
+	var rec ChannelRecording
+	if s.Recorder != nil {
+		var err error
+		if rec, err = s.Recorder.Begin(ctx, g, channel); err != nil {
+			s.Log.Error("session recording unavailable: channel refused", "connection_id", g.ID,
+				"channel", channel, "error", err.Error())
+			_ = nch.Reject(ssh.ResourceShortage, msgRecording)
+			return
+		}
+		defer rec.Finish()
+	}
+	pol := sessionPolicy{connect: g.May("connect"), log: s.Log.With("connection_id", g.ID, "channel", channel),
+		shellOnly: g.Protocol == ProtocolTelnet, menu: menu}
+	pol.commands = newCommandLog(channel, commandReporter(s.CP, g, pol.log), o.policy)
+	pol.commands.holdFor(s.CP, g, pol.log)
+	if (g.May("download") || g.May("upload")) && !pol.shellOnly {
+		report := transferReporter(s.CP, g, pol.log)
+		pol.sftp = func(toClient, toServer io.Writer) *sftpRelay {
+			return newSFTPRelay(g, channel, report, pol.log, toClient, toServer)
+		}
+	}
+	relaySession(nch, o.target, rec, pol)
 }
 
 // ReasonTerminated ends a connection an administrator terminated.
@@ -1147,7 +1256,10 @@ type sessionPolicy struct {
 	// shellOnly refuses commands and subsystems: a Telnet target runs a
 	// shell only (ADR-0074).
 	shellOnly bool
-	log       *slog.Logger
+	// menu: the terminal menu opened the session (ADR-0161), whose client
+	// does not see that the target refused the shell: the channel ends then.
+	menu bool
+	log  *slog.Logger
 }
 
 // relaySession relays one session channel between the user and the target.
@@ -1292,6 +1404,9 @@ func relaySession(nch ssh.NewChannel, tc shellConn, rec ChannelRecording, pol se
 				_ = r.Reply(ok, nil)
 			}
 			forwarding.Unlock()
+			if !ok && r.Type == "shell" && pol.menu {
+				_ = tch.Close()
+			}
 		}
 		begin(nil, false)
 		_ = tch.Close()

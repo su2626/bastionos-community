@@ -135,6 +135,10 @@ type TicketClaim struct {
 	// Confirmed: a reviewer confirmed the connection the ticket opens
 	// (ADR-0138).
 	Confirmed bool
+	// Internal and DecideFor: the rotation signs in as a service account
+	// (ADR-0153); see Request.
+	Internal  bool
+	DecideFor uuid.UUID
 }
 
 // IssueTicket gives user, in session, a ticket for account@asset of org,
@@ -272,7 +276,13 @@ func (s *Service) RedeemTicket(ctx context.Context, token string) (TicketClaim, 
 			if !claimed {
 				return pgx.ErrNoRows
 			}
-			return nil
+			var rotated uuid.UUID
+			if err := tx.QueryRow(ctx, "SELECT account_id FROM account_rotations WHERE org_id = $1 AND id = $2", org, c.Rotation).
+				Scan(&rotated); err != nil {
+				return err
+			}
+			c.Internal, c.DecideFor, err = internalRotation(ctx, tx, org, rotated, c.Account)
+			return err
 		}
 		if run == nil {
 			return nil

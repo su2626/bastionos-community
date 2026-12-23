@@ -7,7 +7,8 @@ connection history, session recording ([SSH-RECORDINGS](SSH-RECORDINGS.md),
 EP-SSH-04). SFTP is in [SSH-FILE-TRANSFERS](SSH-FILE-TRANSFERS.md) (EP-SSH-03), command
 records in [SSH-COMMANDS](SSH-COMMANDS.md) (EP-SSH-06), the web terminal
 in [SSH-WEB-TERMINAL](SSH-WEB-TERMINAL.md) (EP-SSH-02). Decision:
-[ADR-0005](../adr/0005-gateway-authorization.md) (as amended). Builds on
+[ADR-0005](../adr/0005-gateway-authorization.md) (as amended); SSH keys and
+the terminal menu: [ADR-0161](../adr/0161-ssh-keys-and-terminal-menu.md). Builds on
 [ACCESS-POLICIES](ACCESS-POLICIES.md), [ACCOUNT-SECRETS](ACCOUNT-SECRETS.md)
 §5 and [MFA](MFA.md).
 
@@ -34,6 +35,37 @@ authenticator app (or a recovery code) when they have one. An
 administrator who must use a second factor and has not set one up is
 refused: the app is set up in the web console only.
 
+**With a key.** A key registered in Settings › **SSH keys** replaces the
+password; the code is still asked. Keys are Ed25519, ECDSA or RSA from 2048
+bits, 20 at most per user, and are made by the browser or pasted. BastionOS
+holds public keys only. A key it does not know is refused and the client goes
+on to the password. A client that holds many keys should name the right one:
+`ssh -i <key> -o IdentitiesOnly=yes …`.
+
+**Without a target**, the login name is the user alone and a menu opens:
+
+```sh
+ssh -p 2222 alice@bastion.example.com
+```
+
+It lists the machines the user may open now over SSH (Telnet for those
+without SSH), one line per account, with their platform and their
+description (remarks) where the terminal is wide enough.
+
+| Key | Effect |
+|---|---|
+| letters, Backspace | filter on everything known of a machine, its folder and remarks included; several words must all match |
+| arrows, PgUp, PgDn, Home, End | choose |
+| Enter | connect; the end of the session comes back to the menu. On a folder: open or close it |
+| Right | details of the machine: protocol, organization, folder, login name to go straight to it, whole remarks; Left or Escape comes back. On a folder: open it |
+| Tab | the machines in their folders, or back to the list. Left closes a folder or goes to the one above |
+| Escape | clear the filter |
+| Ctrl-R | read the list again |
+| Ctrl-C, Ctrl-D | leave (while connecting: cancel) |
+
+The menu needs a terminal: commands, `scp`, `sftp` and port forwarding take a
+login name with a target. It closes after 10 minutes without a key.
+
 ## 2. Control plane: the gateway API
 
 JSON over the internal mTLS listener (`BASTION_INTERNAL_ADDR`, EP-PLAT-04),
@@ -43,6 +75,10 @@ package `gatewayapi`. Only a peer whose certificate names
 | Operation | Result |
 |---|---|
 | `POST /internal/v1/gateway/login {username, password, client_address, relay_id?}` | `200 {session, mfa_state, user_id, username}`; `401 INVALID_CREDENTIALS`, `429 RATE_LIMITED`, `403 MFA_ENROLL_REQUIRED`; `403 RELAY_REFUSED` for every user who came through an external access portal (`relay_id`), until external members exist ([ADR-0043](../adr/0043-access-relay.md)) |
+| `POST /internal/v1/gateway/ssh-key/check {username, public_key, client_address, relay_id?}` | `204` when the key is one of the user's; `401 INVALID_CREDENTIALS` otherwise, the same for an unknown or disabled user. Asked before the client signs: nothing is opened or audited |
+| `POST /internal/v1/gateway/ssh-key/login {username, public_key, client_address, relay_id?}` | As `login`, once the gateway has verified the signature; the session is audited with the method `ssh_key`. `403 SSO_REQUIRED`: a user of single sign-on who has not signed in through it for 7 days |
+| `POST /internal/v1/gateway/targets {session, client_address, relay_id?}` | `200 {items: [{org, org_name, asset, address, account, protocol, platform, folder, remarks}], truncated}`: what the menu shows, from the access policies; it grants nothing |
+| `POST /internal/v1/gateway/session {session, …}` | `204`: keeps the session of a menu in use from its idle expiry |
 | `POST /internal/v1/gateway/mfa {session, code, client_address}` | `200 {session}` (a new session); `401 INVALID_CODE` (counts towards the lockout), `401 UNAUTHENTICATED`, `429`, `503 UNAVAILABLE` |
 | `POST /internal/v1/gateway/logout {session}` | `204` |
 | `POST /internal/v1/gateway/connections {session, account, asset, org?, protocol: "ssh", client_address, enforces_actions}` | `200` grant: connection ID, organization, asset, address and SSH port, account user name, credential type, **wrapped credential**, trusted host key, actions, expiry. `403 ACCESS_DENIED {reason}`, `404 TARGET_NOT_FOUND`, `409 AMBIGUOUS_TARGET`, `409 NO_SECRET`, `409 GATEWAY_OUTDATED` (a grant without `connect` asked by a gateway that does not send `enforces_actions: true`, such as a previous version during a rolling upgrade; recorded as a denied decision with reason `gateway_outdated`), `401 UNAUTHENTICATED`, `503 UNAVAILABLE` |
@@ -182,8 +218,7 @@ runs, one at a time.
 
 ## 4. Later
 
-- Interactive target menu when the login name has no target.
-- User public keys and certificates for sign-in.
+- User certificates for sign-in.
 - Pre-registered host keys and clearing them from the console.
 
 ## 5. Tests
@@ -203,6 +238,11 @@ runs, one at a time.
 | An expired connection is closed | `proxy.TestExpiredConnectionIsClosed` |
 | The listener needs mTLS and OpenBao | `service.TestSSHListenerNeedsControlPlaneAndOpenBao` |
 | On the Compose stack, against a real OpenSSH server: administrator with an authenticator app, organization, asset, account, credential and policy set up through the API; command output, stderr and exit status relayed; port forwarding refused; second connection with the host key trusted on first use; wrong code and unknown account refused (CI, after the smoke test) | `e2e.TestSSHThroughTheGateway` (`scripts/ssh-e2e.sh`) |
+| Key alone, key then code, wrong code then right, three wrong codes, unknown key then password, someone else's key, certificate refused, review of the sign-in, enrolment refused, denied target | `proxy.TestSignInWithAKey` |
+| Menu: search, open, come back, refusal shown, second connection, termination, end of the client and of the gateway, review waited for or cancelled, expired session, refused without a terminal; the recording holds the session only | `proxy.TestMenu…` |
+| Names with control characters, every terminal size, search | `proxy.TestMenuView`, `proxy.TestMenuKeys` |
+| Folders opened, closed and searched, several organizations; details of a machine | `proxy.TestMenuFolders`, `proxy.TestMenuCard` |
+| Keys registered, refused (private, small, duplicate, too many), used, removed by a new password or a deactivation; second factor and sign-in rules after a key; list of targets | `service.TestSSHKeys`, `sshkey.TestParse` |
 | Login name syntax | `connect.TestParseLogin` |
 | Only the SSH gateway; password and second factor; enrolment refused; decision allowed and refused; ambiguous and missing targets; no secret; OpenBao down; host key trusted then required; connection states owned by one gateway; audit trail without credentials | `service.TestGatewayConnections` |
 

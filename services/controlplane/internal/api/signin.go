@@ -85,6 +85,7 @@ func toAPISchedule(ws []access.Window) []apigen.ScheduleWindow {
 func fromAPISignInRule(b apigen.SignInRuleInput) (signin.Input, bool) {
 	in := signin.Input{Name: b.Name, Description: deref(b.Description), Priority: deref(b.Priority), AllUsers: deref(b.AllUsers),
 		Users: ids(b.Users), Groups: ids(b.Groups), SourceCIDRs: deref(b.SourceCidrs), TimeZone: deref(b.TimeZone),
+		UserFilter: fromAPIFilter(b.UserFilter), SourceRanges: deref(b.SourceRanges),
 		Action: string(b.Action), Reviewers: ids(b.Reviewers), ReviewMinutes: deref(b.ReviewMinutes)}
 	if b.Status != nil {
 		in.Status = string(*b.Status)
@@ -142,7 +143,8 @@ func toAPISignInRule(r signin.Rule, n signInNames) apigen.SignInRule {
 		Priority: r.Priority, AllUsers: r.AllUsers, Users: []apigen.SignInRuleUser{}, Groups: []apigen.SignInRuleGroup{},
 		Clients: []apigen.SignInClient{}, SourceCidrs: cidrStrings(r.SourceCIDRs), TimeZone: r.TimeZone, Schedule: toAPISchedule(r.Schedule),
 		Action: apigen.SignInRuleAction(r.Action), Reviewers: []apigen.SignInRuleUser{}, ReviewMinutes: r.ReviewMinutes,
-		Version: r.Version, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
+		Version: r.Version, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+		UserFilter: toAPIFilter(r.UserFilter), SourceRanges: access.RangeStrings(r.SourceRanges)}
 	for _, id := range r.Users {
 		out.Users = append(out.Users, n.user(id))
 	}
@@ -340,7 +342,7 @@ func (s *Server) CheckSignInRules(ctx context.Context, req apigen.CheckSignInRul
 func toAPISignInReview(r signin.Review) apigen.SignInReview {
 	out := apigen.SignInReview{Id: r.ID, UserId: r.User, Username: r.Username, RuleId: r.RuleID, RuleName: r.RuleName,
 		Reviewers: r.Reviewers, Client: apigen.SignInClient(r.Client), ClientAddress: r.ClientAddress, Method: r.Method,
-		Status: apigen.CommandReviewStatus(r.Status), CreatedAt: r.CreatedAt, ExpiresAt: r.ExpiresAt, DecidedAt: r.DecidedAt,
+		Status: apigen.SignInReviewStatus(r.Status), CreatedAt: r.CreatedAt, ExpiresAt: r.ExpiresAt, DecidedAt: r.DecidedAt,
 		DecidedBy: r.DecidedBy, Comment: r.Comment, MayDecide: r.MayDecide}
 	if out.Reviewers == nil {
 		out.Reviewers = []uuid.UUID{}
@@ -389,7 +391,7 @@ func (s *Server) ListSignInReviews(ctx context.Context, req apigen.ListSignInRev
 	if req.Params.Status != nil {
 		status = string(*req.Params.Status)
 	}
-	if (view != signin.ViewToReview && view != signin.ViewMine && view != signin.ViewAll) || !signin.ValidReviewStatus(status) {
+	if (view != signin.ViewToReview && view != signin.ViewMine && view != signin.ViewNotices && view != signin.ViewAll) || !signin.ValidReviewStatus(status) {
 		return apigen.ListSignInReviews400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse: badRequest("Unknown view or status.")}, nil
 	}
 	if view == signin.ViewAll && !allowed {

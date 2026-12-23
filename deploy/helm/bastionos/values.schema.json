@@ -455,6 +455,7 @@
           "type": "string",
           "pattern": "^(https?://[^\\s?#]+)?$"
         },
+        "smtpCAConfigMap": {"type": "string"},
         "recordingSearch": {"type": "boolean"},
         "updateCheck": {
           "type": "object",

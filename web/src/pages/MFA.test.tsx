@@ -53,6 +53,30 @@ describe('second factor at sign-in', () => {
     expect(await within(step).findByText(/ne peut plus être vérifiée.*code de secours.*réinitialiser/)).toBeInTheDocument();
   });
 
+  it('says how long to wait after too many wrong codes', async () => {
+    let state: 'none' | 'verify' = 'none';
+    fakeServer([
+      on('GET', '/auth/session', () => (state === 'none' ? unauthorized : { status: 200, body: sessionInfo({ mfa_state: 'verify', csrf_token: 'csrf-verify' }) })),
+      on('POST', '/auth/login', () => {
+        state = 'verify';
+        return { status: 200, body: sessionInfo({ mfa_state: 'verify', csrf_token: 'csrf-verify' }) };
+      }),
+      on('POST', '/auth/mfa/verify', () => ({
+        status: 429,
+        body: { type: 'about:blank', title: 'Too many attempts', status: 429, code: 'RATE_LIMITED', detail: 'Retry in 4 minutes.' },
+      })),
+      orgs,
+      noPerms,
+    ]);
+    const user = userEvent.setup();
+    renderApp('/');
+    await signIn(user);
+    const step = await screen.findByRole('group', { name: 'second facteur' });
+    await user.type(within(step).getByLabelText('code'), '123456');
+    await user.click(within(step).getByRole('button', { name: /valider/ }));
+    expect(await within(step).findByText(/Réessayez dans 4 minutes/)).toBeInTheDocument();
+  });
+
   it('asks for a code after the password, then opens the portal on the new session', async () => {
     let state: 'none' | 'verify' | 'complete' = 'none';
     const calls = fakeServer([

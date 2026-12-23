@@ -56,6 +56,7 @@ const ICONS: Record<IconName | 'fold' | 'unfold' | 'chev', string> = {
   providers: 'M15 7a3 3 0 1 1 0 6 3 3 0 0 1 0-6zM12.5 11.5L4 20M7 17l2 2M5 19l2 2',
   commands: 'M4 4h16v16H4zM8 9l3 3-3 3M13 15h3',
   masking: 'M3 5h18v14H3zM3 10h18M8 10v9M7 14.5h-1M11 14.5h6M11 17h4',
+  clipboard: 'M9 3h6v3H9zM7 4.5H5V21h14V4.5h-2M8.5 11h7M8.5 14.5h7M8.5 18h4',
   history: 'M4 6l3 3-3 3M11 12h9M4 18h16',
   orgs: 'M3 21V8l6-4 6 4v13M15 21V11h6v10M7 10h4M7 14h4M7 18h4',
   work: 'M4 8h16v11H4zM9 8V5h6v3M4 13h16',

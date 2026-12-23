@@ -7,6 +7,7 @@ import (
 	"context"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -39,9 +40,11 @@ type TargetAsset struct {
 	Name     string
 	Address  string
 	Platform string
-	Node     uuid.UUID // uuid.Nil when the asset is in no node
-	Port     int       // of the protocol asked for
-	Tags     []string
+	// Description is what the administrators wrote about the asset.
+	Description string
+	Node        uuid.UUID // uuid.Nil when the asset is in no node
+	Port        int       // of the protocol asked for
+	Tags        []string
 	// Protocols are all the protocols the asset offers, whatever the
 	// user may open: an asset missing from the SSH targets may offer SSH.
 	Protocols []string
@@ -64,6 +67,25 @@ type Targets struct {
 	// Truncated reports that the organization has more SSH accounts than
 	// MaxTargetAccounts; only the first, by asset name, were evaluated.
 	Truncated bool
+}
+
+// Folders are the paths of the nodes, their names joined by "/", which a
+// name never holds.
+func (t Targets) Folders() map[uuid.UUID]string {
+	nodes := make(map[uuid.UUID]TargetNode, len(t.Nodes))
+	for _, n := range t.Nodes {
+		nodes[n.ID] = n
+	}
+	out := make(map[uuid.UUID]string, len(nodes))
+	for id := range nodes {
+		var names []string
+		for at := id; at != uuid.Nil && len(names) < len(nodes); at = nodes[at].Parent {
+			names = append(names, nodes[at].Name)
+		}
+		slices.Reverse(names)
+		out[id] = strings.Join(names, "/")
+	}
+	return out
 }
 
 // Targets lists the active SSH accounts user may open in org now, from
@@ -90,6 +112,10 @@ func (s *Store) TargetsFor(ctx context.Context, org, user uuid.UUID, client neti
 		if err != nil {
 			return err
 		}
+		uf, err := loadFacts(ctx, tx, org, user, policies)
+		if err != nil {
+			return err
+		}
 		ancestors := func(id uuid.UUID) map[uuid.UUID]bool {
 			seen := map[uuid.UUID]bool{}
 			for id != uuid.Nil && !seen[id] {
@@ -100,12 +126,12 @@ func (s *Store) TargetsFor(ctx context.Context, org, user uuid.UUID, client neti
 		}
 
 		rows, err := tx.Query(ctx, `SELECT ac.id, ac.username, ac.credential_type, ac.privileged,
-				a.id, a.name, a.address, a.platform, coalesce(a.node_id, '00000000-0000-0000-0000-000000000000'), p.port, a.tags,
+				a.id, a.name, a.address, a.platform, a.description, coalesce(a.node_id, '00000000-0000-0000-0000-000000000000'), p.port, a.tags,
 				array(SELECT o.protocol FROM asset_protocols o WHERE o.org_id = a.org_id AND o.asset_id = a.id ORDER BY o.protocol)
 			FROM accounts ac
 			JOIN assets a ON a.org_id = ac.org_id AND a.id = ac.asset_id
 			JOIN asset_protocols p ON p.org_id = a.org_id AND p.asset_id = a.id AND p.protocol = $3
-			WHERE ac.org_id = $1 AND ac.status = 'active' AND a.status = 'active'
+			WHERE ac.org_id = $1 AND ac.status = 'active' AND a.status = 'active' AND NOT ac.service_account
 			ORDER BY lower(a.name), a.id, ac.username
 			LIMIT $2`, org, MaxTargetAccounts+1, protocol)
 		if err != nil {
@@ -118,7 +144,7 @@ func (s *Store) TargetsFor(ctx context.Context, org, user uuid.UUID, client neti
 		var r row
 		var all []row
 		if _, err := pgx.ForEachRow(rows, []any{&r.account.ID, &r.account.Username, &r.account.CredentialType, &r.account.Privileged,
-			&r.asset.ID, &r.asset.Name, &r.asset.Address, &r.asset.Platform, &r.asset.Node, &r.asset.Port, &r.asset.Tags, &r.asset.Protocols}, func() error {
+			&r.asset.ID, &r.asset.Name, &r.asset.Address, &r.asset.Platform, &r.asset.Description, &r.asset.Node, &r.asset.Port, &r.asset.Tags, &r.asset.Protocols}, func() error {
 			all = append(all, r)
 			return nil
 		}); err != nil {
@@ -130,7 +156,7 @@ func (s *Store) TargetsFor(ctx context.Context, org, user uuid.UUID, client neti
 
 		used := map[uuid.UUID]bool{}
 		for _, r := range all {
-			f := Facts{Asset: r.asset.ID, Nodes: ancestors(r.asset.Node), Groups: groups}
+			f := uf.facts(r.asset.ID, ancestors(r.asset.Node), groups, nodes, r.account.Username, r.asset.Name, r.asset.Address, r.asset.Platform, r.asset.Tags)
 			d := Evaluate(policies, Request{User: user, Account: r.account.ID, Protocol: protocol, SourceIP: client, At: at}, f)
 			if !d.Allowed {
 				continue

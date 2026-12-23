@@ -75,6 +75,11 @@ design.
     same write is dropped. Keystrokes typed ahead after an accepted Enter
     wait for its answer, so that the next line is read from a settled
     display.
+    Output that ends a row while the user types (the messages of a login,
+    a background job) does not end their line: it is checked with what was
+    typed before, as displayed when every part was, otherwise as a line
+    typed without echo. The first line of a channel waits for its own echo
+    (at most 500 ms more), not only for the display to settle.
   - A shell without a terminal shows no lines to check: when a deny
     applies to the connection, it is refused.
 - **Records.** A command a policy matched keeps the policy's ID, name,

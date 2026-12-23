@@ -80,6 +80,9 @@ type driveSync struct {
 
 	up, down bool
 	maxFile  int64
+	// maxUp and maxDown bound a file each way: maxFile, or less when a
+	// clipboard policy says so (ADR-0160).
+	maxUp, maxDown int64
 
 	state      map[string]*syncState
 	prevLocal  map[string]fileMeta
@@ -103,7 +106,7 @@ func validName(n string) bool {
 
 // driveDir creates the session's directory, shared with guacd.
 func (s *Server) driveDir(g Grant) (string, error) {
-	if s.DriveDir == "" || g.Mode != "rdp" || (!g.May("upload") && !g.May("download")) {
+	if s.DriveDir == "" || g.Mode != "rdp" || (!g.MayUpload() && !g.MayDownload()) {
 		return "", nil
 	}
 	if _, err := uuid.Parse(g.ID); err != nil {
@@ -156,8 +159,17 @@ func (s *Server) runDrive(ctx context.Context, g Grant, dr *rdpdr.Server, dir st
 		return
 	}
 	d := &driveSync{s: s, g: g, log: log, dr: dr, dir: dir, root: root, dev: dev,
-		up: g.May("upload"), down: g.May("download"), maxFile: s.driveMaxFile(),
+		up: g.MayUpload(), down: g.MayDownload(), maxFile: s.driveMaxFile(),
 		state: map[string]*syncState{}, refused: map[string]bool{}}
+	d.maxUp, d.maxDown = d.maxFile, d.maxFile
+	if _, _, down, up := g.ClipLimits(); up > 0 || down > 0 {
+		if up > 0 {
+			d.maxUp = min(up, d.maxFile)
+		}
+		if down > 0 {
+			d.maxDown = min(down, d.maxFile)
+		}
+	}
 	d.base = `\`
 	if !exchangeDrive(dev) {
 		d.base = `\` + DriveName
@@ -356,7 +368,7 @@ func (d *driveSync) refuse(op, rel string, m fileMeta) {
 
 // copyUp copies a file of the client to the desktop.
 func (d *driveSync) copyUp(ctx context.Context, rel string, m fileMeta) error {
-	if !d.up || m.size > d.maxFile {
+	if !d.up || m.size > d.maxUp {
 		d.refuse("upload", rel, m)
 		return nil
 	}
@@ -445,7 +457,7 @@ func (d *driveSync) fetch(ctx context.Context, rel string) (int64, string, error
 		if len(b) == 0 {
 			break
 		}
-		if off+int64(len(b)) > d.maxFile {
+		if off+int64(len(b)) > d.maxUp {
 			_ = out.Close()
 			return off, "", errors.New("file grew past the size limit")
 		}
@@ -467,7 +479,7 @@ func (d *driveSync) fetch(ctx context.Context, rel string) (int64, string, error
 
 // copyDown copies a file of the desktop to the client.
 func (d *driveSync) copyDown(ctx context.Context, rel string, m fileMeta) error {
-	if !d.down || m.size > d.maxFile {
+	if !d.down || m.size > d.maxDown {
 		d.refuse("download", rel, m)
 		return nil
 	}
@@ -519,7 +531,7 @@ func (d *driveSync) push(ctx context.Context, rel string) (int64, string, error)
 	for {
 		n, err := in.Read(buf)
 		if n > 0 {
-			if off+int64(n) > d.maxFile {
+			if off+int64(n) > d.maxDown {
 				return off, "", errors.New("file grew past the size limit")
 			}
 			if err := d.dr.Write(ctx, d.dev.ID, f, off, buf[:n]); err != nil {

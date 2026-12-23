@@ -5,21 +5,23 @@ import { Info } from '../components/Info';
 import { useMemo, useState, type ReactNode, type SyntheticEvent } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { AssetIcon } from '../components/AssetIcon';
+import { FilterEditor } from '../components/FilterEditor';
+import { filterComplete, filterSummary, splitValues, type AttributeFilter } from '../lib/attrFilter';
 import { GroupCombo } from '../components/GroupCombo';
 import { MemberCombo } from '../components/MemberCombo';
 import { NodeTree } from '../components/NodeTree';
 import { ErrorLine, Loading } from '../components/ui';
+import { WeekGrid } from '../components/WeekGrid';
 import { useDebounced } from '../lib/debounce';
 import { useT } from '../lib/i18n';
 import { useAssets, useOrgAccounts } from '../lib/inventory';
 import type { Key } from '../lib/messages';
 import {
   ACTIONS,
-  WEEKDAYS,
   dayRuns,
   defaultActions,
   fromLocalInput,
-  splitList,
+  splitAddresses,
   toLocalInput,
   useDeletePolicy,
   usePolicies,
@@ -58,7 +60,8 @@ const PROTOCOL_NAMES: Record<string, string> = {
   kubernetes: 'Kubernetes',
 };
 
-const emptyWindow = (): ScheduleWindow => ({ days: ['mon', 'tue', 'wed', 'thu', 'fri'], start: '08:00', end: '18:00' });
+/** How a policy names its users, or its targets (ADR-0160). */
+type Scope = 'named' | 'all' | 'filter';
 
 function timeZones(): string[] {
   try {
@@ -151,6 +154,18 @@ function AccountSearch({ org, picked, onPick }: { org: string; picked: readonly 
 
 type TargetTab = 'nodes' | 'assets' | 'accounts';
 
+function ScopeTabs({ label, value, onChange, names }: { label: string; value: Scope; onChange: (s: Scope) => void; names: Record<Scope, string> }) {
+  return (
+    <div className="tabs pol-scope" role="radiogroup" aria-label={label}>
+      {(['named', 'all', 'filter'] as const).map((k) => (
+        <button key={k} type="button" role="radio" aria-checked={value === k} className={`tab${value === k ? ' on' : ''}`} onClick={() => { onChange(k); }}>
+          {names[k]}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 interface Preset {
   name: string;
   users: string[];
@@ -171,6 +186,12 @@ function Editor({ org, policy, preset }: { org: string; policy: AccessPolicy | u
   const [active, setActive] = useState((policy?.status ?? 'active') === 'active');
   const [actions, setActions] = useState<PolicyAction[]>(policy?.actions ?? defaultActions('allow'));
   const [actionsTouched, setActionsTouched] = useState(policy !== undefined);
+  const [priority, setPriority] = useState(String(policy?.priority ?? 50));
+  const [whoScope, setWhoScope] = useState<Scope>(policy?.all_users ? 'all' : policy?.user_filter.length ? 'filter' : 'named');
+  const [userFilter, setUserFilter] = useState<AttributeFilter>(policy?.user_filter ?? []);
+  const [whatScope, setWhatScope] = useState<Scope>(policy?.all_assets ? 'all' : policy?.asset_filter.length ? 'filter' : 'named');
+  const [assetFilter, setAssetFilter] = useState<AttributeFilter>(policy?.asset_filter ?? []);
+  const [accountNames, setAccountNames] = useState((policy?.account_names ?? []).join(', '));
   const [users, setUsers] = useState<string[]>(policy?.subjects.users ?? preset?.users ?? []);
   const [groups, setGroups] = useState<string[]>(policy?.subjects.groups ?? []);
   const [nodes, setNodes] = useState<string[]>(policy?.targets.nodes ?? []);
@@ -180,7 +201,7 @@ function Editor({ org, policy, preset }: { org: string; policy: AccessPolicy | u
   // Protocols stored outside the list (the API takes any name) stay chips of
   // their own, so that saving never widens a policy by dropping them.
   const chips = useMemo(() => [...POLICY_PROTOCOLS, ...(policy?.protocols ?? []).filter((p) => !(POLICY_PROTOCOLS as readonly string[]).includes(p))], [policy]);
-  const [cidrs, setCidrs] = useState((policy?.source_cidrs ?? []).join('\n'));
+  const [cidrs, setCidrs] = useState([...(policy?.source_cidrs ?? []), ...(policy?.source_ranges ?? [])].join('\n'));
   const [from, setFrom] = useState(toLocalInput(policy?.valid_from));
   const [until, setUntil] = useState(toLocalInput(policy?.valid_until));
   const [zone, setZone] = useState(policy?.time_zone ?? 'UTC');
@@ -211,9 +232,7 @@ function Editor({ org, policy, preset }: { org: string; policy: AccessPolicy | u
   const dayName = (d: Weekday) => t(`day.${d}` as Key);
   const done = () => { void navigate('/admin/policies'); };
 
-  const setWindow = (i: number, w: Partial<ScheduleWindow>) => {
-    setSchedule((s) => s.map((x, j) => (j === i ? { ...x, ...w } : x)));
-  };
+  const addresses = splitAddresses(cidrs);
   const submit = (e: SyntheticEvent) => {
     e.preventDefault();
     if (actions.length === 0) return;
@@ -226,10 +245,17 @@ function Editor({ org, policy, preset }: { org: string; policy: AccessPolicy | u
       effect,
       actions: ACTIONS.filter((a) => actions.includes(a)),
       status: active ? 'active' : 'disabled',
-      subjects: { users, groups },
-      targets: { nodes, assets, accounts },
+      priority: Number(priority),
+      subjects: whoScope === 'named' ? { users, groups } : { users: [], groups: [] },
+      all_users: whoScope === 'all',
+      user_filter: whoScope === 'filter' ? userFilter : [],
+      targets: whatScope === 'named' ? { nodes, assets, accounts } : { nodes: [], assets: [], accounts: [] },
+      all_assets: whatScope === 'all',
+      asset_filter: whatScope === 'filter' ? assetFilter : [],
+      account_names: splitValues(accountNames),
       protocols: chips.filter((p) => protocols.includes(p)),
-      source_cidrs: splitList(cidrs),
+      source_cidrs: addresses.cidrs,
+      source_ranges: addresses.ranges,
       time_zone: zone.trim() || 'UTC',
       schedule,
       ...(effect === 'allow' && confirmOn && confirmUsers.length + confirmGroups.length > 0
@@ -273,12 +299,23 @@ function Editor({ org, policy, preset }: { org: string; policy: AccessPolicy | u
 
   // The policy in words, as it will act.
   const list = (ids: readonly string[], prefix = '') => ids.map((id) => `${prefix}${label(id)}`);
-  const who = [...list(users), ...list(groups, '@')];
-  const what = [...list(nodes).map((n) => `${n}/`), ...list(assets), ...list(accounts)];
+  const who =
+    whoScope === 'all' ? [t('who.all')]
+    : whoScope === 'filter' ? (userFilter.length && filterComplete(userFilter) ? [filterSummary(userFilter, t)] : [])
+    : [...list(users), ...list(groups, '@')];
+  const what = [
+    ...(whatScope === 'all' ? [t('what.all')]
+    : whatScope === 'filter' ? (assetFilter.length && filterComplete(assetFilter) ? [filterSummary(assetFilter, t)] : [])
+    : [...list(nodes).map((n) => `${n}/`), ...list(assets), ...list(accounts)]),
+  ];
+  const byName = splitValues(accountNames);
+  if (what.length && byName.length) what.push(t('pol.sumAccounts', { names: byName.join(', ') }));
+  const prio = Number(priority);
+  const prioOk = Number.isInteger(prio) && prio >= 1 && prio <= 1000;
   const rights = ACTIONS.filter((a) => actions.includes(a)).map((a) => t(`action.${a}`));
   const by = protocols.length ? chips.filter((p) => protocols.includes(p)).map((p) => PROTOCOL_NAMES[p] ?? p) : [t('pol.anyProtocol')];
   const when: string[] = [];
-  if (splitList(cidrs).length) when.push(t('pol.sumFrom', { what: splitList(cidrs).join(', ') }));
+  if (addresses.cidrs.length + addresses.ranges.length) when.push(t('pol.sumFrom', { what: [...addresses.cidrs, ...addresses.ranges].join(', ') }));
   if (schedule.length) when.push(schedule.map((w) => `${dayRuns(w.days, (d) => dayName(d).slice(0, 3))} ${w.start}–${w.end}`).join(' ; ') + ` (${zone})`);
   if (from) when.push(t('pol.sumSince', { at: from.replace('T', ' ') }));
   if (until) when.push(t('pol.sumUntil', { at: until.replace('T', ' ') }));
@@ -289,6 +326,8 @@ function Editor({ org, policy, preset }: { org: string; policy: AccessPolicy | u
     who.length === 0 ? 'pol.needWho'
     : what.length === 0 ? 'pol.needWhat'
     : actions.length === 0 ? 'policies.noAction'
+    : !prioOk ? 'pol.needPriority'
+    : schedule.length > 84 ? 'grid.tooManyShort'
     : confirms && (reviewers.length === 0 || !minutesOk) ? 'pol.needReviewer'
     : undefined;
 
@@ -304,6 +343,10 @@ function Editor({ org, policy, preset }: { org: string; policy: AccessPolicy | u
             <span className="d">{t('policies.description')}</span>
             <input className="box" maxLength={1000} value={description} onChange={(e) => { setDescription(e.target.value); }} />
           </label>
+          <label className="pol-prio">
+            <span className="d">{t('sir.priority')}</span>
+            <input className="box num" type="number" min={1} max={1000} value={priority} onChange={(e) => { setPriority(e.target.value); }} />
+          </label>
           <label className="check pol-active">
             <input type="checkbox" checked={active} onChange={(e) => { setActive(e.target.checked); }} />
             {t('policies.active')}
@@ -311,6 +354,9 @@ function Editor({ org, policy, preset }: { org: string; policy: AccessPolicy | u
         </div>
 
         <Step n={1} title={t('pol.who')} hint={t('pol.whoHint')}>
+          <ScopeTabs label={t('pol.who')} value={whoScope} onChange={setWhoScope} names={{ named: t('who.named'), all: t('who.all'), filter: t('who.filter') }} />
+          {whoScope === 'filter' && <FilterEditor id="pol-user-filter" kind="user" value={userFilter} onChange={setUserFilter} />}
+          {whoScope === 'named' && (
           <div className="pol-two">
             <div>
               <label htmlFor="pol-users" className="d">
@@ -327,9 +373,14 @@ function Editor({ org, policy, preset }: { org: string; policy: AccessPolicy | u
               <Chips ids={groups} label={label} prefix="@" onRemove={(id) => { setGroups((g) => g.filter((x) => x !== id)); }} />
             </div>
           </div>
+          )}
         </Step>
 
         <Step n={2} title={t('pol.what')} hint={t('pol.whatHint')}>
+          <ScopeTabs label={t('pol.what')} value={whatScope} onChange={setWhatScope} names={{ named: t('what.named'), all: t('what.all'), filter: t('what.filter') }} />
+          {whatScope === 'filter' && <FilterEditor id="pol-asset-filter" kind="asset" value={assetFilter} onChange={setAssetFilter} />}
+          {whatScope === 'named' && (
+          <>
           <div className="tabs pol-tabs" role="tablist" aria-label={t('pol.what')}>
             {(['assets', 'nodes', 'accounts'] as const).map((k) => {
               const n = k === 'assets' ? assets.length : k === 'nodes' ? nodes.length : accounts.length;
@@ -361,6 +412,12 @@ function Editor({ org, policy, preset }: { org: string; policy: AccessPolicy | u
             <Chips ids={assets} label={label} onRemove={(id) => { setAssets((v) => v.filter((x) => x !== id)); }} />
             <Chips ids={accounts} label={label} onRemove={(id) => { setAccounts((v) => v.filter((x) => x !== id)); }} />
           </div>
+          </>
+          )}
+          <label className="pol-names">
+            <span className="d">{t('pol.accountNames')}</span>
+            <input className="box" maxLength={2000} spellCheck={false} placeholder="root, postgres" value={accountNames} onChange={(e) => { setAccountNames(e.target.value); }} />
+          </label>
         </Step>
 
         <Step n={3} title={t('pol.rights')} hint={t('pol.rightsHint')}>
@@ -460,7 +517,7 @@ function Editor({ org, policy, preset }: { org: string; policy: AccessPolicy | u
             <div className="pol-cond">
               <label>
                 <span className="d">{t('policies.cidrs')}</span>
-                <textarea className="box" rows={2} spellCheck={false} placeholder="10.0.0.0/8" value={cidrs} onChange={(e) => { setCidrs(e.target.value); }} />
+                <textarea className="box" rows={2} spellCheck={false} placeholder="10.0.0.0/8  10.1.0.1-10.1.0.50" value={cidrs} onChange={(e) => { setCidrs(e.target.value); }} />
               </label>
               <div className="pol-two">
                 <label>
@@ -483,38 +540,7 @@ function Editor({ org, policy, preset }: { org: string; policy: AccessPolicy | u
               </datalist>
               <div>
                 <span className="d">{t('policies.schedule')}</span>
-                <div className="windows">
-                  {schedule.length === 0 && <span className="f">{t('policies.anyTime')}</span>}
-                  {schedule.map((w, i) => (
-                    <div key={i} className="win" role="group" aria-label={t('policies.window', { n: i + 1 })}>
-                      {WEEKDAYS.map((d) => (
-                        <button
-                          key={d}
-                          type="button"
-                          className={`tab${w.days.includes(d) ? ' on' : ''}`}
-                          aria-pressed={w.days.includes(d)}
-                          aria-label={dayName(d)}
-                          onClick={() => {
-                            setWindow(i, { days: w.days.includes(d) ? w.days.filter((x) => x !== d) : WEEKDAYS.filter((x) => x === d || w.days.includes(x)) });
-                          }}
-                        >
-                          {dayName(d).slice(0, 2)}
-                        </button>
-                      ))}
-                      <input className="box hm" aria-label={t('policies.start')} pattern="([01][0-9]|2[0-3]):[0-5][0-9]" required value={w.start} onChange={(e) => { setWindow(i, { start: e.target.value }); }} />
-                      –
-                      <input className="box hm" aria-label={t('policies.end')} pattern="([01][0-9]|2[0-3]):[0-5][0-9]|24:00" required value={w.end} onChange={(e) => { setWindow(i, { end: e.target.value }); }} />
-                      <button type="button" className="btn" aria-label={t('policies.removeWindow', { n: i + 1 })} onClick={() => { setSchedule((s) => s.filter((_, j) => j !== i)); }}>
-                        ×
-                      </button>
-                    </div>
-                  ))}
-                  {schedule.length < 28 && (
-                    <button type="button" className="btn" onClick={() => { setSchedule((s) => [...s, emptyWindow()]); }}>
-                      + {t('policies.addWindow')}
-                    </button>
-                  )}
-                </div>
+                <WeekGrid value={schedule} onChange={setSchedule} label={t('policies.schedule')} />
               </div>
             </div>
           )}
@@ -548,7 +574,7 @@ function Editor({ org, policy, preset }: { org: string; policy: AccessPolicy | u
         {save.isError && <ErrorLine error={save.error} />}
         {del.isError && <ErrorLine error={del.error} />}
         <div className="actions">
-          <button className="btn pri" type="submit" disabled={busy || actions.length === 0 || (confirms && (reviewers.length === 0 || !minutesOk))}>
+          <button className="btn pri" type="submit" disabled={busy || missing !== undefined}>
             {policy ? t('policies.save') : t('common.create')} ↵
           </button>
           <Link className="btn" to="/admin/policies">

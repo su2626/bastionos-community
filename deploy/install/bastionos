@@ -30,13 +30,33 @@
 #                       its PostgreSQL, OpenBao and storage become the
 #                       first members of replicated ones (data kept); the
 #                       others join from the console with the same names
+#   bastionos ntp sync|status                  applies the NTP sources chosen
+#                       in the console (a timer runs it every minute,
+#                       ADR-0156), or shows this host's clock
 #   bastionos status                           services, version, health,
 #                       certificate expiry
 #   bastionos apply                            starts again after an edit of
 #                       deploy/compose/.env, or after a new license was
 #                       imported (its premium modules)
-#   bastionos backup    [dir]                  PostgreSQL, OpenBao, objects,
-#                       encrypted secrets (ADR-0055)
+#   bastionos backup    [dir] [--only PARTS] [--no-upload]
+#                       PostgreSQL, OpenBao, configuration, logs,
+#                       recordings, encrypted secrets (ADR-0055); with a
+#                       target, the whole backup encrypted and copied off
+#                       the host (ADR-0155). PARTS: database,data,config,
+#                       logs,recordings (default: all)
+#   bastionos backup target s3|sftp|dir|none|show|test
+#                       where the copies go: an S3-compatible bucket, an
+#                       SFTP server (its key confirmed once), or a
+#                       directory mounted on the host (a NAS)
+#   bastionos backup passphrase [--passphrase-file F]
+#                       stores the backups' passphrase on this host (owner
+#                       only) for unattended backups; keep it in a vault
+#   bastionos backup schedule hourly|daily|weekly|off [--at HH:MM]
+#                       [--keep N] [--keep-local N] [--only PARTS]
+#                       a systemd timer (or cron) taking the backups
+#   bastionos backup status | list | fetch NAME [dir]
+#                       the last run; the archives off the host; one
+#                       brought back, decrypted, ready for restore
 #   bastionos restore   [--allow-unauthenticated] [--allow-plain-secrets] <dir>
 #                                      into an empty installation
 #   bastionos admin-password [user]            sets a password (break-glass)
@@ -856,6 +876,7 @@ cmd_install() {
 
   summary "$user" "${shown:+$pw}"
   link_command
+  ntp_units
 }
 
 # Optional hidden answer: empty is allowed.
@@ -926,6 +947,7 @@ EOF
 
   bastionos status          $(t "state and health" "état et santé")
   bastionos backup          $(t "backup (keep its passphrase in a vault)" "sauvegarde (rangez sa phrase de passe dans un coffre)")
+  bastionos backup schedule $(t "daily backups, copied to S3 or SFTP (bastionos backup target)" "sauvegardes chaque jour, copiées vers S3 ou SFTP (bastionos backup target)")
   bastionos upgrade         $(t "upgrade to the latest version" "mise à jour vers la dernière version")
 
   Enterprise                $(t "import the license (Settings > License), then: bastionos upgrade --edition enterprise" "importez la licence (Paramètres > Licence), puis : bastionos upgrade --edition enterprise")
@@ -1020,6 +1042,7 @@ cmd_apply() {
   ha_publish
   ha_firewall_auto
   link_command
+  ntp_units
 }
 
 # ha_publish: on a host of several (BASTION_HA_HOSTS=yes, Enterprise), the
@@ -1126,6 +1149,7 @@ cmd_upgrade() {
         if ! newer "$latest" "$current"; then
           say "${G}$(t "already up to date: $current (latest: $latest)" "déjà à jour : $current (dernière version : $latest)")$N"
           link_command
+          ntp_units
           return 0
         fi
         target=$latest ;;
@@ -1176,10 +1200,11 @@ cmd_upgrade() {
 
 upgrade_backup() {
   [ "$1" = yes ] || return 0
-  [ -n "$TTY" ] || [ -n "${BASTION_BACKUP_PASSPHRASE_FILE:-}" ] ||
+  [ -n "$TTY" ] || [ -n "${BASTION_BACKUP_PASSPHRASE_FILE:-}" ] || backup_has_passphrase ||
     die "$(t "the backup before the upgrade needs its passphrase: run in a terminal, set BASTION_BACKUP_PASSPHRASE_FILE, or pass --no-backup" "la sauvegarde avant la mise à jour demande sa phrase de passe : lancez dans un terminal, définissez BASTION_BACKUP_PASSPHRASE_FILE, ou passez --no-backup")"
   step "$(t "Backup before the upgrade" "Sauvegarde avant la mise à jour")"
-  cmd_backup
+  # Kept on this host: a copy off it is the scheduled backups' job.
+  cmd_backup_take --no-upload
 }
 
 # ------------------------------------------------------------------ editions
@@ -1194,7 +1219,10 @@ upgrade_backup() {
 # from 1.2, the other Enterprise images (ENTERPRISE_OTHERS, "name=id"
 # words): the SSH gateway with the remote gateways' listeners, the relay
 # entry, the site connector and the access relay (ADR-0111).
-ENTERPRISE_DIR= ENTERPRISE_ARCHIVE= ENTERPRISE_IMAGE= ENTERPRISE_ID= ENTERPRISE_OTHERS=
+# ENTERPRISE_STORE holds, as "name=id" words, the other ID each image takes
+# in a containerd image store (ADR-0158): the control plane read it from
+# the checked archive and checked it leads to the manifest's config.
+ENTERPRISE_DIR= ENTERPRISE_ARCHIVE= ENTERPRISE_IMAGE= ENTERPRISE_ID= ENTERPRISE_OTHERS= ENTERPRISE_STORE=
 
 # enterprise_fetch VERSION [BUNDLE]: downloads (or takes from BUNDLE) and
 # verifies the archive of VERSION.
@@ -1235,11 +1263,12 @@ enterprise_fetch() {
       die "$(t "no Enterprise archive: nothing was changed, the installation keeps running" "pas d'archive Enterprise : rien n'a été changé, l'installation continue de tourner")"
     }
   fi
-  ENTERPRISE_ARCHIVE= ENTERPRISE_IMAGE= ENTERPRISE_ID= ENTERPRISE_OTHERS=
+  ENTERPRISE_ARCHIVE= ENTERPRISE_IMAGE= ENTERPRISE_ID= ENTERPRISE_OTHERS= ENTERPRISE_STORE=
   while read -r line; do
     if [ -z "$ENTERPRISE_ARCHIVE" ]; then ENTERPRISE_ARCHIVE="$ENTERPRISE_DIR/${line#* }"; continue; fi
     name=${line% *} id=${line#* }
     case $name in
+      "store bastionos/"*-enterprise:*) ENTERPRISE_STORE="$ENTERPRISE_STORE ${name#store }=${line##* }" ;;
       bastionos/controlplane-enterprise:*) ENTERPRISE_IMAGE=$name ENTERPRISE_ID=$id ;;
       bastionos/*-enterprise:*) ENTERPRISE_OTHERS="$ENTERPRISE_OTHERS $name=$id" ;;
     esac
@@ -1249,16 +1278,28 @@ enterprise_fetch() {
 }
 
 # enterprise_load: docker load of the verified archive, then its image is
-# checked to be the manifest's.
+# checked to be the manifest's: Docker's ID of the image is the manifest's
+# config digest (classic image store) or the digest the archive gives the
+# image and that leads to that config (containerd image store, ADR-0158).
 enterprise_load() {
   docker load -q -i "$ENTERPRISE_ARCHIVE" >/dev/null || die "docker load ${ENTERPRISE_ARCHIVE##*/}"
-  local pair
+  local pair got
   for pair in "$ENTERPRISE_IMAGE=$ENTERPRISE_ID" $ENTERPRISE_OTHERS; do
-    [ "$(docker image inspect -f '{{.Id}}' "${pair%%=*}" 2>/dev/null)" = "${pair#*=}" ] ||
+    got=$(docker image inspect -f '{{.Id}}' "${pair%%=*}" 2>/dev/null) || got=
+    [ -n "$got" ] && image_id_ok "${pair%%=*}" "${pair#*=}" "$got" ||
       die "$(t "the loaded image is not the manifest's: ${pair%%=*}" "l'image chargée n'est pas celle du manifeste : ${pair%%=*}")"
   done
   # A downloaded archive is not kept (a bundle given by hand is).
   case $ENTERPRISE_DIR in "$BASTION_HOME"/.enterprise.*) rm -rf "$ENTERPRISE_DIR" ;; esac
+}
+
+# image_id_ok NAME CONFIG GOT: whether GOT, Docker's ID of image NAME, is
+# the manifest's config digest or one of the IDs of ENTERPRISE_STORE for
+# that name.
+image_id_ok() {
+  [ "$3" = "$2" ] && return 0
+  case " $ENTERPRISE_STORE " in *" $1=$3 "*) return 0 ;; esac
+  return 1
 }
 
 # enterprise_env: the Enterprise images in the environment of compose,
@@ -1383,7 +1424,7 @@ enterprise_dev() {
     die "$(t "$1 is not a development build (label com.bastion-os.go-tags: \"$tags\"): --dev-image takes only an image built with GO_TAGS=devlicense" "$1 n'est pas une construction de développement (label com.bastion-os.go-tags : « $tags ») : --dev-image ne prend qu'une image construite avec GO_TAGS=devlicense")" ;;
   esac
   warn "$(t "test only: $1 accepts the development license, signed with a publicly known key; its migrations may be newer than $(envget BASTION_VERSION), keep the backup to go back" "essai seulement : $1 accepte la licence de développement, signée avec une clé connue de tous ; ses migrations peuvent être plus récentes que $(envget BASTION_VERSION), gardez la sauvegarde pour revenir en arrière")"
-  ENTERPRISE_IMAGE=$1 ENTERPRISE_OTHERS=
+  ENTERPRISE_IMAGE=$1 ENTERPRISE_OTHERS= ENTERPRISE_STORE=
 }
 
 # change_edition EDITION BACKUP BUNDLE [DEVIMAGE]: same version, other
@@ -1438,16 +1479,543 @@ cmd_status() {
       warn "$(t "certificate ${f#"$SECRETS"/} expires on $end" "le certificat ${f#"$SECRETS"/} expire le $end")"
     fi
   done
+  # The last backup (ADR-0155).
+  if [ -s "$BACKUP_HOME/last-run" ]; then
+    local when result
+    when=$(sed -n 's/^when=//p' "$BACKUP_HOME/last-run"); result=$(sed -n 's/^result=//p' "$BACKUP_HOME/last-run")
+    if [ "$result" = ok ]; then say "$(t "last backup: $when" "dernière sauvegarde : $when")"; else warn "$(t "the last backup failed ($when): bastionos backup status" "la dernière sauvegarde a échoué ($when) : bastionos backup status")"; fi
+  elif [ -z "$(envget BASTION_BACKUP_SCHEDULE)" ] || [ "$(envget BASTION_BACKUP_SCHEDULE)" = off ]; then
+    say "$(t "no scheduled backup (bastionos backup schedule daily)" "aucune sauvegarde planifiée (bastionos backup schedule daily)")"
+  fi
 }
 wait_healthy_once() {
   http_ok "http://$(loopback API):$(envget BASTION_API_PORT)/api/v1/system/health"
 }
 
+# ------------------------------------------------------------------ backups
+# Backups (ADR-0055) and their copy off the host (ADR-0155). Everything the
+# copy needs stays in BACKUP_HOME, readable by the owner only and never in
+# a backup: the passphrase, and the target's credentials. Its other
+# settings are BASTION_BACKUP_* lines of deploy/compose/.env.
+BACKUP_HOME="$BASTION_HOME/.backup"
+BACKUP_PARTS_ALL=database,data,config,logs,recordings
+# The names of the archives this command writes, and the only ones its
+# retention removes.
+BACKUP_NAME_RE='^bastionos-[0-9]{8}T[0-9]{6}Z\.tar\.gpg$'
+
+backup_target() { envget BASTION_BACKUP_TARGET; }
+backup_parts() { local p; p=$(envget BASTION_BACKUP_PARTS || true); printf '%s' "${p:-$BACKUP_PARTS_ALL}"; }
+backup_has_passphrase() { [ -s "$BACKUP_HOME/passphrase" ]; }
+
+# Said when the passphrase is chosen and after every backup: without the
+# passphrase, no backup can be restored.
+backup_vault_warning() {
+  say ""
+  say "$Y$B$(t "KEEP THE PASSPHRASE IN A VAULT" "RANGEZ LA PHRASE DE PASSE DANS UN COFFRE")$N"
+  say "$(t "  Every backup is encrypted with it. It is never in a backup, and nobody can" "  Toutes les sauvegardes sont chiffrées avec elle. Elle n'est dans aucune sauvegarde,")"
+  say "$(t "  recover it: without it, no backup can be restored, not even by BastionOS." "  et personne ne peut la retrouver : sans elle, aucune sauvegarde ne se restaure.")"
+  say "$(t "  Store a copy in a password manager or a safe, away from this host." "  Gardez-en une copie dans un gestionnaire de mots de passe ou un coffre, hors de cet hôte.")"
+}
+
+# backup_set_passphrase [FILE]: the passphrase of the backups, from FILE or
+# asked twice, kept in BACKUP_HOME/passphrase (mode 600). The operator
+# confirms it is in a vault.
+backup_set_passphrase() {
+  local from=${1:-} pass= again= stored=
+  (umask 077 && mkdir -p "$BACKUP_HOME")
+  if [ -n "$from" ]; then
+    [ -r "$from" ] || die "$(t "$from cannot be read" "$from est illisible")"
+    IFS= read -r pass <"$from" || [ -n "$pass" ] || die "$(t "$from is empty" "$from est vide")"
+  else
+    [ -n "$TTY" ] || die "$(t "no terminal to ask the passphrase: give --passphrase-file FILE" "pas de terminal pour demander la phrase de passe : passez --passphrase-file FICHIER")"
+    backup_vault_warning
+    ask_secret pass "$(t "Passphrase of the backups (12 characters at least, hidden)" "Phrase de passe des sauvegardes (12 caractères au moins, masquée)")"
+    ask_secret again "$(t "Same passphrase again" "La même phrase de passe")"
+    [ "$pass" = "$again" ] || die "$(t "the two passphrases differ" "les deux phrases de passe diffèrent")"
+  fi
+  [ "${#pass}" -ge 12 ] || die "$(t "the passphrase must have at least 12 characters" "la phrase de passe doit avoir au moins 12 caractères")"
+  if [ -n "$TTY" ]; then
+    ask_yn stored "$(t "Is the passphrase stored in a vault, away from this host?" "La phrase de passe est-elle rangée dans un coffre, hors de cet hôte ?")" ""
+    [ "$stored" = yes ] || die "$(t "store it in a vault first, then run this again" "rangez-la d'abord dans un coffre, puis relancez")"
+  fi
+  (umask 077 && printf '%s\n' "$pass" >"$BACKUP_HOME/passphrase.new") && mv "$BACKUP_HOME/passphrase.new" "$BACKUP_HOME/passphrase"
+  say "${G}$(t "Passphrase kept in $BACKUP_HOME/passphrase (owner only)." "Phrase de passe gardée dans $BACKUP_HOME/passphrase (propriétaire seulement).")$N"
+}
+
+# backup_secret NAME "question" [FILE]: a credential of the target, from
+# FILE or asked, kept in BACKUP_HOME/NAME (mode 600).
+backup_secret() {
+  local name=$1 q=$2 from=${3:-} v=
+  (umask 077 && mkdir -p "$BACKUP_HOME")
+  if [ -n "$from" ]; then
+    [ -r "$from" ] || die "$(t "$from cannot be read" "$from est illisible")"
+    (umask 077 && cp -- "$from" "$BACKUP_HOME/$name")
+    return
+  fi
+  ask_secret v "$q"
+  [ -n "$v" ] || die "$(t "nothing given" "rien de saisi")"
+  (umask 077 && printf '%s\n' "$v" >"$BACKUP_HOME/$name")
+}
+
+# backup_run_target ARGS...: "controlplane backup-target ARGS" in a
+# one-shot container of the control plane's image, with the target's
+# settings and the credentials of BACKUP_HOME (read-only). Extra mounts
+# come before "--" as -v options.
+backup_run_target() {
+  local opts=() k v
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do opts+=("$1"); shift; done
+  [ "${1:-}" != -- ] || shift
+  while IFS='=' read -r k v; do
+    case $k in
+      BASTION_BACKUP_TARGET) [ -n "${BACKUP_TARGET_OVERRIDE:-}" ] || [ -z "$v" ] || opts+=(-e "$k=$v") ;;
+      BASTION_BACKUP_S3_*|BASTION_BACKUP_SFTP_*) [ -z "$v" ] || opts+=(-e "$k=$v") ;;
+    esac
+  done <"$ENV_FILE"
+  [ -z "${BACKUP_TARGET_OVERRIDE:-}" ] || opts+=(-e "BASTION_BACKUP_TARGET=$BACKUP_TARGET_OVERRIDE")
+  for k in s3_access_key:BASTION_BACKUP_S3_ACCESS_KEY_FILE s3_secret_key:BASTION_BACKUP_S3_SECRET_KEY_FILE \
+           sftp_key:BASTION_BACKUP_SFTP_KEY_FILE sftp_password:BASTION_BACKUP_SFTP_PASSWORD_FILE s3_ca.pem:BASTION_BACKUP_S3_CA_FILE; do
+    [ ! -s "$BACKUP_HOME/${k%%:*}" ] || opts+=(-e "${k#*:}=/run/backup/${k%%:*}")
+  done
+  # The host's proxy, if it has one, for a target outside.
+  for k in HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy; do
+    [ -z "${!k:-}" ] || opts+=(-e "$k=${!k}")
+  done
+  compose run --rm --no-deps -T --user 0:0 -v "$BACKUP_HOME:/run/backup:ro" "${opts[@]}" \
+    --entrypoint /usr/local/bin/service controlplane backup-target "$@"
+}
+
+# The copy off the host, for each kind of target. A directory target (a
+# NAS or a disk mounted on the host) is handled here; S3 and SFTP by the
+# control plane's image.
+backup_put() {
+  local file=$1 name=$2 dir
+  case $(backup_target) in
+    dir)
+      dir=$(envget BASTION_BACKUP_DIR_PATH)
+      mkdir -p "$dir" && cp -- "$file" "$dir/.part-$name" && mv -f -- "$dir/.part-$name" "$dir/$name"
+      ;;
+    s3|sftp) backup_run_target -v "$file:/backup/$name:ro" -- put "$name" "/backup/$name" ;;
+    *) return 1 ;;
+  esac
+}
+# backup_list: "name<TAB>size<TAB>modified" lines, oldest first.
+backup_list() {
+  local dir f
+  case $(backup_target) in
+    dir)
+      dir=$(envget BASTION_BACKUP_DIR_PATH)
+      [ -d "$dir" ] || return 0
+      for f in "$dir"/bastionos-*; do
+        [ -f "$f" ] || continue
+        printf '%s\t%s\t%s\n' "${f##*/}" "$(stat -c %s "$f")" "$(date -u -d "@$(stat -c %Y "$f")" +%Y-%m-%dT%H:%M:%SZ)"
+      done | sort -t "$(printf '\t')" -k3,3 -k1,1
+      ;;
+    s3|sftp) backup_run_target -- list ;;
+  esac
+}
+backup_get() {
+  local name=$1 out=$2
+  case $(backup_target) in
+    dir) cp -- "$(envget BASTION_BACKUP_DIR_PATH)/$name" "$out" ;;
+    s3|sftp) backup_run_target -- get "$name" >"$out" ;;
+  esac
+}
+backup_delete() {
+  case $(backup_target) in
+    dir) (cd "$(envget BASTION_BACKUP_DIR_PATH)" && rm -f -- "$@") ;;
+    s3|sftp) backup_run_target -- delete "$@" ;;
+  esac
+}
+
+# backup_prune KEEP: removes the oldest archives of this command beyond
+# KEEP, never the newest.
+backup_prune() {
+  local keep=$1 names n
+  [[ $keep =~ ^[0-9]+$ ]] && [ "$keep" -ge 1 ] || return 0
+  names=$(backup_list | cut -f1 | grep -E "$BACKUP_NAME_RE" || true)
+  n=$(printf '%s' "$names" | grep -c . || true)
+  [ "$n" -gt "$keep" ] || return 0
+  # shellcheck disable=SC2046 # names match BACKUP_NAME_RE: no space, no glob
+  backup_delete $(printf '%s\n' "$names" | head -n $((n - keep)))
+  say "$(t "retention: $((n - keep)) older archive(s) removed, $keep kept" "rétention : $((n - keep)) archive(s) plus ancienne(s) retirée(s), $keep gardée(s)")"
+}
+
+# backup_prune_local KEEP: the backup directories this command wrote under
+# backups/, beyond the KEEP newest (0: none kept once copied off the host).
+backup_prune_local() {
+  local keep=$1 d
+  [[ $keep =~ ^[0-9]+$ ]] || return 0
+  [ -d "$BASTION_HOME/backups" ] || return 0
+  for d in $(cd "$BASTION_HOME/backups" && ls -1d [0-9]*T[0-9]*Z 2>/dev/null | sort | head -n "-$keep"); do
+    [ -f "$BASTION_HOME/backups/$d/MANIFEST.gpg" ] || continue
+    rm -rf -- "${BASTION_HOME:?}/backups/$d"
+  done
+}
+
+backup_size() { awk -v n="$1" 'BEGIN { split("B KiB MiB GiB TiB", u); i = 1; while (n >= 1024 && i < 5) { n /= 1024; i++ } printf (i == 1 ? "%d %s" : "%.1f %s"), n, u[i] }'; }
+
+backup_status_write() {
+  (umask 077 && mkdir -p "$BACKUP_HOME" && printf '%s\n' "$@" >"$BACKUP_HOME/last-run")
+}
+
+# cmd_backup_take [DIR] [--only PARTS] [--no-upload]: a backup; with a
+# target configured, the whole of it encrypted and copied off the host,
+# then the retention on both sides.
+cmd_backup_take() {
+  local dir= parts= upload=yes stamp name archive rc=0 target size started
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --only) parts=${2:-}; shift 2 ;;
+      --only=*) parts=${1#*=}; shift ;;
+      --no-upload) upload=no; shift ;;
+      -*) die "backup [$(t directory dossier)] [--only $BACKUP_PARTS_ALL] [--no-upload]" ;;
+      *) [ -z "$dir" ] || die "backup [$(t directory dossier)] [--only ...] [--no-upload]"; dir=$(readlink -m "$1"); shift ;;
+    esac
+  done
+  parts=${parts:-$(envget BASTION_BACKUP_PARTS)}
+  target=$(backup_target)
+  [ -n "$target" ] || upload=no
+  stamp=$(date -u +%Y%m%dT%H%M%SZ)
+  dir=${dir:-$BASTION_HOME/backups/$stamp}
+  name="bastionos-$stamp.tar.gpg"
+  started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  if [ "$upload" = yes ]; then
+    backup_has_passphrase || [ -n "${BASTION_BACKUP_PASSPHRASE_FILE:-}" ] ||
+      die "$(t "no stored passphrase for the copy off the host: bastionos backup passphrase" "pas de phrase de passe gardée pour la copie hors de l'hôte : bastionos backup passphrase")"
+    archive="$BASTION_HOME/backups/.$name"
+    mkdir -p "$BASTION_HOME/backups"
+  fi
+  (
+    cd "$COMPOSE_DIR"
+    export BASTION_COMPOSE="docker compose"
+    [ -z "$parts" ] || export BASTION_BACKUP_PARTS="$parts"
+    [ -z "${archive:-}" ] || export BASTION_BACKUP_ARCHIVE="$archive"
+    if [ -z "${BASTION_BACKUP_LOGS_SINCE:-}" ] && [ -n "$(envget BASTION_BACKUP_LOGS_SINCE)" ]; then
+      BASTION_BACKUP_LOGS_SINCE=$(envget BASTION_BACKUP_LOGS_SINCE)
+      export BASTION_BACKUP_LOGS_SINCE
+    fi
+    if [ -z "${BASTION_BACKUP_PASSPHRASE_FILE:-}" ] && backup_has_passphrase; then
+      export BASTION_BACKUP_PASSPHRASE_FILE="$BACKUP_HOME/passphrase"
+    fi
+    "$BASTION_HOME/scripts/compose-backup.sh" "$dir"
+  ) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    [ -z "${archive:-}" ] || rm -f -- "$archive"
+    backup_status_write "when=$started" "result=failed" "step=backup" "dir=$dir"
+    return "$rc"
+  fi
+  if [ "$upload" = yes ]; then
+    size=$(stat -c %s "$archive")
+    step "$(t "Copy off the host ($target): $name, $(backup_size "$size")" "Copie hors de l'hôte ($target) : $name, $(backup_size "$size")")"
+    if ! backup_put "$archive" "$name"; then
+      rm -f -- "$archive"
+      backup_status_write "when=$started" "result=failed" "step=upload" "dir=$dir" "target=$target"
+      die "$(t "the copy to $target failed; the backup is in $dir" "la copie vers $target a échoué ; la sauvegarde est dans $dir")"
+    fi
+    rm -f -- "$archive"
+    say "${G}$(t "Copied: $name" "Copiée : $name")$N"
+    backup_prune "$(envget BASTION_BACKUP_KEEP)" || warn "$(t "the retention could not remove old archives" "la rétention n'a pas pu retirer les anciennes archives")"
+    local keep_local
+    keep_local=$(envget BASTION_BACKUP_KEEP_LOCAL)
+    backup_prune_local "${keep_local:-1}"
+    backup_status_write "when=$started" "result=ok" "dir=$dir" "target=$target" "archive=$name" "size=$size"
+  else
+    backup_status_write "when=$started" "result=ok" "dir=$dir"
+  fi
+  backup_vault_warning
+}
+
+# bastionos backup target s3|sftp|dir|none: where the copies go. Answers
+# can come from the environment (BASTION_BACKUP_*), the credentials from
+# files (--access-key-file, --secret-key-file, --key-file,
+# --password-file).
+cmd_backup_target() {
+  local kind=${1:-} v fp ok= f_ak= f_sk= f_key= f_pw= f_ca=
+  [ $# -eq 0 ] || shift
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --access-key-file) f_ak=$2; shift 2 ;;
+      --secret-key-file) f_sk=$2; shift 2 ;;
+      --key-file) f_key=$2; shift 2 ;;
+      --password-file) f_pw=$2; shift 2 ;;
+      --ca-file) f_ca=$2; shift 2 ;;
+      *) die "backup target s3|sftp|dir|none|show|test [--access-key-file F] [--secret-key-file F] [--key-file F] [--password-file F] [--ca-file F]" ;;
+    esac
+  done
+  case $kind in
+    show|'')
+      say "$(t "target:" "destination :") ${B}$(backup_target || true)$N"
+      grep -E '^BASTION_BACKUP_' "$ENV_FILE" | grep -v '^BASTION_BACKUP_TARGET=' >&2 || true
+      return 0 ;;
+    test)
+      [ -n "$(backup_target)" ] || die "$(t "no target: bastionos backup target s3|sftp|dir" "aucune destination : bastionos backup target s3|sftp|dir")"
+      backup_target_check; return ;;
+    none)
+      envset BASTION_BACKUP_TARGET ""
+      say "$(t "Backups stay on this host." "Les sauvegardes restent sur cet hôte.")"; return 0 ;;
+    s3)
+      v=${BASTION_BACKUP_S3_ENDPOINT:-}; ask v "$(t "S3 endpoint (empty for AWS)" "Adresse S3 (vide pour AWS)")" "$(envget BASTION_BACKUP_S3_ENDPOINT)"; envset BASTION_BACKUP_S3_ENDPOINT "$v"
+      v=${BASTION_BACKUP_S3_REGION:-}; ask v "$(t "Region" "Région")" "$(envget BASTION_BACKUP_S3_REGION || true)"; envset BASTION_BACKUP_S3_REGION "${v:-us-east-1}"
+      v=${BASTION_BACKUP_S3_BUCKET:-}; ask v "$(t "Bucket" "Bucket")" "$(envget BASTION_BACKUP_S3_BUCKET)"; [ -n "$v" ] || die "bucket?"; envset BASTION_BACKUP_S3_BUCKET "$v"
+      v=${BASTION_BACKUP_S3_PREFIX:-}; ask v "$(t "Folder in the bucket" "Dossier dans le bucket")" "$(envget BASTION_BACKUP_S3_PREFIX || true)"; envset BASTION_BACKUP_S3_PREFIX "${v:-bastionos}"
+      v=${BASTION_BACKUP_S3_PATH_STYLE:-}; ask_yn v "$(t "Path-style addressing (MinIO, most S3-compatible stores)" "Adressage par chemin (MinIO, la plupart des S3 compatibles)")" "$( [ -z "$(envget BASTION_BACKUP_S3_ENDPOINT)" ] && echo n || echo y)"
+      envset BASTION_BACKUP_S3_PATH_STYLE "$( [ "$v" = yes ] && echo true || echo false)"
+      backup_has_secret s3_access_key && [ -z "$f_ak" ] || backup_secret s3_access_key "$(t "Access key ID" "Identifiant de clé d'accès")" "$f_ak"
+      backup_has_secret s3_secret_key && [ -z "$f_sk" ] || backup_secret s3_secret_key "$(t "Secret access key (hidden)" "Clé d'accès secrète (masquée)")" "$f_sk"
+      [ -z "$f_ca" ] || (umask 077 && cp -- "$f_ca" "$BACKUP_HOME/s3_ca.pem")
+      ;;
+    sftp)
+      v=${BASTION_BACKUP_SFTP_HOST:-}; ask v "$(t "SFTP server" "Serveur SFTP")" "$(envget BASTION_BACKUP_SFTP_HOST)"; [ -n "$v" ] || die "host?"; envset BASTION_BACKUP_SFTP_HOST "$v"
+      v=${BASTION_BACKUP_SFTP_PORT:-}; ask v "Port" "$(envget BASTION_BACKUP_SFTP_PORT || true)"; envset BASTION_BACKUP_SFTP_PORT "${v:-22}"
+      v=${BASTION_BACKUP_SFTP_USER:-}; ask v "$(t "Account" "Compte")" "$(envget BASTION_BACKUP_SFTP_USER)"; [ -n "$v" ] || die "user?"; envset BASTION_BACKUP_SFTP_USER "$v"
+      v=${BASTION_BACKUP_SFTP_DIR:-}; ask v "$(t "Remote directory" "Dossier distant")" "$(envget BASTION_BACKUP_SFTP_DIR || true)"; envset BASTION_BACKUP_SFTP_DIR "${v:-bastionos-backups}"
+      if [ -n "$f_key" ]; then backup_secret sftp_key "" "$f_key"; rm -f "$BACKUP_HOME/sftp_password"
+      elif [ -n "$f_pw" ]; then backup_secret sftp_password "" "$f_pw"; rm -f "$BACKUP_HOME/sftp_key"
+      elif ! backup_has_secret sftp_key && ! backup_has_secret sftp_password; then
+        v=; choose v "$(t "Sign in with" "Connexion par")" 1 "key:$(t "a private key without passphrase (a file)" "une clé privée sans phrase de passe (un fichier)")" "password:$(t "a password" "un mot de passe")"
+        if [ "$v" = key ]; then
+          f_key=${BASTION_BACKUP_SFTP_KEY_FILE:-}; ask f_key "$(t "Path of the private key" "Chemin de la clé privée")" ""
+          backup_secret sftp_key "" "$f_key"
+        else
+          backup_secret sftp_password "$(t "Password (hidden)" "Mot de passe (masqué)")"
+        fi
+      fi
+      # The server's key, read once and confirmed: a server that later
+      # shows another one is refused.
+      fp=$(BACKUP_TARGET_OVERRIDE=sftp backup_run_target -- host-key) || die "$(t "the server did not answer" "le serveur n'a pas répondu")"
+      say "$(t "The server's key:" "Clé du serveur :") $B$fp$N"
+      if [ "${BASTION_BACKUP_SFTP_HOST_KEY:-}" = "$fp" ]; then ok=yes
+      elif [ -n "${BASTION_BACKUP_SFTP_HOST_KEY:-}" ]; then die "$(t "the server shows another key than BASTION_BACKUP_SFTP_HOST_KEY" "le serveur présente une autre clé que BASTION_BACKUP_SFTP_HOST_KEY")"
+      elif [ -z "$TTY" ]; then die "$(t "confirm it: BASTION_BACKUP_SFTP_HOST_KEY=$fp bastionos backup target sftp" "confirmez-la : BASTION_BACKUP_SFTP_HOST_KEY=$fp bastionos backup target sftp")"
+      else ask_yn ok "$(t "Is it the key of your server (ssh-keyscan on the server, or its administrator)?" "Est-ce bien la clé de votre serveur (ssh-keyscan sur le serveur, ou son administrateur) ?")" ""
+      fi
+      [ "$ok" = yes ] || die "$(t "not confirmed: nothing is sent to an unknown server" "non confirmée : rien n'est envoyé à un serveur inconnu")"
+      envset BASTION_BACKUP_SFTP_HOST_KEY "$fp"
+      ;;
+    dir)
+      v=${BASTION_BACKUP_DIR_PATH:-}; ask v "$(t "Directory (a NAS or a disk mounted on this host)" "Dossier (un NAS ou un disque monté sur cet hôte)")" "$(envget BASTION_BACKUP_DIR_PATH)"
+      case $v in /*) ;; *) die "$(t "an absolute path" "un chemin absolu")" ;; esac
+      v=$(readlink -m "$v")
+      case $v/ in "$BASTION_HOME"/*) die "$(t "outside $BASTION_HOME: a copy on the same disk saves nothing" "hors de $BASTION_HOME : une copie sur le même disque ne protège de rien")" ;; esac
+      (umask 077 && mkdir -p "$v")
+      envset BASTION_BACKUP_DIR_PATH "$v"
+      ;;
+    *) die "backup target s3|sftp|dir|none|show|test" ;;
+  esac
+  envset BASTION_BACKUP_TARGET "$kind"
+  backup_target_check
+  backup_has_passphrase || say "$(t "Next: bastionos backup passphrase, then bastionos backup schedule hourly" "Ensuite : bastionos backup passphrase, puis bastionos backup schedule hourly")"
+}
+backup_has_secret() { [ -s "$BACKUP_HOME/$1" ]; }
+
+backup_target_check() {
+  local dir
+  step "$(t "Checking the target ($(backup_target))" "Vérification de la destination ($(backup_target))")"
+  case $(backup_target) in
+    dir)
+      dir=$(envget BASTION_BACKUP_DIR_PATH)
+      { printf 'probe\n' >"$dir/.bastionos-probe" && rm -f "$dir/.bastionos-probe"; } ||
+        die "$(t "$dir cannot be written" "$dir n'est pas accessible en écriture")"
+      ;;
+    *) backup_run_target -- check >/dev/null || die "$(t "the target refused: see the message above" "la destination a refusé : voir le message ci-dessus")" ;;
+  esac
+  say "${G}$(t "Target reachable: written, read back, removed." "Destination joignable : écriture, relecture et suppression réussies.")$N"
+}
+
+# bastionos backup schedule hourly|daily|weekly|off [--at HH:MM]
+#   [--keep N] [--keep-local N] [--only PARTS]: a systemd timer (or a cron
+#   entry without systemd) that runs "bastionos backup" unattended, with
+#   the stored passphrase.
+cmd_backup_schedule() {
+  local when=${1:-} at= keep= keep_local= parts= cal= cron= since user unit=/etc/systemd/system/bastionos-backup
+  [ $# -eq 0 ] || shift
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --at) at=$2; shift 2 ;;
+      --keep) keep=$2; shift 2 ;;
+      --keep-local) keep_local=$2; shift 2 ;;
+      --only) parts=$2; shift 2 ;;
+      *) die "backup schedule hourly|daily|weekly|off [--at HH:MM] [--keep N] [--keep-local N] [--only PARTS]" ;;
+    esac
+  done
+  [ -z "$keep" ] || [[ $keep =~ ^[1-9][0-9]*$ ]] || die "--keep: 1 $(t "or more" "ou plus")"
+  [ -z "$keep_local" ] || [[ $keep_local =~ ^[0-9]+$ ]] || die "--keep-local: 0 $(t "or more" "ou plus")"
+  [ -z "$at" ] || [[ $at =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || die "--at HH:MM"
+  if [ -n "$parts" ]; then
+    local p; for p in ${parts//,/ }; do case ,$BACKUP_PARTS_ALL, in *,"$p",*) ;; *) die "--only: $p? ($BACKUP_PARTS_ALL)" ;; esac; done
+  fi
+  [ "$(id -u)" = 0 ] || [ -w /etc/systemd/system ] || [ -w /etc/cron.d ] || die "$(t "run as root (sudo bastionos backup schedule ...)" "lancez en root (sudo bastionos backup schedule ...)")"
+  if [ "$when" = off ]; then
+    if [ -d /run/systemd/system ]; then systemctl disable --now bastionos-backup.timer >/dev/null 2>&1 || true; rm -f "$unit.timer" "$unit.service"; systemctl daemon-reload || true; fi
+    rm -f /etc/cron.d/bastionos-backup
+    envset BASTION_BACKUP_SCHEDULE off
+    say "$(t "Scheduled backups stopped." "Sauvegardes planifiées arrêtées.")"
+    return 0
+  fi
+  at=${at:-$(envget BASTION_BACKUP_AT)}; at=${at:-02:15}
+  case $when in
+    hourly) cal="*-*-* *:${at#*:}:00"; cron="${at#*:} * * * *"; since=70m ;;
+    daily) cal="*-*-* $at:00"; cron="${at#*:} ${at%:*} * * *"; since=25h ;;
+    weekly) cal="Sun *-*-* $at:00"; cron="${at#*:} ${at%:*} * * 0"; since=169h ;;
+    *) die "backup schedule hourly|daily|weekly|off" ;;
+  esac
+  cron=$(printf '%s' "$cron" | sed 's/^0\([0-9]\)/\1/; s/ 0\([0-9]\) / \1 /')
+  backup_has_passphrase || backup_set_passphrase "${BASTION_BACKUP_PASSPHRASE_FILE:-}"
+  [ -n "$(backup_target)" ] || warn "$(t "no target: the backups stay on this host (bastionos backup target s3|sftp|dir)" "aucune destination : les sauvegardes restent sur cet hôte (bastionos backup target s3|sftp|dir)")"
+  envset BASTION_BACKUP_SCHEDULE "$when"
+  envset BASTION_BACKUP_AT "$at"
+  [ -z "$keep" ] && [ -n "$(envget BASTION_BACKUP_KEEP)" ] || envset BASTION_BACKUP_KEEP "${keep:-$(case $when in hourly) echo 48 ;; daily) echo 30 ;; *) echo 12 ;; esac)}"
+  [ -z "$keep_local" ] && [ -n "$(envget BASTION_BACKUP_KEEP_LOCAL)" ] || envset BASTION_BACKUP_KEEP_LOCAL "${keep_local:-1}"
+  [ -z "$parts" ] || envset BASTION_BACKUP_PARTS "$parts"
+  # The logs of the period since the previous run, with some overlap.
+  envset BASTION_BACKUP_LOGS_SINCE "${BASTION_BACKUP_LOGS_SINCE:-$since}"
+  user=$(id -un)
+  if [ -d /run/systemd/system ] && [ -w /etc/systemd/system ]; then
+    cat >"$unit.service" <<EOF
+[Unit]
+Description=BastionOS backup (ADR-0155)
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=$user
+WorkingDirectory=$BASTION_HOME
+Environment=LANG=${LANG:-C.UTF-8}${DOCKER_HOST:+
+Environment=DOCKER_HOST=$DOCKER_HOST}${XDG_RUNTIME_DIR:+
+Environment=XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR}
+Environment=BASTION_INSTALL_YES=1
+ExecStart=$BASTION_HOME/bastionos backup run
+Nice=10
+IOSchedulingClass=idle
+EOF
+    cat >"$unit.timer" <<EOF
+[Unit]
+Description=BastionOS backup, $when (ADR-0155)
+
+[Timer]
+OnCalendar=$cal
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target
+EOF
+    rm -f /etc/cron.d/bastionos-backup
+    systemctl daemon-reload
+    systemctl enable --now bastionos-backup.timer >/dev/null
+    say "${G}$(t "Scheduled: $when (systemd timer bastionos-backup.timer)." "Planifiée : $when (minuterie systemd bastionos-backup.timer).")$N"
+    systemctl list-timers bastionos-backup.timer --no-pager 2>/dev/null | head -2 >&2 || true
+  elif [ -d /etc/cron.d ] && [ -w /etc/cron.d ]; then
+    printf '# BastionOS backup, %s (ADR-0155)\nSHELL=/bin/bash\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n%s %s BASTION_INSTALL_YES=1 %s%s backup run >>%s/backup.log 2>&1\n' \
+      "$when" "$cron" "$user" "${DOCKER_HOST:+DOCKER_HOST=$DOCKER_HOST }" "$BASTION_HOME/bastionos" "$BACKUP_HOME" >/etc/cron.d/bastionos-backup
+    chmod 644 /etc/cron.d/bastionos-backup
+    say "${G}$(t "Scheduled: $when (/etc/cron.d/bastionos-backup, log in $BACKUP_HOME/backup.log)." "Planifiée : $when (/etc/cron.d/bastionos-backup, journal dans $BACKUP_HOME/backup.log).")$N"
+  else
+    die "$(t "neither systemd nor cron here: run \"$BASTION_HOME/bastionos backup run\" from your own scheduler" "ni systemd ni cron ici : lancez « $BASTION_HOME/bastionos backup run » depuis votre propre planificateur")"
+  fi
+  say "$(t "Kept: $(envget BASTION_BACKUP_KEEP) archives off the host, $(envget BASTION_BACKUP_KEEP_LOCAL) backup(s) on it. Content: $(backup_parts)" "Gardées : $(envget BASTION_BACKUP_KEEP) archives hors de l'hôte, $(envget BASTION_BACKUP_KEEP_LOCAL) sauvegarde(s) sur l'hôte. Contenu : $(backup_parts)")"
+  backup_vault_warning
+}
+
+# bastionos backup run: what the schedule starts. One at a time.
+cmd_backup_run() {
+  need_installed
+  backup_has_passphrase || [ -n "${BASTION_BACKUP_PASSPHRASE_FILE:-}" ] ||
+    die "$(t "no stored passphrase: bastionos backup passphrase" "pas de phrase de passe gardée : bastionos backup passphrase")"
+  (umask 077 && mkdir -p "$BACKUP_HOME")
+  if command -v flock >/dev/null 2>&1; then
+    exec 9>"$BACKUP_HOME/lock"
+    flock -n 9 || die "$(t "a backup is already running" "une sauvegarde est déjà en cours")"
+  fi
+  cmd_backup_take
+}
+
+cmd_backup_status() {
+  local k v
+  say "${B}$(t "Backups" "Sauvegardes")$N"
+  say "  $(t "target:" "destination :") $(backup_target || true)"
+  local when at
+  when=$(envget BASTION_BACKUP_SCHEDULE || true); at=$(envget BASTION_BACKUP_AT || true)
+  case $when in
+    hourly) say "  $(t "schedule: every hour at :${at#*:}" "planification : chaque heure à :${at#*:}")" ;;
+    daily) say "  $(t "schedule: every day at $at (host time)" "planification : chaque jour à $at (heure de l'hôte)")" ;;
+    weekly) say "  $(t "schedule: every Sunday at $at" "planification : chaque dimanche à $at")" ;;
+    *) say "  $(t "schedule: none (bastionos backup schedule daily)" "planification : aucune (bastionos backup schedule daily)")" ;;
+  esac
+  say "  $(t "content:" "contenu :") $(backup_parts)"
+  say "  $(t "kept:" "gardées :") $(envget BASTION_BACKUP_KEEP || true) / $(envget BASTION_BACKUP_KEEP_LOCAL || true)"
+  if backup_has_passphrase; then say "  $(t "passphrase: stored on this host" "phrase de passe : gardée sur cet hôte")"; else say "  $(t "passphrase: not stored (asked each time)" "phrase de passe : non gardée (demandée à chaque fois)")"; fi
+  if [ -s "$BACKUP_HOME/last-run" ]; then
+    say "  $(t "last run:" "dernière exécution :")"
+    while IFS='=' read -r k v; do say "    $k: $v"; done <"$BACKUP_HOME/last-run"
+  fi
+  [ ! -d /run/systemd/system ] || systemctl list-timers bastionos-backup.timer --no-pager 2>/dev/null | head -2 >&2 || true
+}
+
+# bastionos backup fetch NAME [DIR]: an archive brought back from the
+# target, decrypted with the passphrase and unpacked, ready for
+# bastionos restore.
+cmd_backup_fetch() {
+  local name=${1:-} dir=${2:-} tmp top
+  [ -n "$name" ] || die "backup fetch NAME [$(t directory dossier)] (bastionos backup list)"
+  [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "$name?"
+  [ -n "$(backup_target)" ] || die "$(t "no target: bastionos backup target" "aucune destination : bastionos backup target")"
+  mkdir -p "$BASTION_HOME/backups"
+  tmp=$(mktemp -d "$BASTION_HOME/backups/.fetch.XXXXXX")
+  # shellcheck disable=SC2064 # expanded now, on purpose
+  trap "rm -rf '$tmp'" EXIT
+  step "$(t "Fetching $name" "Récupération de $name")"
+  backup_get "$name" "$tmp/archive" || die "$(t "$name could not be fetched" "$name n'a pas pu être récupérée")"
+  (
+    root=$BASTION_HOME
+    log() { printf '%s\n' "$*" >&2; }
+    fail() { printf 'fetch: %s\n' "$*" >&2; exit 1; }
+    # shellcheck source=scripts/backup-passphrase.sh
+    . "$root/scripts/backup-passphrase.sh"
+    if [ -z "${BASTION_BACKUP_PASSPHRASE_FILE:-}" ] && [ -s "$BACKUP_HOME/passphrase" ]; then BASTION_BACKUP_PASSPHRASE_FILE=$BACKUP_HOME/passphrase; fi
+    backup_gpg_setup
+    trap backup_gpg_cleanup EXIT
+    backup_passphrase once
+    backup_decrypt "$tmp/archive" >"$tmp/backup.tar"
+  ) || die "$(t "$name cannot be decrypted with this passphrase" "$name ne se déchiffre pas avec cette phrase de passe")"
+  rm -f "$tmp/archive"
+  # One directory of plain files, nothing else (bastionos restore checks
+  # every file against the MANIFEST.gpg inside).
+  tar -tf "$tmp/backup.tar" >"$tmp/names" || die "$(t "not a backup" "pas une sauvegarde")"
+  top=$(head -1 "$tmp/names" | cut -d/ -f1)
+  [[ $top =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || die "$(t "not a backup of bastionos backup" "pas une sauvegarde de bastionos backup")"
+  ! grep -qvE "^$top(/[A-Za-z0-9_.-]+)*/?$" "$tmp/names" || die "$(t "the archive holds unexpected paths" "l'archive contient des chemins inattendus")"
+  ! grep -qE '(^|/)\.\.(/|$)' "$tmp/names" || die "$(t "the archive holds '..'" "l'archive contient '..'")"
+  tar -tvf "$tmp/backup.tar" | cut -c1 >"$tmp/types"
+  ! grep -qv '[-d]' "$tmp/types" || die "$(t "the archive holds links or devices" "l'archive contient des liens ou des périphériques")"
+  dir=$(readlink -m "${dir:-$BASTION_HOME/backups/$top}")
+  [ ! -e "$dir" ] || die "$dir $(t "already exists" "existe déjà")"
+  mkdir -p "$tmp/x" && (umask 077 && tar -C "$tmp/x" --no-same-owner --no-same-permissions -xf "$tmp/backup.tar")
+  mv -- "$tmp/x/$top" "$dir"
+  say "${G}$(t "Backup unpacked in $dir" "Sauvegarde dépliée dans $dir")$N"
+  say "$(t "To restore it into an empty installation: bastionos restore $dir (docs: BACKUP-RESTORE.md)" "Pour la restaurer dans une installation vide : bastionos restore $dir (doc : BACKUP-RESTORE.md)")"
+}
+
 cmd_backup() {
   need_installed
-  local args=()
-  [ $# -eq 0 ] || args=("$(readlink -m "$1")")
-  (cd "$COMPOSE_DIR" && BASTION_COMPOSE="docker compose" "$BASTION_HOME/scripts/compose-backup.sh" "${args[@]}")
+  case ${1:-} in
+    target) shift; cmd_backup_target "$@" ;;
+    passphrase)
+      shift
+      if backup_has_passphrase; then
+        warn "$(t "a passphrase is already stored: the backups already taken keep theirs, keep both in the vault" "une phrase de passe est déjà gardée : les sauvegardes déjà faites gardent la leur, rangez les deux dans le coffre")"
+      fi
+      case ${1:-} in --passphrase-file) backup_set_passphrase "${2:-}" ;; '') backup_set_passphrase ;; *) die "backup passphrase [--passphrase-file FILE]" ;; esac ;;
+    schedule) shift; cmd_backup_schedule "$@" ;;
+    run) shift; cmd_backup_run ;;
+    status) cmd_backup_status ;;
+    list)
+      [ -n "$(backup_target)" ] || die "$(t "no target: bastionos backup target" "aucune destination : bastionos backup target")"
+      backup_list | while IFS="$(printf '\t')" read -r n z m; do printf '%s  %10s  %s\n' "$n" "$(backup_size "$z")" "$m"; done ;;
+    fetch) shift; cmd_backup_fetch "$@" ;;
+    *) cmd_backup_take "$@" ;;
+  esac
 }
 
 cmd_restore() {
@@ -1465,7 +2033,11 @@ cmd_restore() {
   local from
   # Resolved from where the command was run, before changing directory.
   from=$(readlink -f "$1")
-  (cd "$COMPOSE_DIR" && BASTION_COMPOSE="docker compose" "$BASTION_HOME/scripts/compose-restore.sh" "${flags[@]}" "$from")
+  # The passphrase stored for the scheduled backups (ADR-0155), if any.
+  if [ -z "${BASTION_BACKUP_PASSPHRASE_FILE:-}" ] && backup_has_passphrase; then
+    export BASTION_BACKUP_PASSPHRASE_FILE="$BACKUP_HOME/passphrase"
+  fi
+  (cd "$COMPOSE_DIR" && BASTION_COMPOSE="docker compose" "$BASTION_HOME/scripts/compose-restore.sh" ${flags[@]+"${flags[@]}"} "$from")
 }
 
 cmd_admin_password() {
@@ -1568,6 +2140,7 @@ ha_witness_start() {
   say "${G}$(t "witness running: etcd and OpenBao joined the full hosts" "témoin en marche : etcd et OpenBao ont rejoint les machines complètes")$N"
   ha_firewall_auto
   link_command
+  ntp_units
 }
 
 # cmd_ha init a=IP b=IP w=IP: this host (first), the other full host, the
@@ -1764,6 +2337,230 @@ ha_firewall_off() {
   step "$(t "Replication firewall removed (the ports are open again)." "Pare-feu de réplication retiré (les ports sont de nouveau ouverts).")"
 }
 
+# ------------------------------------------------------------------ time
+# The hosts' NTP sources, chosen in the console (Settings > Time, ADR-0156).
+# The control plane never touches the host: a systemd timer runs
+# "bastionos ntp sync" every minute, which reads the settings from the
+# control plane, writes chrony's or systemd-timesyncd's configuration when
+# they changed, and reports what the daemon says. Mode "host" (the
+# default) leaves the host's own configuration, and gives it back after a
+# managed one. Every value read is checked again here before it reaches a
+# root-owned file.
+NTP_STATE=/var/lib/bastionos-host
+NTP_BEGIN='# BEGIN bastionos (Settings > Time in the console, ADR-0156; managed, do not edit)'
+NTP_END='# END bastionos'
+NTP_OFF='#bastionos-off# '
+NTP_DROPIN=/etc/systemd/timesyncd.conf.d/bastionos.conf
+
+ntp_node() {
+  local n
+  n=$(envget BASTION_NODE)
+  [ -n "$n" ] || n=$(hostname -s 2>/dev/null || hostname)
+  n=$(printf '%s' "$n" | tr -c 'A-Za-z0-9._-' '-' | cut -c1-63)
+  case $n in [A-Za-z0-9]*) ;; *) n="host-$n" ;; esac
+  printf '%s' "$n"
+}
+
+ntp_chrony_conf() {
+  local f
+  for f in /etc/chrony/chrony.conf /etc/chrony.conf; do [ -f "$f" ] && { printf '%s' "$f"; return 0; }; done
+  return 1
+}
+
+ntp_daemon() {
+  if command -v chronyc >/dev/null 2>&1 && ntp_chrony_conf >/dev/null; then echo chrony; return; fi
+  if command -v systemctl >/dev/null 2>&1 && systemctl cat systemd-timesyncd.service >/dev/null 2>&1; then echo timesyncd; return; fi
+  echo none
+}
+
+# ntp_desired reads the settings into NTP_MODE and NTP_SOURCES (one per
+# line), refusing anything that is not a mode or a plain address or name.
+ntp_desired() {
+  local out line n=0
+  out=$(compose exec -T controlplane service timesync desired 2>/dev/null) || return 1
+  NTP_MODE= NTP_SOURCES=
+  while IFS= read -r line; do
+    case $line in
+      "mode host" | "mode pools" | "mode servers") NTP_MODE=${line#mode } ;;
+      "source "*)
+        line=${line#source }
+        [[ $line =~ ^[A-Za-z0-9][A-Za-z0-9.:-]{0,252}$ ]] || return 1
+        n=$((n + 1))
+        [ "$n" -le 10 ] || return 1
+        NTP_SOURCES+="$line"$'\n'
+        ;;
+      "") ;;
+      *) return 1 ;;
+    esac
+  done <<<"$out"
+  [ -n "$NTP_MODE" ] || return 1
+  if [ "$NTP_MODE" = host ]; then [ "$n" -eq 0 ] || return 1; else [ "$n" -ge 1 ] || return 1; fi
+}
+
+ntp_restart() {
+  local u
+  for u in "$@"; do
+    if systemctl cat "$u" >/dev/null 2>&1; then
+      systemctl enable "$u" >/dev/null 2>&1 || true
+      systemctl restart "$u" >/dev/null 2>&1 && return 0
+    fi
+  done
+  return 1
+}
+
+# ntp_chrony_apply MODE SOURCES: in a managed mode, the conf's own sources
+# are commented out (marked) and ours appended between markers; mode host
+# takes ours out and gives the marked lines back.
+ntp_chrony_apply() {
+  local conf tmp kw=server s
+  conf=$(ntp_chrony_conf) || return 1
+  [ -f "$conf.bastionos-orig" ] || cp -p "$conf" "$conf.bastionos-orig"
+  tmp=$(mktemp "$conf.XXXXXX")
+  awk -v b="$NTP_BEGIN" -v e="$NTP_END" '$0 == b {skip = 1; next} $0 == e {skip = 0; next} !skip' "$conf" |
+    sed -e "s/^${NTP_OFF}//" >"$tmp"
+  if [ "$1" != host ]; then
+    [ "$1" = pools ] && kw=pool
+    sed -i -E "s/^([[:space:]]*(pool|server|peer|sourcedir)[[:space:]])/${NTP_OFF}\1/" "$tmp"
+    {
+      printf '%s\n' "$NTP_BEGIN"
+      while IFS= read -r s; do [ -z "$s" ] || printf '%s %s iburst\n' "$kw" "$s"; done <<<"$2"
+      printf '%s\n' "$NTP_END"
+    } >>"$tmp"
+  fi
+  chmod --reference="$conf" "$tmp" 2>/dev/null || chmod 0644 "$tmp"
+  mv -f "$tmp" "$conf"
+  ntp_restart chrony.service chronyd.service
+}
+
+ntp_timesyncd_apply() {
+  local s list=
+  if [ "$1" = host ]; then
+    rm -f "$NTP_DROPIN"
+  else
+    while IFS= read -r s; do [ -z "$s" ] || list+="${list:+ }$s"; done <<<"$2"
+    mkdir -p "${NTP_DROPIN%/*}"
+    printf '%s\n%s\n%s\n%s\n' "$NTP_BEGIN" '[Time]' "NTP=$list" 'FallbackNTP=' >"$NTP_DROPIN.tmp"
+    chmod 0644 "$NTP_DROPIN.tmp"
+    mv -f "$NTP_DROPIN.tmp" "$NTP_DROPIN"
+  fi
+  ntp_restart systemd-timesyncd.service
+}
+
+# ntp_status sets NTP_SYNC (true/false), NTP_SOURCE and NTP_OFFSET (ms).
+ntp_status() {
+  local d=$1 line f2 f3 f5 leap off
+  NTP_SYNC=false NTP_SOURCE= NTP_OFFSET=
+  case $d in
+    chrony)
+      line=$(chronyc -n -c tracking 2>/dev/null) || return 0
+      IFS=, read -r _ f2 f3 _ f5 _ _ _ _ _ _ _ _ leap <<<"$line"
+      if [ -n "$f2" ] && [ "${leap:-}" != "Not synchronised" ] && [ "${f3:-16}" -lt 16 ] 2>/dev/null; then NTP_SYNC=true; fi
+      NTP_SOURCE=$f2
+      NTP_OFFSET=$(awk -v s="$f5" 'BEGIN { if (s ~ /^-?[0-9.]+(e-?[0-9]+)?$/) printf "%.3f", s * 1000 }')
+      ;;
+    timesyncd)
+      [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = yes ] && NTP_SYNC=true
+      NTP_SOURCE=$(timedatectl show-timesync -p ServerName --value 2>/dev/null || true)
+      off=$(timedatectl timesync-status 2>/dev/null | sed -n 's/^ *Offset: *//p' | head -1)
+      NTP_OFFSET=$(awk -v s="$off" 'BEGIN { if (match(s, /^[+-]?[0-9.]+/)) { v = substr(s, 1, RLENGTH); u = substr(s, RLENGTH + 1);
+        if (u == "us") v /= 1000; else if (u == "s") v *= 1000; else if (u == "min") v *= 60000; printf "%.3f", v } }')
+      ;;
+  esac
+  NTP_SOURCE=$(printf '%s' "$NTP_SOURCE" | tr -cd 'A-Za-z0-9.:_ -' | cut -c1-255)
+  # An offset means something only from a source followed.
+  [ "$NTP_SYNC" = true ] || NTP_OFFSET=
+}
+
+ntp_report() {
+  local args=(--node "$(ntp_node)" --daemon "$1")
+  [ "$2" = true ] && args+=(--managed)
+  [ "$NTP_SYNC" = true ] && args+=(--synchronized)
+  [ -z "$NTP_SOURCE" ] || args+=(--source "$NTP_SOURCE")
+  [ -z "$NTP_OFFSET" ] || args+=(--offset-ms "$NTP_OFFSET")
+  [ -z "$3" ] || args+=(--error "$3")
+  compose exec -T controlplane service timesync report "${args[@]}" >/dev/null 2>&1
+}
+
+ntp_sync() {
+  need_installed
+  [ "$(id -u)" = 0 ] || die "$(t "run as root: sudo bastionos ntp sync" "lancez en root : sudo bastionos ntp sync")"
+  local d want applied err= managed=false
+  d=$(ntp_daemon)
+  if ! ntp_desired; then
+    ntp_status "$d"
+    ntp_report "$d" false "the settings could not be read from the control plane" || true
+    die "$(t "the NTP settings could not be read from the control plane" "les réglages NTP n'ont pas pu être lus depuis le plan de contrôle")"
+  fi
+  mkdir -p "$NTP_STATE"
+  want="$NTP_MODE $d $(printf '%s' "$NTP_SOURCES" | tr '\n' ' ')"
+  applied=$(cat "$NTP_STATE/ntp.applied" 2>/dev/null || true)
+  [ "$NTP_MODE" = host ] || managed=true
+  if [ "$want" != "$applied" ]; then
+    # Forgotten first: a change that fails halfway leaves a configuration
+    # that is no longer the last one applied.
+    rm -f "$NTP_STATE/ntp.applied"
+    case $d in
+      chrony) ntp_chrony_apply "$NTP_MODE" "$NTP_SOURCES" || err="chrony: the configuration could not be applied" ;;
+      timesyncd) ntp_timesyncd_apply "$NTP_MODE" "$NTP_SOURCES" || err="systemd-timesyncd: the configuration could not be applied" ;;
+      none) [ "$NTP_MODE" = host ] || err="no time daemon on this host: install chrony (apt install chrony, dnf install chrony)" ;;
+    esac
+    if [ -z "$err" ]; then printf '%s' "$want" >"$NTP_STATE/ntp.applied"; else managed=false; fi
+  fi
+  ntp_status "$d"
+  ntp_report "$d" "$managed" "$err" || warn "$(t "the control plane did not take this host's report" "le plan de contrôle n'a pas pris le compte rendu de cette machine")"
+  [ -z "$err" ] || die "$err"
+  [ "${1:-}" = --quiet ] || say "$(t "NTP: mode $NTP_MODE, daemon $d, synchronized: $NTP_SYNC${NTP_SOURCE:+, source $NTP_SOURCE}" "NTP : mode $NTP_MODE, démon $d, synchronisé : $NTP_SYNC${NTP_SOURCE:+, source $NTP_SOURCE}")"
+}
+
+# ntp_units installs the timer that runs "ntp sync" every minute (root and
+# systemd only; otherwise the console shows the host as not reporting).
+# Root of a user namespace (rootless Docker) is not the host's root: the
+# units' directory is then not writable, and the installation goes on.
+ntp_units() {
+  [ "$(id -u)" = 0 ] && [ -w /etc/systemd/system ] && command -v systemctl >/dev/null 2>&1 || return 0
+  # The witness runs no control plane to read the setting from.
+  ! ha_witness_here || return 0
+  cat >/etc/systemd/system/bastionos-ntp.service <<UNIT
+[Unit]
+Description=BastionOS: apply the NTP sources chosen in the console (ADR-0156)
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$BASTION_HOME/bastionos ntp sync --quiet
+UNIT
+  cat >/etc/systemd/system/bastionos-ntp.timer <<UNIT
+[Unit]
+Description=BastionOS: apply the NTP sources chosen in the console every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+
+[Install]
+WantedBy=timers.target
+UNIT
+  systemctl daemon-reload 2>/dev/null || true
+  systemctl enable --now bastionos-ntp.timer >/dev/null 2>&1 ||
+    warn "$(t "could not start the NTP timer: run sudo bastionos ntp sync after a change in the console" "impossible de démarrer le minuteur NTP : lancez sudo bastionos ntp sync après un changement dans la console")"
+}
+
+cmd_ntp() {
+  case ${1:-} in
+    sync) shift; ntp_sync "$@" ;;
+    status)
+      need_installed
+      local d
+      d=$(ntp_daemon)
+      ntp_status "$d"
+      if ntp_desired; then say "$(t "console: mode $NTP_MODE" "console : mode $NTP_MODE") $(printf '%s' "$NTP_SOURCES" | tr '\n' ' ')"; fi
+      say "$(t "host: daemon $d, synchronized: $NTP_SYNC, source: ${NTP_SOURCE:--}, offset: ${NTP_OFFSET:--} ms" "machine : démon $d, synchronisé : $NTP_SYNC, source : ${NTP_SOURCE:--}, décalage : ${NTP_OFFSET:--} ms")"
+      ;;
+    *) die "$(t "bastionos ntp sync | bastionos ntp status" "bastionos ntp sync | bastionos ntp status")" ;;
+  esac
+}
+
 main() {
   local cmd=${1:-help}
   [ $# -eq 0 ] || shift
@@ -1773,6 +2570,7 @@ main() {
     apply|start) cmd_apply ;;
     join-finish) cmd_join_finish ;;
     ha) cmd_ha "$@" ;;
+    ntp) cmd_ntp "$@" ;;
     status) cmd_status ;;
     certificate) cmd_certificate "$@" ;;
     backup) cmd_backup "$@" ;;

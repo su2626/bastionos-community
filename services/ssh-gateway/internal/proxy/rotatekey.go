@@ -36,6 +36,13 @@ const credentialSSHKey = "ssh_key"
 // rotatable reports whether the gateway rotates credentials of typ.
 func rotatable(typ string) bool { return typ == "password" || typ == credentialSSHKey }
 
+// mayRotate reports whether the gateway makes the rotation of g. An account
+// that signs in with a certificate has no secret of its own to change, but
+// it may set another account's (a service account, ADR-0153).
+func mayRotate(g Grant) bool {
+	return g.Rotation != nil && (rotatable(g.CredentialType) || g.Rotation.Push != nil && g.CredentialType == credentialCertificate)
+}
+
 // Limits of a key rotation.
 const (
 	maxAuthorizedKeys = 256 << 10

@@ -51,6 +51,13 @@ const denyNights = {
   targets: { nodes: [], assets: [], accounts: [root.id] },
   protocols: ['ssh'],
   source_cidrs: [],
+  source_ranges: [],
+  priority: 50,
+  all_users: false,
+  user_filter: [],
+  all_assets: false,
+  asset_filter: [],
+  account_names: [],
   time_zone: 'Europe/Paris',
   schedule: [{ days: ['mon', 'tue', 'wed', 'thu', 'fri'], start: '00:00', end: '07:00' }],
   actions: ['connect', 'download', 'upload'],
@@ -174,9 +181,13 @@ describe('access policies', () => {
     await user.click(within(protos).getByRole('button', { name: 'SSH / SFTP' }));
     await user.click(within(form).getByRole('button', { name: /restreindre par réseau/ }));
     await user.type(within(form).getByLabelText('réseaux source'), '10.0.0.0/8');
-    await user.click(within(form).getByRole('button', { name: /ajouter une plage/ }));
-    const win = within(form).getByRole('group', { name: 'plage 1' });
-    await user.click(within(win).getByRole('button', { name: 'vendredi' }));
+    await user.click(within(form).getByRole('button', { name: 'heures ouvrées' }));
+    // Friday off, from the keyboard: down to Friday 08:00, then the whole morning and afternoon.
+    const grid = within(form).getByRole('grid', { name: 'plages horaires' });
+    grid.focus();
+    await user.keyboard('{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}');
+    for (let i = 0; i < 20; i++) await user.keyboard(i === 0 ? ' ' : '{ArrowRight} ');
+    expect(within(form).getByText('lun–jeu 08:00–18:00')).toBeInTheDocument();
     expect(summary).toHaveTextContent('depuis 10.0.0.0/8');
     await user.click(within(form).getByRole('button', { name: /créer/ }));
     expect(await within(form).findByRole('alert')).toHaveTextContent('Une politique porte déjà ce nom');

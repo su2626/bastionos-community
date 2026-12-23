@@ -11,6 +11,9 @@ set -eu
 here="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$here"
 node scripts/demo-schema.mjs >/dev/null
+# The version the demo shows is the one of the sources it is built from.
+VITE_DEMO_VERSION="$(sed -n 's/^appVersion: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' ../deploy/helm/bastionos/Chart.yaml)"
+export VITE_DEMO_VERSION
 npx --no-install vite build --mode demo --emptyOutDir >/dev/null
 mv dist-demo/demo.html dist-demo/index.html
 # Cloudflare Pages serves the nearest 404.html for an address that is not a

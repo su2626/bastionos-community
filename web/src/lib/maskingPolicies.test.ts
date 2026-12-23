@@ -17,6 +17,12 @@ describe('maskPreview', () => {
     expect(maskPreview('email', 'a@b@c', 0, 0)).toBe('******');
     expect(maskPreview('redact', 'anything', 0, 0)).toBe('******');
   });
+  it('uses the text of the policy', () => {
+    expect(maskPreview('redact', 'secret', 0, 0, '[masqué]')).toBe('[masqué]');
+    expect(maskPreview('partial', '123456', 0, 2, '#')).toBe('####56');
+    expect(maskPreview('email', 'jeanne@example.com', 0, 0, '•')).toBe('j•••@example.com');
+    expect(maskPreview('email', 'nope', 0, 0, 'XX')).toBe('XX');
+  });
   it('splits column patterns', () => {
     expect(splitColumns('card_number, *iban*\n\n phone* ')).toEqual(['card_number', '*iban*', 'phone*']);
   });

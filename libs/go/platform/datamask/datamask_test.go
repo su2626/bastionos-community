@@ -67,6 +67,10 @@ func TestMask(t *testing.T) {
 		{emails, "a@b@c", Redacted},
 		{phones, "+41 79 123 45 67", Redacted},
 		{phones, "", Redacted},
+		{Rule{Method: MethodRedact, MaskText: "[masqué]"}, "secret", "[masqué]"},
+		{Rule{Method: MethodPartial, KeepEnd: 2, MaskText: "#"}, "123456", "####56"},
+		{Rule{Method: MethodEmail, MaskText: "•"}, "jeanne@example.com", "j•••@example.com"},
+		{Rule{Method: MethodEmail, MaskText: "XX"}, "nope", "XX"},
 	} {
 		if got := c.r.Mask(c.in); got != c.want {
 			t.Errorf("%s(%q) = %q, want %q", c.r.Method, c.in, got, c.want)
@@ -78,6 +82,17 @@ func TestMask(t *testing.T) {
 	}
 	if other := (Rule{ID: "b", Method: MethodHash}); other.Mask("x") == h.Mask("x") {
 		t.Error("hash: not salted by the rule")
+	}
+}
+
+func TestMaskText(t *testing.T) {
+	for _, bad := range []string{"\x00", "a\nb", "123456789012345678901234567890123"} {
+		if (Rule{Method: MethodRedact, Columns: []string{"x"}, MaskText: bad}).Validate() == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if err := (Rule{Method: MethodRedact, Columns: []string{"x"}, MaskText: "***"}).Validate(); err != nil {
+		t.Error(err)
 	}
 }
 

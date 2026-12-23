@@ -181,7 +181,7 @@ func (s *Server) rdpDesktop(cctx, ctx context.Context, rc *rdpsrv.Conn, g Grant,
 	layout := keymap.ForLocale(rc.Info.KeyboardLayout)
 	// The clipboard and the exchange drive (ADR-0135), when the client
 	// asked for their channels and the grant allows a direction.
-	clip := rc.HasChannel("cliprdr") && (g.May("upload") || g.May("download"))
+	clip := rc.HasChannel("cliprdr") && (g.MayPaste() || g.MayCopy())
 	var drive string
 	if rc.HasChannel("rdpdr") {
 		var err error
@@ -231,7 +231,9 @@ func (s *Server) rdpDesktop(cctx, ctx context.Context, rc *rdpsrv.Conn, g Grant,
 	var cm sync.Mutex // the clipboard
 	var cl *cliprdr.Server
 	if clip {
-		cl = cliprdr.New(func(b []byte) error { return rc.SendChannel("cliprdr", b) }, g.May("upload"), g.May("download"))
+		cl = cliprdr.New(func(b []byte) error { return rc.SendChannel("cliprdr", b) }, g.MayPaste(), g.MayCopy())
+		copyMax, pasteMax, _, _ := g.ClipLimits()
+		cl.Limit(pasteMax, copyMax)
 	}
 	var dr *rdpdr.Server
 	if drive != "" {
@@ -408,7 +410,7 @@ func (s *Server) rdpDesktop(cctx, ctx context.Context, rc *rdpsrv.Conn, g Grant,
 				done <- reasonGuacdClosed
 				return
 			}
-			pass, refuse := st.fromGuacd(in, g)
+			pass, refuse, _ := st.fromGuacd(in, g)
 			if refuse != nil && toGuacd(*refuse) != nil {
 				done <- reasonGuacdClosed
 				return
@@ -443,11 +445,15 @@ func (s *Server) rdpDesktop(cctx, ctx context.Context, rc *rdpsrv.Conn, g Grant,
 				cm.Lock()
 				err := cl.Offer(text)
 				cm.Unlock()
-				if err != nil {
+				switch {
+				case errors.Is(err, cliprdr.ErrOverLimit):
+					log.Info("clipboard copy refused: over the clipboard policy's limit")
+				case err != nil:
 					done <- "client_disconnected"
 					return
+				default:
+					s.reportClipboard(g, "copy", text, log)
 				}
-				s.reportClipboard(g, "copy", text, log)
 			}
 			err = func() error {
 				dm.Lock()

@@ -20,10 +20,11 @@ asset afterwards.
 | `priority` | 1 to 1000; tried lowest first, then by creation; **the first that matches decides**; none matches: the sign-in goes through. |
 | `all_users`, `users`, `groups` | Every user, or named users and groups (of any organization). A disabled group still carries denies and reviews, never allows. |
 | `clients` | `console`, `ssh`; empty for both. |
-| `source_cidrs` | Source networks; empty for any address. |
-| `time_zone`, `schedule` | Weekly windows in an IANA zone; empty for any time. |
-| `action` | `allow`, `deny` or `review`. |
-| `reviewers`, `review_minutes` | For `review`: 1 to 50 users, and the longest wait (1 to 30 minutes, default 5). |
+| `source_cidrs`, `source_ranges` | Source networks, and ranges `a.b.c.d-e.f.g.h` (ADR-0160); empty for any address. |
+| `user_filter` | Users chosen by attributes (`username`, `display_name`, `email`, `group`), up to 10 conditions that must all hold (ADR-0160); replaces `all_users`, `users` and `groups`. |
+| `time_zone`, `schedule` | Weekly windows (up to 84, drawn on a grid in the console) in an IANA zone; empty for any time. |
+| `action` | `allow`, `deny`, `review` or `notify`. |
+| `reviewers`, `review_minutes` | For `review`: 1 to 50 users, and the longest wait (1 to 30 minutes, default 5). For `notify`: the users told. |
 | `version` | Goes up with each change; an update names the version it replaces (`409 STALE` otherwise). |
 
 A condition that cannot be evaluated (an unknown client address) never
@@ -45,6 +46,10 @@ external access portals and the SSH gateway.
   reviewer approves (never the user signing in) or denies with a
   comment; past the wait the review expires
   (task `sign_in_review_expiry`, every minute).
+
+- **notify**: the sign-in goes through; a review in status `notified`
+  names the rule's reviewers, who see it under the view `notices`
+  (`GET /sign-in-reviews?view=notices`). Nothing waits for them.
 
 Reviewers decide under **Sign-ins to confirm** in the workspace
 (`/sign-in-reviews`, `GET /sign-in-reviews?view=to_review|mine|all`,

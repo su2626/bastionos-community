@@ -955,6 +955,104 @@ func TestLimiterSaturatedGlobalLimit(t *testing.T) {
 	}
 }
 
+// From CodeBlockAfter wrong codes of a user on, whatever the addresses and the
+// sessions, the next ones are refused for a while, checked neither one by
+// one nor sent at once (2026-12-22).
+func TestSecondFactorBlock(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	f.svc.RemoteFactor = func(context.Context) (bool, error) { return true, nil }
+	partial := func(name string) Principal {
+		t.Helper()
+		_, p, err := f.svc.Login(ctx, "alice", alicePassword, client)
+		if err != nil || p.MFA != MFAVerify {
+			t.Fatalf("%s: %q, %v", name, p.MFA, err)
+		}
+		return p
+	}
+	from := func(i int) Client { return Client{Address: fmt.Sprintf("198.51.100.%d", i), UserAgent: "test"} }
+	p, cfg := partial("first"), f.svc.cfg
+	if cfg.CodeBlockAfter != 15 || cfg.CodeBlockFor != 10*time.Minute {
+		t.Fatalf("defaults %d %v", cfg.CodeBlockAfter, cfg.CodeBlockFor)
+	}
+	// All at once: no more than CodeBlockAfter are checked.
+	var release []func()
+	for i := range 40 {
+		if r, err := f.svc.BeginCode(p, from(i)); err == nil {
+			release = append(release, r)
+		} else if !errors.Is(err, ErrRateLimited) {
+			t.Fatal(err)
+		}
+	}
+	if len(release) != cfg.CodeBlockAfter {
+		t.Fatalf("%d codes checked at once, want %d", len(release), cfg.CodeBlockAfter)
+	}
+	for i, r := range release {
+		if err := f.svc.SecondFactorFailed(ctx, p, from(i)); err != nil {
+			t.Fatal(err)
+		}
+		r()
+	}
+	// Another session, opened with the password, waits too; others do not.
+	p = partial("second")
+	_, err := f.svc.BeginCode(p, from(99))
+	var w *WaitError
+	if !errors.As(err, &w) || w.Wait != cfg.CodeBlockFor {
+		t.Fatalf("after %d wrong codes: %v %+v", cfg.CodeBlockAfter, err, w)
+	}
+	other := p
+	other.User.ID = uuid.New()
+	if r, err := f.svc.BeginCode(other, client); err != nil {
+		t.Fatalf("another user: %v", err)
+	} else {
+		r()
+	}
+	// Then one at a time, each wrong one starting the wait again.
+	for range 3 {
+		f.clock = f.clock.Add(w.Wait)
+		r, err := f.svc.BeginCode(p, client)
+		if err != nil {
+			t.Fatalf("after the wait: %v", err)
+		}
+		if _, err := f.svc.BeginCode(p, client); !errors.Is(err, ErrRateLimited) {
+			t.Fatalf("two at once after the wait: %v", err)
+		}
+		if err := f.svc.SecondFactorFailed(ctx, p, client); err != nil {
+			t.Fatal(err)
+		}
+		r()
+		if _, err := f.svc.BeginCode(p, client); !errors.As(err, &w) || w.Wait != cfg.CodeBlockFor {
+			t.Fatalf("wait %v (%v), want %v", w.Wait, err, cfg.CodeBlockFor)
+		}
+	}
+	// The right code, once the wait is over, starts again.
+	f.clock = f.clock.Add(w.Wait)
+	p = partial("last")
+	r, err := f.svc.BeginCode(p, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.svc.CompleteMFA(ctx, p, client, FactorTOTP, func(context.Context, pgx.Tx) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	r()
+	if len(f.svc.codes.m) != 0 {
+		t.Fatalf("kept after the right code: %+v", f.svc.codes.m)
+	}
+	// Turned off.
+	f.svc.cfg.CodeBlockAfter = 0
+	for range 20 {
+		r, err := f.svc.BeginCode(p, client)
+		if err != nil {
+			t.Fatalf("turned off: %v", err)
+		}
+		if err := f.svc.SecondFactorFailed(ctx, p, client); err != nil {
+			t.Fatal(err)
+		}
+		r()
+	}
+}
+
 // Wrong codes never lock the account (recette of 2026-12-10), but each
 // one waits longer, and the count is kept by user (C2 of 2026-12-10): a
 // new session opened with the password goes on where the last one was.

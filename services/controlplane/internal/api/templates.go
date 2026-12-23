@@ -7,21 +7,47 @@ import (
 	"context"
 	"errors"
 
+	"github.com/google/uuid"
+
 	"github.com/su2626/bastionos/services/controlplane/internal/api/apigen"
 	"github.com/su2626/bastionos/services/controlplane/internal/authz"
+	"github.com/su2626/bastionos/services/controlplane/internal/connect"
 	"github.com/su2626/bastionos/services/controlplane/internal/iam"
 	"github.com/su2626/bastionos/services/controlplane/internal/inventory"
+	"github.com/su2626/bastionos/services/controlplane/internal/modules"
 )
 
 // Reusable accounts (ADR-0028) and the organization-wide account list.
 
 func toAPITemplate(t inventory.Template) apigen.AccountTemplate {
+	symbols := !t.Password.NoSymbols
 	return apigen.AccountTemplate{
 		Id: t.ID, OrgId: t.OrgID, Name: t.Name, Username: t.Username, CredentialType: apigen.CredentialType(t.CredentialType),
 		Privileged: t.Privileged, Description: t.Description, HasSecret: t.HasSecret, SecretUpdatedAt: t.SecretUpdatedAt,
 		Status: apigen.OrganizationStatus(t.Status), Accounts: t.Accounts, Following: t.Following,
-		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
+		SecretStrategy: apigen.TemplateSecretStrategy(t.SecretStrategy), PushVia: t.PushVia,
+		PasswordRules: apigen.PasswordRules{Length: &t.Password.Length, Symbols: &symbols, Exclude: &t.Password.Exclude},
+		CreatedAt:     t.CreatedAt, UpdatedAt: t.UpdatedAt,
 	}
+}
+
+// fromAPIRules returns the password rules of a request (ADR-0154).
+func fromAPIRules(r apigen.PasswordRules) inventory.PasswordRules {
+	return inventory.PasswordRules{Length: deref(r.Length), NoSymbols: r.Symbols != nil && !*r.Symbols, Exclude: deref(r.Exclude)}
+}
+
+// pushEntitled reports whether the license entitles account push, which
+// is Secrets Autopilot's (ADR-0086), and with it per-asset templates
+// (ADR-0154).
+func (s *Server) pushEntitled(ctx context.Context) (bool, error) {
+	if s.License == nil {
+		return false, nil
+	}
+	st, err := s.License.State(ctx)
+	if err != nil {
+		return false, err
+	}
+	return st.Entitled(modules.SecretsAutopilot), nil
 }
 
 func templateNotFound() apigen.NotFoundApplicationProblemPlusJSONResponse { return notFound() }
@@ -85,7 +111,7 @@ func (s *Server) ListAccountTemplates(ctx context.Context, req apigen.ListAccoun
 
 // CreateAccountTemplate implements POST /orgs/{orgId}/account-templates.
 func (s *Server) CreateAccountTemplate(ctx context.Context, req apigen.CreateAccountTemplateRequestObject) (apigen.CreateAccountTemplateResponseObject, error) {
-	_, visible, allowed, err := s.inventoryCaller(ctx, req.OrgId, authz.AccountsWrite, true)
+	c, visible, allowed, err := s.inventoryCaller(ctx, req.OrgId, authz.AccountsWrite, true)
 	switch {
 	case err != nil:
 		return nil, err
@@ -94,17 +120,36 @@ func (s *Server) CreateAccountTemplate(ctx context.Context, req apigen.CreateAcc
 	case !allowed:
 		return apigen.CreateAccountTemplate403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: forbidden()}, nil
 	}
-	t, err := s.Inventory.CreateTemplate(ctx, req.OrgId, inventory.TemplateCreate{
+	tc := inventory.TemplateCreate{
 		Name: deref(req.Body.Name), Username: req.Body.Username, CredentialType: string(req.Body.CredentialType),
 		Privileged: req.Body.Privileged != nil && *req.Body.Privileged, Description: deref(req.Body.Description),
-	})
+		PushVia: deref(req.Body.PushVia),
+	}
+	if req.Body.SecretStrategy != nil {
+		tc.SecretStrategy = string(*req.Body.SecretStrategy)
+	}
+	if req.Body.PasswordRules != nil {
+		tc.Password = fromAPIRules(*req.Body.PasswordRules)
+	}
+	if tc.SecretStrategy == inventory.SecretPerAsset {
+		if !c.may(authz.SecretsWrite, authz.InstallOrgsWrite) {
+			return apigen.CreateAccountTemplate403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: forbidden()}, nil
+		}
+		if ok, err := s.pushEntitled(ctx); err != nil {
+			return nil, err
+		} else if !ok {
+			return apigen.CreateAccountTemplate403ApplicationProblemPlusJSONResponse{
+				ForbiddenApplicationProblemPlusJSONResponse: apigen.ForbiddenApplicationProblemPlusJSONResponse(notEntitled())}, nil
+		}
+	}
+	t, err := s.Inventory.CreateTemplate(ctx, req.OrgId, tc)
 	switch {
 	case errors.Is(err, iam.ErrConflict):
 		return apigen.CreateAccountTemplate409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse: conflict("TEMPLATE_NAME_TAKEN",
 			"A reusable account already has this name")}, nil
 	case errors.Is(err, iam.ErrInvalid):
 		return apigen.CreateAccountTemplate400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse: badRequest(
-			"Invalid name, username (no spaces), credential type or description.")}, nil
+			"Invalid name, username (no spaces), credential type, description, password rules or push account; per_asset takes password and ssh_key only.")}, nil
 	case errors.Is(err, iam.ErrNotFound):
 		return apigen.CreateAccountTemplate404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse: notFound()}, nil
 	case err != nil:
@@ -136,7 +181,7 @@ func (s *Server) GetAccountTemplate(ctx context.Context, req apigen.GetAccountTe
 
 // UpdateAccountTemplate implements PATCH /orgs/{orgId}/account-templates/{templateId}.
 func (s *Server) UpdateAccountTemplate(ctx context.Context, req apigen.UpdateAccountTemplateRequestObject) (apigen.UpdateAccountTemplateResponseObject, error) {
-	_, visible, allowed, err := s.inventoryCaller(ctx, req.OrgId, authz.AccountsWrite, true)
+	c, visible, allowed, err := s.inventoryCaller(ctx, req.OrgId, authz.AccountsWrite, true)
 	nf := apigen.UpdateAccountTemplate404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse: templateNotFound()}
 	switch {
 	case err != nil:
@@ -155,6 +200,26 @@ func (s *Server) UpdateAccountTemplate(ctx context.Context, req apigen.UpdateAcc
 		v := string(*req.Body.Status)
 		up.Status = &v
 	}
+	up.PushVia = req.Body.PushVia
+	if req.Body.PasswordRules != nil {
+		r := fromAPIRules(*req.Body.PasswordRules)
+		up.Password = &r
+	}
+	if req.Body.SecretStrategy != nil {
+		v := string(*req.Body.SecretStrategy)
+		up.SecretStrategy = &v
+		if v == inventory.SecretPerAsset {
+			if !c.may(authz.SecretsWrite, authz.InstallOrgsWrite) {
+				return apigen.UpdateAccountTemplate403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: forbidden()}, nil
+			}
+			if ok, err := s.pushEntitled(ctx); err != nil {
+				return nil, err
+			} else if !ok {
+				return apigen.UpdateAccountTemplate403ApplicationProblemPlusJSONResponse{
+					ForbiddenApplicationProblemPlusJSONResponse: apigen.ForbiddenApplicationProblemPlusJSONResponse(notEntitled())}, nil
+			}
+		}
+	}
 	t, err := s.Inventory.UpdateTemplate(ctx, req.OrgId, req.TemplateId, up)
 	switch {
 	case errors.Is(err, iam.ErrNotFound):
@@ -167,10 +232,10 @@ func (s *Server) UpdateAccountTemplate(ctx context.Context, req apigen.UpdateAcc
 			"Remove the secret before changing the credential type")}, nil
 	case errors.Is(err, inventory.ErrTemplateInUse):
 		return apigen.UpdateAccountTemplate409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse: conflict("TEMPLATE_IN_USE",
-			"Accounts follow this reusable account; its credential type cannot change")}, nil
+			"Accounts use the secret of this reusable account; its credential type and secret strategy cannot change")}, nil
 	case errors.Is(err, iam.ErrInvalid):
 		return apigen.UpdateAccountTemplate400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse: badRequest(
-			"Invalid name, credential type, description or status.")}, nil
+			"Invalid name, credential type, description, status, password rules or push account; per_asset takes password and ssh_key only.")}, nil
 	case err != nil:
 		return nil, err
 	}
@@ -236,6 +301,9 @@ func (s *Server) SetAccountTemplateSecret(ctx context.Context, req apigen.SetAcc
 	switch {
 	case errors.Is(err, iam.ErrNotFound):
 		return nf, nil
+	case errors.Is(err, inventory.ErrTemplatePerAsset):
+		return apigen.SetAccountTemplateSecret409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse: conflict("TEMPLATE_PER_ASSET",
+			"Each account of this reusable account gets its own secret")}, nil
 	case errors.Is(err, iam.ErrInvalid):
 		return apigen.SetAccountTemplateSecret400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse: badRequest(
 			"A password template takes password; an ssh_key template takes private_key, a key that parses, and its passphrase when it is encrypted; a token template takes token, without spaces, and optionally ca_certificate, PEM certificates.")}, nil
@@ -277,7 +345,7 @@ func (s *Server) DeleteAccountTemplateSecret(ctx context.Context, req apigen.Del
 
 // ApplyAccountTemplate implements POST /orgs/{orgId}/account-templates/{templateId}/apply.
 func (s *Server) ApplyAccountTemplate(ctx context.Context, req apigen.ApplyAccountTemplateRequestObject) (apigen.ApplyAccountTemplateResponseObject, error) {
-	_, visible, allowed, err := s.inventoryCaller(ctx, req.OrgId, authz.AccountsWrite, true)
+	c, visible, allowed, err := s.inventoryCaller(ctx, req.OrgId, authz.AccountsWrite, true)
 	nf := apigen.ApplyAccountTemplate404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse: templateNotFound()}
 	switch {
 	case err != nil:
@@ -307,17 +375,95 @@ func (s *Server) ApplyAccountTemplate(ctx context.Context, req apigen.ApplyAccou
 	case err != nil:
 		return nil, err
 	}
-	out := apigen.AccountTemplateApplyResult{Items: make([]struct {
-		AccountId apigen.UUID                                   `json:"account_id"`
-		AssetId   apigen.UUID                                   `json:"asset_id"`
-		Outcome   apigen.AccountTemplateApplyResultItemsOutcome `json:"outcome"`
-	}, 0, len(res))}
-	for _, r := range res {
-		out.Items = append(out.Items, struct {
-			AccountId apigen.UUID                                   `json:"account_id"`
-			AssetId   apigen.UUID                                   `json:"asset_id"`
-			Outcome   apigen.AccountTemplateApplyResultItemsOutcome `json:"outcome"`
-		}{AccountId: r.AccountID, AssetId: r.AssetID, Outcome: apigen.AccountTemplateApplyResultItemsOutcome(r.Outcome)})
+	out := apigen.AccountTemplateApplyResult{Items: make([]applyItem, 0, len(res))}
+	pushes := s.templatePushes(ctx, c, req.OrgId, req.TemplateId, res)
+	for i, r := range res {
+		out.Items = append(out.Items, applyItem{AccountId: r.AccountID, AssetId: r.AssetID,
+			Outcome: apigen.AccountTemplateApplyResultItemsOutcome(r.Outcome), Push: pushes[i]})
 	}
 	return apigen.ApplyAccountTemplate200JSONResponse(out), nil
+}
+
+// applyItem is one asset of AccountTemplateApplyResult.
+type applyItem = struct {
+	AccountId apigen.UUID                                   `json:"account_id"`
+	AssetId   apigen.UUID                                   `json:"asset_id"`
+	Outcome   apigen.AccountTemplateApplyResultItemsOutcome `json:"outcome"`
+	Push      *applyPush                                    `json:"push,omitempty"`
+}
+
+// applyPush is what became of the push of one account (ADR-0154).
+type applyPush = struct {
+	RotationId   *apigen.UUID                                     `json:"rotation_id,omitempty"`
+	Status       apigen.AccountTemplateApplyResultItemsPushStatus `json:"status"`
+	ViaAccountId *apigen.UUID                                     `json:"via_account_id,omitempty"`
+}
+
+// templatePushes queues the pushes an application of a per-asset template
+// calls for (ADR-0154), one per account still without a secret, as the
+// caller: a member with secrets:write whom the access decision allows to
+// connect to the account the push goes through. What could not be queued
+// is reported per account; the accounts stay, and applying the template
+// again retries. The answer is aligned with res, nil where nothing was
+// to push.
+func (s *Server) templatePushes(ctx context.Context, c caller, org, template uuid.UUID, res []inventory.ApplyResult) []*applyPush {
+	out := make([]*applyPush, len(res))
+	need := false
+	for _, r := range res {
+		need = need || r.Push
+	}
+	if !need {
+		return out
+	}
+	status := func(st apigen.AccountTemplateApplyResultItemsPushStatus) *applyPush { return &applyPush{Status: st} }
+	all := func(st apigen.AccountTemplateApplyResultItemsPushStatus) []*applyPush {
+		for i, r := range res {
+			if r.Push {
+				out[i] = status(st)
+			}
+		}
+		return out
+	}
+	entitled, err := s.pushEntitled(ctx)
+	switch {
+	case err != nil:
+		s.Log.WarnContext(ctx, "reading the license for a template push failed", "error", err)
+		return all(apigen.AccountTemplateApplyResultItemsPushStatusUnavailable)
+	case !entitled:
+		return all(apigen.AccountTemplateApplyResultItemsPushStatusNotEntitled)
+	case !c.inOrg.Has(authz.SecretsWrite):
+		// A push signs in on the asset as its caller: an installation
+		// administrator who is no member of the organization makes none.
+		return all(apigen.AccountTemplateApplyResultItemsPushStatusAccessDenied)
+	case s.Connections == nil || s.Vault == nil:
+		return all(apigen.AccountTemplateApplyResultItemsPushStatusUnavailable)
+	}
+	for i, r := range res {
+		if !r.Push {
+			continue
+		}
+		if r.PushVia == uuid.Nil {
+			out[i] = status(apigen.AccountTemplateApplyResultItemsPushStatusNoPrivilegedAccount)
+			continue
+		}
+		via := r.PushVia
+		rot, err := s.Connections.BeginTemplatePush(ctx, org, r.AccountID, via, template, c.user)
+		var denied *connect.DeniedError
+		switch {
+		case err == nil:
+			out[i] = &applyPush{Status: apigen.AccountTemplateApplyResultItemsPushStatusQueued, RotationId: &rot.ID, ViaAccountId: &via}
+			continue
+		case errors.As(err, &denied):
+			out[i] = status(apigen.AccountTemplateApplyResultItemsPushStatusAccessDenied)
+		case errors.Is(err, inventory.ErrRotationOpen):
+			out[i] = status(apigen.AccountTemplateApplyResultItemsPushStatusRotationInProgress)
+		case errors.Is(err, inventory.ErrNotRotatable), errors.Is(err, inventory.ErrPushVia), errors.Is(err, connect.ErrTargetNotFound):
+			out[i] = status(apigen.AccountTemplateApplyResultItemsPushStatusNotRotatable)
+		default:
+			s.Log.WarnContext(ctx, "queueing a template push failed", "account", r.AccountID.String(), "error", err)
+			out[i] = status(apigen.AccountTemplateApplyResultItemsPushStatusUnavailable)
+		}
+		out[i].ViaAccountId = &via
+	}
+	return out
 }

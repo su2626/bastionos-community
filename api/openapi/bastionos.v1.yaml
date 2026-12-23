@@ -62,6 +62,8 @@ tags:
     description: "Second factor (EP-IAM-03, ADR-0022): TOTP enrolment, verification, recovery codes."
   - name: api-tokens
     description: "API tokens (EP-IAM-07, ADR-0141): a user's tokens to call the API without a browser, each limited to a ready-made or chosen set of permissions, never beyond the user's own."
+  - name: ssh-keys
+    description: "SSH keys (EP-SSH-01, ADR-0161): the public keys a user signs in to the SSH gateway with."
   - name: access
     description: "Access policies: who may connect to which account, and when (EP-AUTHZ-02, ADR-0006)."
   - name: connections
@@ -2372,6 +2374,82 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
 
+  /me/ssh-keys:
+    get:
+      tags: [ssh-keys]
+      operationId: listMySshKeys
+      summary: The caller's SSH keys
+      description: |
+        Any authenticated user, from the console only (ADR-0161). Newest
+        first. The keys sign their user in to the SSH gateway
+        (`ssh_gateway`), to a target (`user#account@asset`) or to the
+        terminal menu (`user`).
+      x-bastionos-browser-only: true
+      x-bastionos-status: implemented
+      responses:
+        "200":
+          description: The keys.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SshKeyList"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+    post:
+      tags: [ssh-keys]
+      operationId: addMySshKey
+      summary: Register an SSH public key
+      description: |
+        Any authenticated user, for themselves, from the console only. The
+        key replaces the password on the SSH gateway; the second factor and
+        every rule still apply. Only a public key is taken (Ed25519, ECDSA,
+        their security key forms, RSA from 2048 bits): `400
+        PRIVATE_KEY_GIVEN` for a private key, which is not kept, `400
+        INVALID_SSH_KEY` for anything else. `409 DUPLICATE_SSH_KEY` for a
+        key already registered, `409 TOO_MANY_SSH_KEYS` past 20. A key ends
+        when removed, when its user is disabled and when the user's password
+        is set again. Audited. Refused while the installation is frozen;
+        removing is not.
+      x-bastionos-browser-only: true
+      x-bastionos-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/SshKeyCreate"}
+      responses:
+        "201":
+          description: Registered.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SshKey"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409": {$ref: "#/components/responses/Conflict"}
+
+  /me/ssh-keys/{keyId}:
+    parameters:
+      - name: keyId
+        in: path
+        required: true
+        schema: {$ref: "#/components/schemas/UUID"}
+    delete:
+      tags: [ssh-keys]
+      operationId: deleteMySshKey
+      summary: Remove one of the caller's SSH keys
+      description: |
+        From the console only. The key signs in no more; connections already
+        open stay open. Audited. `404` for a key of someone else.
+      x-bastionos-browser-only: true
+      x-bastionos-panic-allowed: true
+      x-bastionos-status: implemented
+      responses:
+        "204": {description: Removed.}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+
   /api-tokens:
     get:
       tags: [api-tokens]
@@ -3017,6 +3095,154 @@ paths:
         "413": {$ref: "#/components/responses/PayloadTooLarge"}
         "503": {$ref: "#/components/responses/Unavailable"}
 
+  /installation/time-sync:
+    get:
+      tags: [system]
+      operationId: getTimeSync
+      summary: The hosts' time synchronization
+      description: |
+        Needs `installation:system:read` (ADR-0156). The NTP sources every
+        host of the installation uses, and what each host last reported
+        about its clock: its time daemon, whether it is synchronized, the
+        source it follows and its offset. `host` leaves each machine's own
+        configuration untouched.
+      x-bastionos-status: implemented
+      responses:
+        "200":
+          description: The settings and the hosts.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TimeSync"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+    put:
+      tags: [system]
+      operationId: setTimeSync
+      summary: Choose the NTP sources of every host
+      description: |
+        Needs `installation:system:write` (ADR-0156). `pools` names public
+        NTP pools, `servers` the organization's own servers (IPv4, IPv6 or
+        DNS names, 1 to 10, no port); `host` gives each machine's
+        configuration back. The `bastionos` command on each host applies
+        the change within a minute, to chrony or systemd-timesyncd, and
+        reports. Audited (`bastionos.audit.installation.time_sync_changed/v1`).
+      x-bastionos-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/TimeSyncUpdate"}
+      responses:
+        "200":
+          description: The settings and the hosts.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TimeSync"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
+
+  /installation/time-sync/hosts/{node}:
+    delete:
+      tags: [system]
+      operationId: forgetTimeSyncHost
+      summary: Forget a host's clock report
+      description: |
+        Needs `installation:system:write` (ADR-0156). For a host taken out
+        of the installation; a host that still runs reports again within a
+        minute.
+      x-bastionos-status: implemented
+      parameters:
+        - name: node
+          in: path
+          required: true
+          schema: {type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$"}
+      responses:
+        "204": {description: Forgotten.}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+
+  /installation/smtp:
+    get:
+      tags: [system]
+      operationId: getSmtpSettings
+      summary: The SMTP relay the e-mails go through
+      description: |
+        Needs `installation:system:read` (ADR-0157). The password is never
+        returned: `has_password` tells whether one is kept. `failing_since`
+        and `last_error` tell of the relay's last outage.
+      x-bastionos-status: implemented
+      responses:
+        "200":
+          description: The settings.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SmtpSettings"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+    put:
+      tags: [system]
+      operationId: setSmtpSettings
+      summary: Choose the SMTP relay
+      description: |
+        Needs `installation:system:write` (ADR-0157). The connection is
+        always encrypted: STARTTLS required (`starttls`, usually port 587)
+        or TLS from the start (`tls`, usually 465), and the relay's
+        certificate checked. `password` left out keeps the stored one, an
+        empty one removes it; it is sealed like the second factors. A user
+        name needs a password. Audited
+        (`bastionos.audit.installation.smtp_changed/v1`).
+      x-bastionos-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/SmtpSettingsUpdate"}
+      responses:
+        "200":
+          description: The settings.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SmtpSettings"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
+  /installation/smtp/test:
+    post:
+      tags: [system]
+      operationId: sendSmtpTest
+      summary: Send a test e-mail
+      description: |
+        Needs `installation:system:write` (ADR-0157). Sends a message to
+        `to` with the stored settings, even turned off, and answers with the
+        relay's error if it refused. Audited
+        (`bastionos.audit.installation.smtp_test/v1`).
+      x-bastionos-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [to]
+              properties:
+                to: {type: string, minLength: 3, maxLength: 254}
+      responses:
+        "200":
+          description: The outcome.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SmtpTestResult"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+
   /installation/sign-in-rules:
     get:
       tags: [auth]
@@ -3184,16 +3410,17 @@ paths:
       description: |
         The sign-ins a `review` sign-in rule holds (ADR-0137), newest
         first. `view=to_review` (the default) lists the pending reviews
-        the caller may decide, `mine` the caller's own sign-ins: both for
-        every user. `all` needs `installation:users:read`.
+        the caller may decide, `mine` the caller's own sign-ins, `notices`
+        the sign-ins a `notify` rule told the caller of (ADR-0160): all
+        three for every user. `all` needs `installation:users:read`.
       x-bastionos-status: implemented
       parameters:
         - name: view
           in: query
-          schema: {type: string, enum: [to_review, mine, all]}
+          schema: {type: string, enum: [to_review, mine, notices, all]}
         - name: status
           in: query
-          schema: {$ref: "#/components/schemas/CommandReviewStatus"}
+          schema: {$ref: "#/components/schemas/SignInReviewStatus"}
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Cursor"
       responses:
@@ -4537,7 +4764,9 @@ paths:
         template is an account defined once (`nimda`, `app`) and given to
         the assets chosen with `apply`. Names are unique per organization
         regardless of case (`409 TEMPLATE_NAME_TAKEN`); the name defaults to
-        the username, which is immutable.
+        the username, which is immutable. A `per_asset` template (ADR-0154)
+        needs `secrets:write` too and the Secrets Autopilot entitlement
+        (`403 MODULE_NOT_ENTITLED`).
       x-bastionos-status: implemented
       requestBody:
         required: true
@@ -4586,7 +4815,10 @@ paths:
         Changes the template only; the accounts made from it keep theirs,
         except the secret. The credential type changes only without a
         secret (`409 ACCOUNT_HAS_SECRET`). A disabled template is not
-        applied any more.
+        applied any more. Becoming `per_asset` needs `secrets:write`, a
+        template without a secret (`409 ACCOUNT_HAS_SECRET`) whose accounts
+        hold none of its (`409 TEMPLATE_IN_USE`), and the Secrets Autopilot
+        entitlement (`403 MODULE_NOT_ENTITLED`).
       x-bastionos-status: implemented
       requestBody:
         required: true
@@ -4638,7 +4870,8 @@ paths:
         template gets the new secret, so one change reaches all of its
         assets. Accounts with a secret of their own keep it.
         An API token stores the first secret only: replacing one answers
-        `403 BROWSER_SESSION_REQUIRED` (ADR-0141).
+        `403 BROWSER_SESSION_REQUIRED` (ADR-0141). A `per_asset` template
+        holds no secret: `409 TEMPLATE_PER_ASSET` (ADR-0154).
       x-bastionos-status: implemented
       requestBody:
         required: true
@@ -4651,6 +4884,7 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
         "413": {$ref: "#/components/responses/PayloadTooLarge"}
         "503": {$ref: "#/components/responses/Unavailable"}
     delete:
@@ -4688,6 +4922,14 @@ paths:
         the template; it follows the template's secret only if it had none
         of its own), `already`, or `conflict` (made from another template).
         A disabled template answers `409 TEMPLATE_DISABLED`.
+
+        A `per_asset` template (ADR-0154) gives no secret: each of its
+        accounts still without one gets a push queued, through a
+        privileged account of its asset that the caller may connect to,
+        which creates the account on the target if missing and sets a
+        secret generated under the template's rules. Needs `secrets:write`
+        too and the Secrets Autopilot entitlement; otherwise the accounts
+        are made and `push.status` says why nothing was queued.
       x-bastionos-status: implemented
       requestBody:
         required: true
@@ -5091,6 +5333,104 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "413": {$ref: "#/components/responses/PayloadTooLarge"}
 
+  /orgs/{orgId}/notification-rules:
+    parameters:
+      - $ref: "#/components/parameters/OrgId"
+    get:
+      tags: [system]
+      operationId: listNotificationRules
+      summary: Who the organization tells of what by e-mail
+      description: |
+        Needs `organization:update`, or `installation:organizations:read`
+        (ADR-0157). One rule per event, in the order the console shows them;
+        an event nobody changed has its default (`custom` false): the person
+        concerned for their own access, the reviewers for the requests to
+        decide, the administrators for the security events. Nothing is sent
+        while the SMTP relay is off.
+      x-bastionos-status: implemented
+      responses:
+        "200":
+          description: The rules.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/NotificationRules"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+
+  /orgs/{orgId}/notification-rules/{event}:
+    parameters:
+      - $ref: "#/components/parameters/OrgId"
+      - name: event
+        in: path
+        required: true
+        schema: {$ref: "#/components/schemas/NotificationEvent"}
+    put:
+      tags: [system]
+      operationId: setNotificationRule
+      summary: Change who is told of an event
+      description: |
+        Needs `organization:update`, or `installation:organizations:write`
+        (ADR-0157). `to_subject` only for an event that concerns a person,
+        `to_reviewers` only for a request to decide; users and groups of
+        the organization. Writes an audit event.
+      x-bastionos-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/NotificationRuleInput"}
+      responses:
+        "200":
+          description: The rule.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/NotificationRule"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
+    delete:
+      tags: [system]
+      operationId: resetNotificationRule
+      summary: Give an event its default recipients back
+      description: |
+        Needs `organization:update`, or `installation:organizations:write`
+        (ADR-0157). Writes an audit event.
+      x-bastionos-status: implemented
+      responses:
+        "200":
+          description: The default rule.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/NotificationRule"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+
+  /orgs/{orgId}/mail-outbox:
+    parameters:
+      - $ref: "#/components/parameters/OrgId"
+    get:
+      tags: [system]
+      operationId: listMailOutbox
+      summary: The organization's last e-mails
+      description: |
+        Needs `organization:update`, or `installation:organizations:read`
+        (ADR-0157). The 100 most recent, with their outcome; never their
+        text. Kept 30 days.
+      x-bastionos-status: implemented
+      responses:
+        "200":
+          description: The e-mails.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/MailOutbox"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+
   /orgs/{orgId}/command-policies:
     parameters:
       - $ref: "#/components/parameters/OrgId"
@@ -5337,6 +5677,131 @@ paths:
         Needs `policies:write`, or `installation:organizations:write`.
         Connections already open keep masking with it until they end.
         Writes an audit event.
+      x-bastionos-status: implemented
+      responses:
+        "204": {description: Deleted.}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+
+  /orgs/{orgId}/clipboard-policies:
+    parameters:
+      - $ref: "#/components/parameters/OrgId"
+    get:
+      tags: [access]
+      operationId: listClipboardPolicies
+      summary: List the organization's clipboard policies
+      description: |
+        Needs `policies:read`, or `installation:organizations:read`. In the
+        order they are tried: priority, then name (ADR-0160).
+      x-bastionos-status: implemented
+      parameters:
+        - name: q
+          in: query
+          description: Part of the name, ignoring case.
+          schema: {type: string, maxLength: 200}
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: One page of clipboard policies.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ClipboardPolicyPage"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+    post:
+      tags: [access]
+      operationId: createClipboardPolicy
+      summary: Create a clipboard policy
+      description: |
+        Needs `policies:write`, or `installation:organizations:write`.
+        Names are unique regardless of case (`409 POLICY_NAME_TAKEN`).
+        Applies to remote desktops opened afterwards (ADR-0160). Supports
+        `Idempotency-Key`. Writes an audit event.
+      x-bastionos-status: implemented
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ClipboardPolicyInput"}
+      responses:
+        "201":
+          description: Created.
+          headers:
+            Location:
+              description: URL of the new policy.
+              schema: {type: string}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ClipboardPolicy"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
+
+  /orgs/{orgId}/clipboard-policies/{policyId}:
+    parameters:
+      - $ref: "#/components/parameters/OrgId"
+      - $ref: "#/components/parameters/PolicyId"
+    get:
+      tags: [access]
+      operationId: getClipboardPolicy
+      summary: Get a clipboard policy
+      description: Needs `policies:read`, or `installation:organizations:read`.
+      x-bastionos-status: implemented
+      responses:
+        "200":
+          description: The policy.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ClipboardPolicy"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+    put:
+      tags: [access]
+      operationId: replaceClipboardPolicy
+      summary: Replace a clipboard policy
+      description: |
+        Needs `policies:write`, or `installation:organizations:write`. The
+        body replaces the whole policy; an absent `status` keeps the
+        current one. Applies to remote desktops opened afterwards. Writes
+        an audit event.
+      x-bastionos-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ClipboardPolicyInput"}
+      responses:
+        "200":
+          description: The policy as stored.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ClipboardPolicy"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
+    delete:
+      tags: [access]
+      operationId: deleteClipboardPolicy
+      summary: Delete a clipboard policy
+      description: |
+        Needs `policies:write`, or `installation:organizations:write`.
+        Desktops already open keep their clipboard as it was. Writes an
+        audit event.
       x-bastionos-status: implemented
       responses:
         "204": {description: Deleted.}
@@ -10855,6 +11320,196 @@ components:
       enum: [username, email]
       description: Sent as User-Name, the BastionOS user name or the e-mail address.
 
+    TimeSyncMode:
+      type: string
+      enum: [host, pools, servers]
+      description: |
+        `host`: each machine keeps its own time synchronization;
+        `pools`: public NTP pools; `servers`: the organization's servers.
+
+    TimeSyncSources:
+      type: array
+      maxItems: 10
+      items: {type: string, minLength: 1, maxLength: 253}
+      description: IPv4 or IPv6 addresses or DNS names, without a port; empty in `host` mode.
+
+    TimeSyncHost:
+      type: object
+      required: [node, reported_at, current, daemon, managed, synchronized]
+      properties:
+        node: {type: string}
+        reported_at: {type: string, format: date-time}
+        current:
+          type: boolean
+          description: Reported in the last five minutes; when not, the host no longer applies the settings.
+        daemon:
+          type: string
+          enum: [chrony, timesyncd, none]
+        managed:
+          type: boolean
+          description: The host's daemon follows the console's sources.
+        synchronized: {type: boolean}
+        source: {type: string, description: The source the clock follows now.}
+        offset_ms: {type: number, format: double, description: "The clock's offset from that source, in milliseconds."}
+        error: {type: string}
+
+    TimeSync:
+      type: object
+      required: [mode, sources, default_pools, hosts]
+      properties:
+        mode: {$ref: "#/components/schemas/TimeSyncMode"}
+        sources: {$ref: "#/components/schemas/TimeSyncSources"}
+        default_pools:
+          type: array
+          items: {type: string}
+          description: The pools offered when switching to `pools`.
+        hosts:
+          type: array
+          items: {$ref: "#/components/schemas/TimeSyncHost"}
+        updated_at: {type: string, format: date-time}
+        updated_by: {type: string}
+
+    TimeSyncUpdate:
+      type: object
+      additionalProperties: false
+      required: [mode, sources]
+      properties:
+        mode: {$ref: "#/components/schemas/TimeSyncMode"}
+        sources: {$ref: "#/components/schemas/TimeSyncSources"}
+
+    SmtpSecurity:
+      type: string
+      enum: [starttls, tls]
+      description: STARTTLS required, or TLS from the start. Plain SMTP is never used.
+
+    SmtpSettings:
+      type: object
+      required: [enabled, host, port, security, username, has_password, from_address, from_name, language]
+      properties:
+        enabled: {type: boolean}
+        host: {type: string}
+        port: {type: integer, minimum: 1, maximum: 65535}
+        security: {$ref: "#/components/schemas/SmtpSecurity"}
+        username: {type: string}
+        has_password: {type: boolean}
+        from_address: {type: string}
+        from_name: {type: string}
+        language: {type: string, enum: [fr, en], description: "Language of the e-mails to addresses and to users without one of their own."}
+        updated_at: {type: string, format: date-time}
+        updated_by: {type: string}
+        failing_since: {type: string, format: date-time}
+        last_error: {type: string}
+        last_error_at: {type: string, format: date-time}
+
+    SmtpSettingsUpdate:
+      type: object
+      additionalProperties: false
+      required: [enabled, host, port, security, username, from_address, from_name, language]
+      properties:
+        enabled: {type: boolean}
+        host: {type: string, maxLength: 253}
+        port: {type: integer, minimum: 1, maximum: 65535}
+        security: {$ref: "#/components/schemas/SmtpSecurity"}
+        username: {type: string, maxLength: 256}
+        password:
+          type: string
+          maxLength: 512
+          writeOnly: true
+          description: Left out, the stored one is kept; empty, it is removed.
+        from_address: {type: string, maxLength: 254}
+        from_name: {type: string, maxLength: 64}
+        language: {type: string, enum: [fr, en]}
+
+    SmtpTestResult:
+      type: object
+      required: [sent]
+      properties:
+        sent: {type: boolean}
+        error: {type: string, description: "The relay's answer when it refused."}
+
+    NotificationEvent:
+      type: string
+      enum: [command_denied, command_alert, session_terminated, login_failures, panic, audit_export_failing,
+        command_review_pending, connection_review_pending, access_request_created,
+        review_decided, access_granted, access_denied, access_ending, access_expired]
+
+    NotificationRuleInput:
+      type: object
+      additionalProperties: false
+      required: [enabled, to_subject, to_reviewers, to_admins, users, groups, addresses]
+      properties:
+        enabled: {type: boolean}
+        to_subject: {type: boolean, description: "The person the event concerns."}
+        to_reviewers: {type: boolean, description: "Those who may decide the request."}
+        to_admins: {type: boolean, description: "The organization's administrators."}
+        users:
+          type: array
+          maxItems: 50
+          items: {type: string, format: uuid}
+        groups:
+          type: array
+          maxItems: 50
+          items: {type: string, format: uuid}
+        addresses:
+          type: array
+          maxItems: 20
+          items: {type: string, minLength: 3, maxLength: 254}
+
+    NotificationRule:
+      type: object
+      required: [event, group, subject_allowed, reviewers_allowed, enabled, to_subject, to_reviewers, to_admins, users, groups, addresses, custom]
+      properties:
+        event: {$ref: "#/components/schemas/NotificationEvent"}
+        group: {type: string, enum: [security, approvals, user]}
+        subject_allowed: {type: boolean}
+        reviewers_allowed: {type: boolean}
+        enabled: {type: boolean}
+        to_subject: {type: boolean}
+        to_reviewers: {type: boolean}
+        to_admins: {type: boolean}
+        users:
+          type: array
+          items: {type: string, format: uuid}
+        groups:
+          type: array
+          items: {type: string, format: uuid}
+        addresses:
+          type: array
+          items: {type: string}
+        custom: {type: boolean}
+        updated_at: {type: string, format: date-time}
+
+    NotificationRules:
+      type: object
+      required: [smtp_enabled, items]
+      properties:
+        smtp_enabled: {type: boolean, description: "Whether the installation's relay is on."}
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/NotificationRule"}
+
+    MailOutboxItem:
+      type: object
+      required: [id, event, recipient, subject, status, attempts, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        event: {type: string}
+        recipient: {type: string}
+        subject: {type: string}
+        status: {type: string, enum: [pending, sent, failed]}
+        attempts: {type: integer}
+        created_at: {type: string, format: date-time}
+        sent_at: {type: string, format: date-time}
+        error: {type: string}
+
+    MailOutbox:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/MailOutboxItem"}
+
     RadiusSettings:
       type: object
       required: [enabled, active, servers, has_secret, nas_identifier, timeout_seconds, user_attribute]
@@ -10997,6 +11652,45 @@ components:
       properties:
         token: {$ref: "#/components/schemas/ApiToken"}
         secret: {type: string, description: "The token (bos_…), shown once."}
+
+    SshKey:
+      type: object
+      required: [id, name, public_key, fingerprint, created_at]
+      properties:
+        id: {$ref: "#/components/schemas/UUID"}
+        name: {type: string}
+        public_key: {type: string, description: "In authorized_keys format, without a comment."}
+        fingerprint: {type: string, description: "SHA256:…, as ssh-keygen -l shows it."}
+        created_at: {type: string, format: date-time}
+        last_used_at: {type: string, format: date-time}
+        last_used_address: {type: string}
+
+    SshKeyList:
+      type: object
+      required: [items, ssh_gateway]
+      properties:
+        items:
+          type: array
+          maxItems: 20
+          items: {$ref: "#/components/schemas/SshKey"}
+        ssh_gateway:
+          type: object
+          description: Where SSH clients reach the gateway.
+          required: [port]
+          properties:
+            host: {type: string, description: Absent for the console's own host.}
+            port: {type: integer}
+
+    SshKeyCreate:
+      type: object
+      additionalProperties: false
+      required: [public_key]
+      properties:
+        name: {type: string, maxLength: 64, description: The key's comment by default.}
+        public_key:
+          type: string
+          maxLength: 8192
+          description: One line in authorized_keys format, without options.
 
     SecurityKey:
       type: object
@@ -12258,7 +12952,7 @@ components:
 
     Account:
       type: object
-      required: [id, org_id, asset_id, username, credential_type, privileged, description, has_secret, secret_from_template, status, created_at, updated_at]
+      required: [id, org_id, asset_id, username, credential_type, privileged, service_account, description, has_secret, secret_from_template, status, created_at, updated_at]
       properties:
         id: {$ref: "#/components/schemas/UUID"}
         org_id: {$ref: "#/components/schemas/UUID"}
@@ -12266,6 +12960,15 @@ components:
         username: {type: string}
         credential_type: {$ref: "#/components/schemas/CredentialType"}
         privileged: {type: boolean}
+        service_account:
+          type: boolean
+          description: >-
+            A service account (ADR-0153): BastionOS's own account on the asset,
+            which pushes the secrets of its other accounts. No access policy
+            grants it, no session opens on it, My access never lists it.
+            Privileged, with an SSH certificate signed for each connection
+            (ADR-0120), or a password or an SSH key of its own; one active
+            per asset.
         description: {type: string}
         has_secret:
           type: boolean
@@ -12700,7 +13403,8 @@ components:
 
     AccountTemplate:
       type: object
-      required: [id, org_id, name, username, credential_type, privileged, description, has_secret, status, accounts, following, created_at, updated_at]
+      required: [id, org_id, name, username, credential_type, privileged, description, has_secret, status, accounts, following,
+        secret_strategy, password_rules, push_via, created_at, updated_at]
       properties:
         id: {$ref: "#/components/schemas/UUID"}
         org_id: {$ref: "#/components/schemas/UUID"}
@@ -12718,8 +13422,47 @@ components:
         following:
           type: integer
           description: Of those, the accounts that use the template's secret.
+        secret_strategy: {$ref: "#/components/schemas/TemplateSecretStrategy"}
+        password_rules: {$ref: "#/components/schemas/PasswordRules"}
+        push_via:
+          type: string
+          description: Username of the privileged account a push goes through on each asset; empty, the asset's (root first).
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
+
+    TemplateSecretStrategy:
+      type: string
+      enum: [shared, per_asset]
+      description: |
+        `shared` (ADR-0028): the accounts made from the template use its
+        secret. `per_asset` (ADR-0154): each gets a secret of its own,
+        generated and set on the asset when the template is applied,
+        through a privileged account of the asset (account push, Secrets
+        Autopilot); `password` and `ssh_key` templates only, which then
+        hold no secret.
+
+    PasswordRules:
+      type: object
+      additionalProperties: false
+      description: |
+        How the passwords generated for the accounts made from a template
+        are drawn, by its pushes and by every rotation of those accounts
+        (ADR-0154). Always lower- and upper-case letters and digits.
+      properties:
+        length:
+          type: integer
+          description: 16 to 64; 0 or absent, the default (24), or the length a rotation asks for.
+          minimum: 0
+          maximum: 64
+        symbols:
+          type: boolean
+          default: true
+          description: "Symbols among `!#%+-.:=@_`."
+        exclude:
+          type: string
+          maxLength: 10
+          pattern: '^[!#%+.:=@_-]*$'
+          description: Symbols left out.
 
     AccountTemplateList:
       type: object
@@ -12739,6 +13482,9 @@ components:
         credential_type: {$ref: "#/components/schemas/CredentialType"}
         privileged: {type: boolean}
         description: {type: string, maxLength: 1000}
+        secret_strategy: {$ref: "#/components/schemas/TemplateSecretStrategy"}
+        password_rules: {$ref: "#/components/schemas/PasswordRules"}
+        push_via: {type: string, maxLength: 128}
 
     AccountTemplateUpdate:
       type: object
@@ -12750,6 +13496,9 @@ components:
         privileged: {type: boolean}
         description: {type: string, maxLength: 1000}
         status: {$ref: "#/components/schemas/OrganizationStatus"}
+        secret_strategy: {$ref: "#/components/schemas/TemplateSecretStrategy"}
+        password_rules: {$ref: "#/components/schemas/PasswordRules"}
+        push_via: {type: string, maxLength: 128}
 
     AccountTemplateApply:
       type: object
@@ -12778,6 +13527,20 @@ components:
               asset_id: {$ref: "#/components/schemas/UUID"}
               account_id: {$ref: "#/components/schemas/UUID"}
               outcome: {type: string, enum: [created, linked, already, conflict]}
+              push:
+                type: object
+                description: |
+                  Per-asset template, account without a secret yet
+                  (ADR-0154): what became of its push. `queued`, with the
+                  rotation a gateway will make; otherwise why it was not
+                  queued (`no_privileged_account`, `not_entitled`,
+                  `access_denied`, `rotation_in_progress`, `not_rotatable`,
+                  `unavailable`). Applying the template again retries it.
+                required: [status]
+                properties:
+                  status: {type: string, enum: [queued, no_privileged_account, not_entitled, access_denied, rotation_in_progress, not_rotatable, unavailable]}
+                  rotation_id: {$ref: "#/components/schemas/UUID"}
+                  via_account_id: {$ref: "#/components/schemas/UUID"}
 
     AccountSecret:
       type: object
@@ -12795,7 +13558,7 @@ components:
       type: object
       additionalProperties: false
       properties:
-        length: {type: integer, minimum: 16, maximum: 64, default: 24, description: "Length of the new password."}
+        length: {type: integer, minimum: 16, maximum: 64, description: "Length of the new password; absent, the length of the template the account was made from (ADR-0154), else 24."}
         via_account_id:
           allOf: [{$ref: "#/components/schemas/UUID"}]
           description: |
@@ -12879,6 +13642,13 @@ components:
           pattern: "^\\S+$"
         credential_type: {$ref: "#/components/schemas/CredentialType"}
         privileged: {type: boolean, default: false}
+        service_account:
+          type: boolean
+          description: >-
+            A service account (ADR-0153), false when absent: privileged, certificate (SSH), password
+            or ssh_key.
+            `400 SERVICE_ACCOUNT_INVALID` otherwise, `409
+            SERVICE_ACCOUNT_EXISTS` when the asset already has one.
         description: {type: string, maxLength: 1000}
 
     AccountUpdate:
@@ -12888,6 +13658,13 @@ components:
       properties:
         credential_type: {$ref: "#/components/schemas/CredentialType"}
         privileged: {type: boolean}
+        service_account:
+          type: boolean
+          description: >-
+            Make it a service account or a plain one (ADR-0153). A service
+            account stays privileged, of type certificate (SSH), password or
+            ssh_key, with a secret of its own (`400 SERVICE_ACCOUNT_INVALID`); `409
+            SERVICE_ACCOUNT_EXISTS` when another active one is on the asset.
         description: {type: string, maxLength: 1000}
         status: {$ref: "#/components/schemas/OrganizationStatus"}
 
@@ -13039,10 +13816,60 @@ components:
           $ref: "#/components/schemas/TimeOfDay"
           description: After start, on the same day; a night shift is two windows.
 
+    AttributeCondition:
+      type: object
+      additionalProperties: false
+      required: [attr, op, values]
+      description: |
+        Holds when one value of the attribute meets the operator with one
+        of the values (ADR-0160). Comparisons ignore case, except `regex`.
+        `not_equals` holds when no value of the attribute equals any of
+        the values. `in_network` takes networks (`10.0.0.0/8`) or ranges
+        (`10.0.0.1-10.0.0.50`), for `address` only.
+      properties:
+        attr:
+          type: string
+          enum: [username, display_name, email, group, name, address, platform, tag, node, account]
+          description: |
+            Of a user: `username`, `display_name`, `email`, `group` (the
+            name of one of its groups). Of a target: `name`, `address`,
+            `platform` of the asset, `tag` (`key=value` or `key`), `node`
+            (its node or one above), `account` (the account's username).
+        op:
+          type: string
+          enum: [equals, not_equals, contains, starts_with, ends_with, regex, in_network]
+        values:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items: {type: string, minLength: 1, maxLength: 256}
+
+    AttributeFilter:
+      type: array
+      description: Conditions that must all hold; empty or absent for none.
+      maxItems: 10
+      items: {$ref: "#/components/schemas/AttributeCondition"}
+
+    AddressRanges:
+      type: array
+      description: Client address ranges (`10.0.0.1-10.0.0.50`), next to the networks; empty or absent for none.
+      maxItems: 50
+      items: {type: string, maxLength: 96}
+
+    AccountNames:
+      type: array
+      description: Usernames of the accounts (`root`, `postgres`), regardless of case; empty or absent for any account of the targets.
+      maxItems: 50
+      uniqueItems: true
+      items: {type: string, minLength: 1, maxLength: 128}
+
     PolicySubjects:
       type: object
       additionalProperties: false
-      description: Users (members of the organization) and groups. At least one in all, at most 100.
+      description: |
+        Users (members of the organization) and groups, at most 100. Empty
+        when the policy names every user (`all_users`) or names them by
+        `user_filter`.
       properties:
         users:
           type: array
@@ -13060,7 +13887,8 @@ components:
       additionalProperties: false
       description: |
         Nodes (every asset below them, at any depth), assets (every account
-        on them) and accounts. At least one in all, at most 100.
+        on them) and accounts, at most 100. Empty when the policy names
+        every target (`all_assets`) or names them by `asset_filter`.
       properties:
         nodes:
           type: array
@@ -13096,8 +13924,24 @@ components:
         description: {type: string, maxLength: 1000}
         effect: {$ref: "#/components/schemas/PolicyEffect"}
         status: {$ref: "#/components/schemas/OrganizationStatus"}
+        priority:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          description: |
+            Default 50. Of the policies that apply to a connection, only
+            those of the lowest priority decide it (ADR-0160).
         subjects: {$ref: "#/components/schemas/PolicySubjects"}
+        all_users:
+          type: boolean
+          description: Every member of the organization; `subjects` and `user_filter` must then be empty.
+        user_filter: {$ref: "#/components/schemas/AttributeFilter"}
         targets: {$ref: "#/components/schemas/PolicyTargets"}
+        all_assets:
+          type: boolean
+          description: Every account of the organization; `targets` and `asset_filter` must then be empty.
+        asset_filter: {$ref: "#/components/schemas/AttributeFilter"}
+        account_names: {$ref: "#/components/schemas/AccountNames"}
         protocols:
           type: array
           description: Protocols the policy applies to; empty or absent for all.
@@ -13109,6 +13953,7 @@ components:
           description: Client networks the policy applies to (e.g. `10.0.0.0/8`, `2001:db8::/32`); empty or absent for any.
           maxItems: 50
           items: {type: string, maxLength: 64}
+        source_ranges: {$ref: "#/components/schemas/AddressRanges"}
         valid_from: {type: string, format: date-time}
         valid_until:
           type: string
@@ -13121,7 +13966,7 @@ components:
         schedule:
           type: array
           description: Weekly windows the policy applies in; empty or absent for any time.
-          maxItems: 28
+          maxItems: 84
           items: {$ref: "#/components/schemas/ScheduleWindow"}
         actions:
           type: array
@@ -13139,7 +13984,8 @@ components:
 
     AccessPolicy:
       type: object
-      required: [id, org_id, name, description, effect, status, subjects, targets, protocols, source_cidrs, time_zone, schedule, actions, created_at, updated_at]
+      required: [id, org_id, name, description, effect, status, priority, subjects, all_users, user_filter, targets, all_assets,
+        asset_filter, account_names, protocols, source_cidrs, source_ranges, time_zone, schedule, actions, created_at, updated_at]
       properties:
         id: {$ref: "#/components/schemas/UUID"}
         org_id: {$ref: "#/components/schemas/UUID"}
@@ -13147,12 +13993,21 @@ components:
         description: {type: string}
         effect: {$ref: "#/components/schemas/PolicyEffect"}
         status: {$ref: "#/components/schemas/OrganizationStatus"}
+        priority: {type: integer}
         subjects: {$ref: "#/components/schemas/PolicySubjects"}
+        all_users: {type: boolean}
+        user_filter: {$ref: "#/components/schemas/AttributeFilter"}
         targets: {$ref: "#/components/schemas/PolicyTargets"}
+        all_assets: {type: boolean}
+        asset_filter: {$ref: "#/components/schemas/AttributeFilter"}
+        account_names: {$ref: "#/components/schemas/AccountNames"}
         protocols:
           type: array
           items: {type: string}
         source_cidrs:
+          type: array
+          items: {type: string}
+        source_ranges:
           type: array
           items: {type: string}
         valid_from: {type: string, format: date-time}
@@ -16440,10 +17295,11 @@ components:
       type: string
       enum: [redact, partial, email, hash]
       description: |
-        `redact` shows `******` whatever the value; `partial` keeps
-        `keep_start` and `keep_end` characters (never more than a third of
-        the value at each end) and replaces the others with `*`; `email`
-        keeps the first character and the domain (`j***@example.com`);
+        `redact` shows `mask_text` (default `******`) whatever the value;
+        `partial` keeps `keep_start` and `keep_end` characters (never more
+        than a third of the value at each end) and replaces the others
+        with the first character of `mask_text`; `email` keeps the first
+        character and the domain (`j***@example.com`);
         `hash` shows 16 hexadecimal digits of a digest salted by the
         policy, equal for equal values. NULL stays NULL.
 
@@ -16478,14 +17334,26 @@ components:
           maxItems: 4
           uniqueItems: true
           items: {type: string, enum: [postgresql, mysql, sqlserver, oracle]}
+        mask_text:
+          type: string
+          minLength: 1
+          maxLength: 32
+          pattern: "^[^\\x00-\\x1f\\x7f]+$"
+          description: What replaces a value (default `******`); its first character fills `partial` and `email`.
         subjects:
           $ref: "#/components/schemas/CommandPolicySubjects"
+        user_filter:
+          $ref: "#/components/schemas/AttributeFilter"
         targets:
           $ref: "#/components/schemas/CommandPolicyTargets"
+        asset_filter:
+          $ref: "#/components/schemas/AttributeFilter"
+        account_names: {$ref: "#/components/schemas/AccountNames"}
 
     MaskingPolicy:
       type: object
-      required: [id, org_id, name, description, status, priority, columns, method, keep_start, keep_end, protocols, subjects, everyone, targets, version, created_at, updated_at]
+      required: [id, org_id, name, description, status, priority, columns, method, keep_start, keep_end, mask_text, protocols, subjects,
+        user_filter, everyone, targets, asset_filter, account_names, version, created_at, updated_at]
       properties:
         id: {$ref: "#/components/schemas/UUID"}
         org_id: {$ref: "#/components/schemas/UUID"}
@@ -16499,10 +17367,12 @@ components:
         method: {$ref: "#/components/schemas/MaskingMethod"}
         keep_start: {type: integer}
         keep_end: {type: integer}
+        mask_text: {type: string}
         protocols:
           type: array
           items: {type: string}
         subjects: {$ref: "#/components/schemas/CommandPolicySubjects"}
+        user_filter: {$ref: "#/components/schemas/AttributeFilter"}
         everyone:
           type: boolean
           description: >-
@@ -16510,6 +17380,8 @@ components:
             subjects left when every user it named has left the organization: it then applies to nobody until it
             names subjects again.
         targets: {$ref: "#/components/schemas/CommandPolicyTargets"}
+        asset_filter: {$ref: "#/components/schemas/AttributeFilter"}
+        account_names: {$ref: "#/components/schemas/AccountNames"}
         version: {type: integer, description: "Goes up with each change; connection audit events keep it."}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
@@ -16521,6 +17393,101 @@ components:
         items:
           type: array
           items: {$ref: "#/components/schemas/MaskingPolicy"}
+        next_cursor:
+          type: string
+          description: Absent on the last page.
+
+    ClipboardOperation:
+      type: string
+      enum: [copy, paste]
+      description: "`copy`: from the remote desktop to the user; `paste`: from the user to the remote desktop."
+
+    ClipboardPolicyInput:
+      type: object
+      additionalProperties: false
+      required: [name, priority, operations, action]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 128}
+        description: {type: string, maxLength: 1000}
+        status: {$ref: "#/components/schemas/OrganizationStatus"}
+        priority:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          description: Lowest first; for each operation, the first policy that applies and names it decides.
+        subjects: {$ref: "#/components/schemas/CommandPolicySubjects"}
+        user_filter: {$ref: "#/components/schemas/AttributeFilter"}
+        targets: {$ref: "#/components/schemas/CommandPolicyTargets"}
+        asset_filter: {$ref: "#/components/schemas/AttributeFilter"}
+        account_names: {$ref: "#/components/schemas/AccountNames"}
+        operations:
+          type: array
+          minItems: 1
+          maxItems: 2
+          uniqueItems: true
+          items: {$ref: "#/components/schemas/ClipboardOperation"}
+        action:
+          type: string
+          enum: [allow, deny]
+        copy_max_chars:
+          type: integer
+          minimum: 0
+          maximum: 262144
+          description: For an allow, the longest text copied, in characters; 0 for the installation's (262144). A longer text is dropped whole.
+        paste_max_chars:
+          type: integer
+          minimum: 0
+          maximum: 262144
+          description: For an allow, the longest text pasted, in characters; 0 for the installation's.
+        download_max_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 268435456
+          description: For an allow, the largest file copied out through the exchange drive; 0 for the installation's.
+        upload_max_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 268435456
+          description: For an allow, the largest file put on the exchange drive; 0 for the installation's.
+
+    ClipboardPolicy:
+      type: object
+      required: [id, org_id, name, description, status, priority, subjects, everyone, user_filter, targets, asset_filter, account_names,
+        operations, action, copy_max_chars, paste_max_chars, download_max_bytes, upload_max_bytes, version, created_at, updated_at]
+      properties:
+        id: {$ref: "#/components/schemas/UUID"}
+        org_id: {$ref: "#/components/schemas/UUID"}
+        name: {type: string}
+        description: {type: string}
+        status: {$ref: "#/components/schemas/OrganizationStatus"}
+        priority: {type: integer}
+        subjects: {$ref: "#/components/schemas/CommandPolicySubjects"}
+        everyone: {type: boolean, description: "Written without users, groups or user filter: applies to every member."}
+        user_filter: {$ref: "#/components/schemas/AttributeFilter"}
+        targets: {$ref: "#/components/schemas/CommandPolicyTargets"}
+        asset_filter: {$ref: "#/components/schemas/AttributeFilter"}
+        account_names: {$ref: "#/components/schemas/AccountNames"}
+        operations:
+          type: array
+          items: {$ref: "#/components/schemas/ClipboardOperation"}
+        action: {type: string, enum: [allow, deny]}
+        copy_max_chars: {type: integer}
+        paste_max_chars: {type: integer}
+        download_max_bytes: {type: integer, format: int64}
+        upload_max_bytes: {type: integer, format: int64}
+        version: {type: integer}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+
+    ClipboardPolicyPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/ClipboardPolicy"}
         next_cursor:
           type: string
           description: Absent on the last page.
@@ -16715,11 +17682,12 @@ components:
 
     SignInRuleAction:
       type: string
-      enum: [allow, deny, review]
+      enum: [allow, deny, review, notify]
       description: |
         `allow` lets the sign-in in; `deny` refuses it, answered like wrong
         credentials; `review` holds it until one of the reviewers confirms
-        it (ADR-0137).
+        it (ADR-0137); `notify` lets it in and tells the reviewers
+        (ADR-0160).
 
     SignInClient:
       type: string
@@ -16741,7 +17709,8 @@ components:
           description: Lowest first (default 50); equal priorities in creation order.
         all_users:
           type: boolean
-          description: Every user; `users` and `groups` are then ignored.
+          description: Every user; `users`, `groups` and `user_filter` must then be empty.
+        user_filter: {$ref: "#/components/schemas/AttributeFilter"}
         users:
           type: array
           maxItems: 100
@@ -16764,6 +17733,7 @@ components:
           description: Client networks the rule applies to; empty or absent for any.
           maxItems: 50
           items: {type: string, maxLength: 64}
+        source_ranges: {$ref: "#/components/schemas/AddressRanges"}
         time_zone:
           type: string
           maxLength: 64
@@ -16771,12 +17741,12 @@ components:
         schedule:
           type: array
           description: Weekly windows the rule applies in; empty or absent for any time.
-          maxItems: 28
+          maxItems: 84
           items: {$ref: "#/components/schemas/ScheduleWindow"}
         action: {$ref: "#/components/schemas/SignInRuleAction"}
         reviewers:
           type: array
-          description: For `review` only, 1 to 50 users; none otherwise.
+          description: For `review` and `notify`, 1 to 50 users; none otherwise.
           maxItems: 50
           uniqueItems: true
           items: {$ref: "#/components/schemas/UUID"}
@@ -16808,8 +17778,8 @@ components:
 
     SignInRule:
       type: object
-      required: [id, name, description, status, priority, all_users, users, groups, clients, source_cidrs, time_zone, schedule,
-        action, reviewers, review_minutes, version, created_at, updated_at]
+      required: [id, name, description, status, priority, all_users, user_filter, users, groups, clients, source_cidrs, source_ranges,
+        time_zone, schedule, action, reviewers, review_minutes, version, created_at, updated_at]
       properties:
         id: {$ref: "#/components/schemas/UUID"}
         name: {type: string}
@@ -16817,6 +17787,7 @@ components:
         status: {$ref: "#/components/schemas/OrganizationStatus"}
         priority: {type: integer}
         all_users: {type: boolean}
+        user_filter: {$ref: "#/components/schemas/AttributeFilter"}
         users:
           type: array
           items: {$ref: "#/components/schemas/SignInRuleUser"}
@@ -16828,6 +17799,9 @@ components:
           type: array
           items: {$ref: "#/components/schemas/SignInClient"}
         source_cidrs:
+          type: array
+          items: {type: string}
+        source_ranges:
           type: array
           items: {type: string}
         time_zone: {type: string}
@@ -16877,6 +17851,11 @@ components:
           description: The rule that decided; absent when none matched (allow).
         rule_name: {type: string}
 
+    SignInReviewStatus:
+      type: string
+      enum: [pending, approved, denied, expired, notified]
+      description: "`notified`: a sign-in a `notify` rule let in and told the reviewers of (ADR-0160)."
+
     SignInReview:
       type: object
       required: [id, user_id, username, rule_id, rule_name, reviewers, client, client_address, method, status, created_at,
@@ -16896,7 +17875,7 @@ components:
         client_address: {type: string}
         user_agent: {type: string}
         method: {type: string, description: "How the first factor was given: local, ldap, oidc, saml…"}
-        status: {$ref: "#/components/schemas/CommandReviewStatus"}
+        status: {$ref: "#/components/schemas/SignInReviewStatus"}
         created_at: {type: string, format: date-time}
         expires_at: {type: string, format: date-time}
         decided_at: {type: string, format: date-time}

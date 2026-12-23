@@ -112,7 +112,7 @@ func (s *Service) BeginRotation(ctx context.Context, user iam.User, session, org
 		return RotationTicket{}, inventory.ErrNotRotatable
 	}
 	now := s.now()
-	d, err := s.access.Decide(ctx, org, access.Request{User: user.ID, Account: signIn, Protocol: "ssh", SourceIP: client, At: now})
+	d, err := s.rotationDecision(ctx, org, user.ID, account, signIn, "ssh", client, now)
 	if errors.Is(err, iam.ErrNotFound) {
 		return RotationTicket{}, ErrTargetNotFound
 	} else if err != nil {
@@ -148,6 +148,36 @@ func (s *Service) BeginRotation(ctx context.Context, user iam.User, session, org
 	return RotationTicket{Rotation: r, Ticket: t}, nil
 }
 
+// rotationDecision is the access decision for user to rotate account by
+// signing in as signIn (account itself, or the account a push goes
+// through). On a service account (ADR-0153) no policy is asked for it: a
+// push through it is decided for the account it changes, and its own
+// rotation only on the state of the organization, the user, the asset and
+// the account, by a member who may change secrets (checked by the caller).
+func (s *Service) rotationDecision(ctx context.Context, org, user, account, signIn uuid.UUID, protocol string, client netip.Addr,
+	at time.Time) (access.Decision, error) {
+	d, err := s.access.Decide(ctx, org, access.Request{User: user, Account: signIn, Protocol: protocol, SourceIP: client, At: at, Internal: true})
+	// On any other account, Internal changes nothing: the decision is the
+	// policies'.
+	if err != nil || d.Reason != access.ReasonInternal || signIn == account {
+		return d, err
+	}
+	return s.access.Decide(ctx, org, access.Request{User: user, Account: account, Protocol: protocol, SourceIP: client, At: at})
+}
+
+// internalRotation reports, for a rotation of account signing in as
+// signIn, whether the connection is BastionOS's own on a service account
+// (ADR-0153), and the account its decision is made for then (uuid.Nil
+// for the service account's own rotation).
+func internalRotation(ctx context.Context, tx pgx.Tx, org, account, signIn uuid.UUID) (bool, uuid.UUID, error) {
+	var service bool
+	err := tx.QueryRow(ctx, "SELECT service_account FROM accounts WHERE org_id = $1 AND id = $2", org, signIn).Scan(&service)
+	if err != nil || !service || signIn == account {
+		return service, uuid.Nil, err
+	}
+	return true, account, nil
+}
+
 // OpenedRotation is what the gateway of a rotation gets: the new secret,
 // wrapped, and for a push (ADR-0086) the account it is set for.
 type OpenedRotation struct {
@@ -162,6 +192,9 @@ type Push struct {
 	Username       string
 	CredentialType string
 	Create         bool
+	// ServiceAccount: the account is a service account (ADR-0153); the
+	// gateway grants it sudo on the target when it sets its secret.
+	ServiceAccount bool
 }
 
 // RotationOpened hands the pending password of rotation, wrapped, to the
@@ -187,6 +220,12 @@ func (s *Service) RotationOpened(ctx context.Context, org, rotation, connection 
 			return OpenedRotation{}, err
 		}
 		push = &Push{Account: r.Account, Username: username, CredentialType: credentialType, Create: r.Create}
+		if err := s.db.InOrg(ctx, org, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, "SELECT service_account FROM accounts WHERE org_id = $1 AND id = $2", org, r.Account).
+				Scan(&push.ServiceAccount)
+		}); err != nil {
+			return OpenedRotation{}, err
+		}
 	}
 	w, _, err := s.rotations.CheckoutRotation(ctx, s.Vault, org, rotation, connection)
 	if err != nil {

@@ -30,6 +30,12 @@ export class ApiError extends Error {
   }
 }
 
+/** How long a refusal for too many attempts lasts, as the server says it ("Retry in 4 minutes."). */
+export function minutesLeft(e: unknown): number {
+  const m = e instanceof ApiError ? /(\d+) minutes/.exec(e.detail ?? '') : null;
+  return m ? Number(m[1]) : 1;
+}
+
 /** A connection waits for a reviewer (ADR-0138): the panel that follows it listens. */
 export const CONFIRMATION_EVENT = 'bastionos:confirmation';
 

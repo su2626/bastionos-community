@@ -87,6 +87,22 @@ func dialChecker(ctx context.Context, d Directory, password string) (Checker, er
 // local password then). Otherwise a nil error accepts the password, and a
 // *Refusal refuses it; any other error is the control plane's own failure.
 func (s *Store) Verify(ctx context.Context, user uuid.UUID, password string) (bool, error) {
+	return s.verify(ctx, user, func(ctx context.Context, c Checker, dn string) error {
+		return c.CheckPassword(ctx, dn, password)
+	}, password == "")
+}
+
+// Present is Verify for a user who signs in without their password, with
+// an SSH key (ADR-0161): the directory must still hold them, enabled and in
+// its user scope.
+func (s *Store) Present(ctx context.Context, user uuid.UUID) (bool, error) {
+	return s.verify(ctx, user, nil, false)
+}
+
+// verify finds user in the directory that owns them, then applies check,
+// when not nil, to their entry. empty refuses the user before the directory
+// is asked.
+func (s *Store) verify(ctx context.Context, user uuid.UUID, check func(ctx context.Context, c Checker, dn string) error, empty bool) (bool, error) {
 	var org, dirID uuid.UUID
 	var external string
 	err := s.db.InSystem(ctx, func(tx pgx.Tx) error {
@@ -98,7 +114,7 @@ func (s *Store) Verify(ctx context.Context, user uuid.UUID, password string) (bo
 	} else if err != nil {
 		return true, err
 	}
-	if password == "" {
+	if empty {
 		// An empty password would be an unauthenticated bind.
 		return true, &Refusal{RefusedEmptyPassword}
 	}
@@ -134,7 +150,10 @@ func (s *Store) Verify(ctx context.Context, user uuid.UUID, password string) (bo
 	case e.Disabled:
 		return true, &Refusal{RefusedAccount}
 	}
-	err = c.CheckPassword(ctx, dn, password)
+	if check == nil {
+		return true, nil
+	}
+	err = check(ctx, c, dn)
 	switch {
 	case errors.Is(err, errWrongPassword):
 		return true, &Refusal{RefusedPassword}

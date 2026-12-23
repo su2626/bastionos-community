@@ -1663,6 +1663,65 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/me/ssh-keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The caller's SSH keys
+         * @description Any authenticated user, from the console only (ADR-0161). Newest
+         *     first. The keys sign their user in to the SSH gateway
+         *     (`ssh_gateway`), to a target (`user#account@asset`) or to the
+         *     terminal menu (`user`).
+         */
+        get: operations["listMySshKeys"];
+        put?: never;
+        /**
+         * Register an SSH public key
+         * @description Any authenticated user, for themselves, from the console only. The
+         *     key replaces the password on the SSH gateway; the second factor and
+         *     every rule still apply. Only a public key is taken (Ed25519, ECDSA,
+         *     their security key forms, RSA from 2048 bits): `400
+         *     PRIVATE_KEY_GIVEN` for a private key, which is not kept, `400
+         *     INVALID_SSH_KEY` for anything else. `409 DUPLICATE_SSH_KEY` for a
+         *     key already registered, `409 TOO_MANY_SSH_KEYS` past 20. A key ends
+         *     when removed, when its user is disabled and when the user's password
+         *     is set again. Audited. Refused while the installation is frozen;
+         *     removing is not.
+         */
+        post: operations["addMySshKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/ssh-keys/{keyId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                keyId: components["schemas"]["UUID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove one of the caller's SSH keys
+         * @description From the console only. The key signs in no more; connections already
+         *     open stay open. Audited. `404` for a key of someone else.
+         */
+        delete: operations["deleteMySshKey"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api-tokens": {
         parameters: {
             query?: never;
@@ -2175,6 +2234,116 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/installation/time-sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The hosts' time synchronization
+         * @description Needs `installation:system:read` (ADR-0156). The NTP sources every
+         *     host of the installation uses, and what each host last reported
+         *     about its clock: its time daemon, whether it is synchronized, the
+         *     source it follows and its offset. `host` leaves each machine's own
+         *     configuration untouched.
+         */
+        get: operations["getTimeSync"];
+        /**
+         * Choose the NTP sources of every host
+         * @description Needs `installation:system:write` (ADR-0156). `pools` names public
+         *     NTP pools, `servers` the organization's own servers (IPv4, IPv6 or
+         *     DNS names, 1 to 10, no port); `host` gives each machine's
+         *     configuration back. The `bastionos` command on each host applies
+         *     the change within a minute, to chrony or systemd-timesyncd, and
+         *     reports. Audited (`bastionos.audit.installation.time_sync_changed/v1`).
+         */
+        put: operations["setTimeSync"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/installation/time-sync/hosts/{node}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Forget a host's clock report
+         * @description Needs `installation:system:write` (ADR-0156). For a host taken out
+         *     of the installation; a host that still runs reports again within a
+         *     minute.
+         */
+        delete: operations["forgetTimeSyncHost"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/installation/smtp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The SMTP relay the e-mails go through
+         * @description Needs `installation:system:read` (ADR-0157). The password is never
+         *     returned: `has_password` tells whether one is kept. `failing_since`
+         *     and `last_error` tell of the relay's last outage.
+         */
+        get: operations["getSmtpSettings"];
+        /**
+         * Choose the SMTP relay
+         * @description Needs `installation:system:write` (ADR-0157). The connection is
+         *     always encrypted: STARTTLS required (`starttls`, usually port 587)
+         *     or TLS from the start (`tls`, usually 465), and the relay's
+         *     certificate checked. `password` left out keeps the stored one, an
+         *     empty one removes it; it is sealed like the second factors. A user
+         *     name needs a password. Audited
+         *     (`bastionos.audit.installation.smtp_changed/v1`).
+         */
+        put: operations["setSmtpSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/installation/smtp/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send a test e-mail
+         * @description Needs `installation:system:write` (ADR-0157). Sends a message to
+         *     `to` with the stored settings, even turned off, and answers with the
+         *     relay's error if it refused. Audited
+         *     (`bastionos.audit.installation.smtp_test/v1`).
+         */
+        post: operations["sendSmtpTest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/installation/sign-in-rules": {
         parameters: {
             query?: never;
@@ -2292,8 +2461,9 @@ export interface paths {
          * Sign-ins held for a review
          * @description The sign-ins a `review` sign-in rule holds (ADR-0137), newest
          *     first. `view=to_review` (the default) lists the pending reviews
-         *     the caller may decide, `mine` the caller's own sign-ins: both for
-         *     every user. `all` needs `installation:users:read`.
+         *     the caller may decide, `mine` the caller's own sign-ins, `notices`
+         *     the sign-ins a `notify` rule told the caller of (ADR-0160): all
+         *     three for every user. `all` needs `installation:users:read`.
          */
         get: operations["listSignInReviews"];
         put?: never;
@@ -3141,7 +3311,9 @@ export interface paths {
          *     template is an account defined once (`nimda`, `app`) and given to
          *     the assets chosen with `apply`. Names are unique per organization
          *     regardless of case (`409 TEMPLATE_NAME_TAKEN`); the name defaults to
-         *     the username, which is immutable.
+         *     the username, which is immutable. A `per_asset` template (ADR-0154)
+         *     needs `secrets:write` too and the Secrets Autopilot entitlement
+         *     (`403 MODULE_NOT_ENTITLED`).
          */
         post: operations["createAccountTemplate"];
         delete?: never;
@@ -3183,7 +3355,10 @@ export interface paths {
          *     Changes the template only; the accounts made from it keep theirs,
          *     except the secret. The credential type changes only without a
          *     secret (`409 ACCOUNT_HAS_SECRET`). A disabled template is not
-         *     applied any more.
+         *     applied any more. Becoming `per_asset` needs `secrets:write`, a
+         *     template without a secret (`409 ACCOUNT_HAS_SECRET`) whose accounts
+         *     hold none of its (`409 TEMPLATE_IN_USE`), and the Secrets Autopilot
+         *     entitlement (`403 MODULE_NOT_ENTITLED`).
          */
         patch: operations["updateAccountTemplate"];
         trace?: never;
@@ -3206,7 +3381,8 @@ export interface paths {
          *     template gets the new secret, so one change reaches all of its
          *     assets. Accounts with a secret of their own keep it.
          *     An API token stores the first secret only: replacing one answers
-         *     `403 BROWSER_SESSION_REQUIRED` (ADR-0141).
+         *     `403 BROWSER_SESSION_REQUIRED` (ADR-0141). A `per_asset` template
+         *     holds no secret: `409 TEMPLATE_PER_ASSET` (ADR-0154).
          */
         put: operations["setAccountTemplateSecret"];
         post?: never;
@@ -3244,6 +3420,14 @@ export interface paths {
          *     the template; it follows the template's secret only if it had none
          *     of its own), `already`, or `conflict` (made from another template).
          *     A disabled template answers `409 TEMPLATE_DISABLED`.
+         *
+         *     A `per_asset` template (ADR-0154) gives no secret: each of its
+         *     accounts still without one gets a push queued, through a
+         *     privileged account of its asset that the caller may connect to,
+         *     which creates the account on the target if missing and sets a
+         *     secret generated under the template's rules. Needs `secrets:write`
+         *     too and the Secrets Autopilot entitlement; otherwise the accounts
+         *     are made and `push.status` says why nothing was queued.
          */
         post: operations["applyAccountTemplate"];
         delete?: never;
@@ -3506,6 +3690,88 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/orgs/{orgId}/notification-rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Who the organization tells of what by e-mail
+         * @description Needs `organization:update`, or `installation:organizations:read`
+         *     (ADR-0157). One rule per event, in the order the console shows them;
+         *     an event nobody changed has its default (`custom` false): the person
+         *     concerned for their own access, the reviewers for the requests to
+         *     decide, the administrators for the security events. Nothing is sent
+         *     while the SMTP relay is off.
+         */
+        get: operations["listNotificationRules"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/notification-rules/{event}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                event: components["schemas"]["NotificationEvent"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Change who is told of an event
+         * @description Needs `organization:update`, or `installation:organizations:write`
+         *     (ADR-0157). `to_subject` only for an event that concerns a person,
+         *     `to_reviewers` only for a request to decide; users and groups of
+         *     the organization. Writes an audit event.
+         */
+        put: operations["setNotificationRule"];
+        post?: never;
+        /**
+         * Give an event its default recipients back
+         * @description Needs `organization:update`, or `installation:organizations:write`
+         *     (ADR-0157). Writes an audit event.
+         */
+        delete: operations["resetNotificationRule"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/mail-outbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * The organization's last e-mails
+         * @description Needs `organization:update`, or `installation:organizations:read`
+         *     (ADR-0157). The 100 most recent, with their outcome; never their
+         *     text. Kept 30 days.
+         */
+        get: operations["listMailOutbox"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/orgs/{orgId}/command-policies": {
         parameters: {
             query?: never;
@@ -3637,6 +3903,72 @@ export interface paths {
          *     Writes an audit event.
          */
         delete: operations["deleteMaskingPolicy"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/clipboard-policies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List the organization's clipboard policies
+         * @description Needs `policies:read`, or `installation:organizations:read`. In the
+         *     order they are tried: priority, then name (ADR-0160).
+         */
+        get: operations["listClipboardPolicies"];
+        put?: never;
+        /**
+         * Create a clipboard policy
+         * @description Needs `policies:write`, or `installation:organizations:write`.
+         *     Names are unique regardless of case (`409 POLICY_NAME_TAKEN`).
+         *     Applies to remote desktops opened afterwards (ADR-0160). Supports
+         *     `Idempotency-Key`. Writes an audit event.
+         */
+        post: operations["createClipboardPolicy"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/clipboard-policies/{policyId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                policyId: components["parameters"]["PolicyId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get a clipboard policy
+         * @description Needs `policies:read`, or `installation:organizations:read`.
+         */
+        get: operations["getClipboardPolicy"];
+        /**
+         * Replace a clipboard policy
+         * @description Needs `policies:write`, or `installation:organizations:write`. The
+         *     body replaces the whole policy; an absent `status` keeps the
+         *     current one. Applies to remote desktops opened afterwards. Writes
+         *     an audit event.
+         */
+        put: operations["replaceClipboardPolicy"];
+        post?: never;
+        /**
+         * Delete a clipboard policy
+         * @description Needs `policies:write`, or `installation:organizations:write`.
+         *     Desktops already open keep their clipboard as it was. Writes an
+         *     audit event.
+         */
+        delete: operations["deleteClipboardPolicy"];
         options?: never;
         head?: never;
         patch?: never;
@@ -7583,6 +7915,148 @@ export interface components {
          * @enum {string}
          */
         RadiusUserAttribute: "username" | "email";
+        /**
+         * @description `host`: each machine keeps its own time synchronization;
+         *     `pools`: public NTP pools; `servers`: the organization's servers.
+         * @enum {string}
+         */
+        TimeSyncMode: "host" | "pools" | "servers";
+        /** @description IPv4 or IPv6 addresses or DNS names, without a port; empty in `host` mode. */
+        TimeSyncSources: string[];
+        TimeSyncHost: {
+            node: string;
+            /** Format: date-time */
+            reported_at: string;
+            /** @description Reported in the last five minutes; when not, the host no longer applies the settings. */
+            current: boolean;
+            /** @enum {string} */
+            daemon: "chrony" | "timesyncd" | "none";
+            /** @description The host's daemon follows the console's sources. */
+            managed: boolean;
+            synchronized: boolean;
+            /** @description The source the clock follows now. */
+            source?: string;
+            /**
+             * Format: double
+             * @description The clock's offset from that source, in milliseconds.
+             */
+            offset_ms?: number;
+            error?: string;
+        };
+        TimeSync: {
+            mode: components["schemas"]["TimeSyncMode"];
+            sources: components["schemas"]["TimeSyncSources"];
+            /** @description The pools offered when switching to `pools`. */
+            default_pools: string[];
+            hosts: components["schemas"]["TimeSyncHost"][];
+            /** Format: date-time */
+            updated_at?: string;
+            updated_by?: string;
+        };
+        TimeSyncUpdate: {
+            mode: components["schemas"]["TimeSyncMode"];
+            sources: components["schemas"]["TimeSyncSources"];
+        };
+        /**
+         * @description STARTTLS required, or TLS from the start. Plain SMTP is never used.
+         * @enum {string}
+         */
+        SmtpSecurity: "starttls" | "tls";
+        SmtpSettings: {
+            enabled: boolean;
+            host: string;
+            port: number;
+            security: components["schemas"]["SmtpSecurity"];
+            username: string;
+            has_password: boolean;
+            from_address: string;
+            from_name: string;
+            /**
+             * @description Language of the e-mails to addresses and to users without one of their own.
+             * @enum {string}
+             */
+            language: "fr" | "en";
+            /** Format: date-time */
+            updated_at?: string;
+            updated_by?: string;
+            /** Format: date-time */
+            failing_since?: string;
+            last_error?: string;
+            /** Format: date-time */
+            last_error_at?: string;
+        };
+        SmtpSettingsUpdate: {
+            enabled: boolean;
+            host: string;
+            port: number;
+            security: components["schemas"]["SmtpSecurity"];
+            username: string;
+            /** @description Left out, the stored one is kept; empty, it is removed. */
+            password?: string;
+            from_address: string;
+            from_name: string;
+            /** @enum {string} */
+            language: "fr" | "en";
+        };
+        SmtpTestResult: {
+            sent: boolean;
+            /** @description The relay's answer when it refused. */
+            error?: string;
+        };
+        /** @enum {string} */
+        NotificationEvent: "command_denied" | "command_alert" | "session_terminated" | "login_failures" | "panic" | "audit_export_failing" | "command_review_pending" | "connection_review_pending" | "access_request_created" | "review_decided" | "access_granted" | "access_denied" | "access_ending" | "access_expired";
+        NotificationRuleInput: {
+            enabled: boolean;
+            /** @description The person the event concerns. */
+            to_subject: boolean;
+            /** @description Those who may decide the request. */
+            to_reviewers: boolean;
+            /** @description The organization's administrators. */
+            to_admins: boolean;
+            users: string[];
+            groups: string[];
+            addresses: string[];
+        };
+        NotificationRule: {
+            event: components["schemas"]["NotificationEvent"];
+            /** @enum {string} */
+            group: "security" | "approvals" | "user";
+            subject_allowed: boolean;
+            reviewers_allowed: boolean;
+            enabled: boolean;
+            to_subject: boolean;
+            to_reviewers: boolean;
+            to_admins: boolean;
+            users: string[];
+            groups: string[];
+            addresses: string[];
+            custom: boolean;
+            /** Format: date-time */
+            updated_at?: string;
+        };
+        NotificationRules: {
+            /** @description Whether the installation's relay is on. */
+            smtp_enabled: boolean;
+            items: components["schemas"]["NotificationRule"][];
+        };
+        MailOutboxItem: {
+            /** Format: uuid */
+            id: string;
+            event: string;
+            recipient: string;
+            subject: string;
+            /** @enum {string} */
+            status: "pending" | "sent" | "failed";
+            attempts: number;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            sent_at?: string;
+            error?: string;
+        };
+        MailOutbox: {
+            items: components["schemas"]["MailOutboxItem"][];
+        };
         RadiusSettings: {
             enabled: boolean;
             /** @description Turned on and opened by the license now; while not, users sign in with their authenticator app. */
@@ -7678,6 +8152,34 @@ export interface components {
             token: components["schemas"]["ApiToken"];
             /** @description The token (bos_…), shown once. */
             secret: string;
+        };
+        SshKey: {
+            id: components["schemas"]["UUID"];
+            name: string;
+            /** @description In authorized_keys format, without a comment. */
+            public_key: string;
+            /** @description SHA256:…, as ssh-keygen -l shows it. */
+            fingerprint: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            last_used_at?: string;
+            last_used_address?: string;
+        };
+        SshKeyList: {
+            items: components["schemas"]["SshKey"][];
+            /** @description Where SSH clients reach the gateway. */
+            ssh_gateway: {
+                /** @description Absent for the console's own host. */
+                host?: string;
+                port: number;
+            };
+        };
+        SshKeyCreate: {
+            /** @description The key's comment by default. */
+            name?: string;
+            /** @description One line in authorized_keys format, without options. */
+            public_key: string;
         };
         SecurityKey: {
             id: components["schemas"]["UUID"];
@@ -8588,6 +9090,8 @@ export interface components {
             username: string;
             credential_type: components["schemas"]["CredentialType"];
             privileged: boolean;
+            /** @description A service account (ADR-0153): BastionOS's own account on the asset, which pushes the secrets of its other accounts. No access policy grants it, no session opens on it, My access never lists it. Privileged, with an SSH certificate signed for each connection (ADR-0120), or a password or an SSH key of its own; one active per asset. */
+            service_account: boolean;
             description: string;
             /** @description Whether a secret is stored in OpenBao. The secret itself is never returned. */
             has_secret: boolean;
@@ -8938,10 +9442,40 @@ export interface components {
             accounts: number;
             /** @description Of those, the accounts that use the template's secret. */
             following: number;
+            secret_strategy: components["schemas"]["TemplateSecretStrategy"];
+            password_rules: components["schemas"]["PasswordRules"];
+            /** @description Username of the privileged account a push goes through on each asset; empty, the asset's (root first). */
+            push_via: string;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
             updated_at: string;
+        };
+        /**
+         * @description `shared` (ADR-0028): the accounts made from the template use its
+         *     secret. `per_asset` (ADR-0154): each gets a secret of its own,
+         *     generated and set on the asset when the template is applied,
+         *     through a privileged account of the asset (account push, Secrets
+         *     Autopilot); `password` and `ssh_key` templates only, which then
+         *     hold no secret.
+         * @enum {string}
+         */
+        TemplateSecretStrategy: "shared" | "per_asset";
+        /**
+         * @description How the passwords generated for the accounts made from a template
+         *     are drawn, by its pushes and by every rotation of those accounts
+         *     (ADR-0154). Always lower- and upper-case letters and digits.
+         */
+        PasswordRules: {
+            /** @description 16 to 64; 0 or absent, the default (24), or the length a rotation asks for. */
+            length?: number;
+            /**
+             * @description Symbols among `!#%+-.:=@_`.
+             * @default true
+             */
+            symbols: boolean;
+            /** @description Symbols left out. */
+            exclude?: string;
         };
         AccountTemplateList: {
             items: components["schemas"]["AccountTemplate"][];
@@ -8953,6 +9487,9 @@ export interface components {
             credential_type: components["schemas"]["CredentialType"];
             privileged?: boolean;
             description?: string;
+            secret_strategy?: components["schemas"]["TemplateSecretStrategy"];
+            password_rules?: components["schemas"]["PasswordRules"];
+            push_via?: string;
         };
         AccountTemplateUpdate: {
             name?: string;
@@ -8960,6 +9497,9 @@ export interface components {
             privileged?: boolean;
             description?: string;
             status?: components["schemas"]["OrganizationStatus"];
+            secret_strategy?: components["schemas"]["TemplateSecretStrategy"];
+            password_rules?: components["schemas"]["PasswordRules"];
+            push_via?: string;
         };
         AccountTemplateApply: {
             assets?: components["schemas"]["UUID"][];
@@ -8971,6 +9511,20 @@ export interface components {
                 account_id: components["schemas"]["UUID"];
                 /** @enum {string} */
                 outcome: "created" | "linked" | "already" | "conflict";
+                /**
+                 * @description Per-asset template, account without a secret yet
+                 *     (ADR-0154): what became of its push. `queued`, with the
+                 *     rotation a gateway will make; otherwise why it was not
+                 *     queued (`no_privileged_account`, `not_entitled`,
+                 *     `access_denied`, `rotation_in_progress`, `not_rotatable`,
+                 *     `unavailable`). Applying the template again retries it.
+                 */
+                push?: {
+                    /** @enum {string} */
+                    status: "queued" | "no_privileged_account" | "not_entitled" | "access_denied" | "rotation_in_progress" | "not_rotatable" | "unavailable";
+                    rotation_id?: components["schemas"]["UUID"];
+                    via_account_id?: components["schemas"]["UUID"];
+                };
             }[];
         };
         /** @description Write-only. Exactly the fields of the account's credential type. */
@@ -8982,11 +9536,8 @@ export interface components {
             ca_certificate?: string;
         };
         AccountRotationRequest: {
-            /**
-             * @description Length of the new password.
-             * @default 24
-             */
-            length: number;
+            /** @description Length of the new password; absent, the length of the template the account was made from (ADR-0154), else 24. */
+            length?: number;
             /**
              * @description Push the new secret through this account (ADR-0086): another
              *     active, privileged `password` or `ssh_key` account of the same
@@ -9053,11 +9604,15 @@ export interface components {
             credential_type: components["schemas"]["CredentialType"];
             /** @default false */
             privileged: boolean;
+            /** @description A service account (ADR-0153), false when absent: privileged, certificate (SSH), password or ssh_key. `400 SERVICE_ACCOUNT_INVALID` otherwise, `409 SERVICE_ACCOUNT_EXISTS` when the asset already has one. */
+            service_account?: boolean;
             description?: string;
         };
         AccountUpdate: {
             credential_type?: components["schemas"]["CredentialType"];
             privileged?: boolean;
+            /** @description Make it a service account or a plain one (ADR-0153). A service account stays privileged, of type certificate (SSH), password or ssh_key, with a secret of its own (`400 SERVICE_ACCOUNT_INVALID`); `409 SERVICE_ACCOUNT_EXISTS` when another active one is on the asset. */
+            service_account?: boolean;
             description?: string;
             status?: components["schemas"]["OrganizationStatus"];
         };
@@ -9150,14 +9705,45 @@ export interface components {
             /** @description After start, on the same day; a night shift is two windows. */
             end: components["schemas"]["TimeOfDay"];
         };
-        /** @description Users (members of the organization) and groups. At least one in all, at most 100. */
+        /**
+         * @description Holds when one value of the attribute meets the operator with one
+         *     of the values (ADR-0160). Comparisons ignore case, except `regex`.
+         *     `not_equals` holds when no value of the attribute equals any of
+         *     the values. `in_network` takes networks (`10.0.0.0/8`) or ranges
+         *     (`10.0.0.1-10.0.0.50`), for `address` only.
+         */
+        AttributeCondition: {
+            /**
+             * @description Of a user: `username`, `display_name`, `email`, `group` (the
+             *     name of one of its groups). Of a target: `name`, `address`,
+             *     `platform` of the asset, `tag` (`key=value` or `key`), `node`
+             *     (its node or one above), `account` (the account's username).
+             * @enum {string}
+             */
+            attr: "username" | "display_name" | "email" | "group" | "name" | "address" | "platform" | "tag" | "node" | "account";
+            /** @enum {string} */
+            op: "equals" | "not_equals" | "contains" | "starts_with" | "ends_with" | "regex" | "in_network";
+            values: string[];
+        };
+        /** @description Conditions that must all hold; empty or absent for none. */
+        AttributeFilter: components["schemas"]["AttributeCondition"][];
+        /** @description Client address ranges (`10.0.0.1-10.0.0.50`), next to the networks; empty or absent for none. */
+        AddressRanges: string[];
+        /** @description Usernames of the accounts (`root`, `postgres`), regardless of case; empty or absent for any account of the targets. */
+        AccountNames: string[];
+        /**
+         * @description Users (members of the organization) and groups, at most 100. Empty
+         *     when the policy names every user (`all_users`) or names them by
+         *     `user_filter`.
+         */
         PolicySubjects: {
             users?: components["schemas"]["UUID"][];
             groups?: components["schemas"]["UUID"][];
         };
         /**
          * @description Nodes (every asset below them, at any depth), assets (every account
-         *     on them) and accounts. At least one in all, at most 100.
+         *     on them) and accounts, at most 100. Empty when the policy names
+         *     every target (`all_assets`) or names them by `asset_filter`.
          */
         PolicyTargets: {
             nodes?: components["schemas"]["UUID"][];
@@ -9177,12 +9763,25 @@ export interface components {
             description?: string;
             effect: components["schemas"]["PolicyEffect"];
             status?: components["schemas"]["OrganizationStatus"];
+            /**
+             * @description Default 50. Of the policies that apply to a connection, only
+             *     those of the lowest priority decide it (ADR-0160).
+             */
+            priority?: number;
             subjects: components["schemas"]["PolicySubjects"];
+            /** @description Every member of the organization; `subjects` and `user_filter` must then be empty. */
+            all_users?: boolean;
+            user_filter?: components["schemas"]["AttributeFilter"];
             targets: components["schemas"]["PolicyTargets"];
+            /** @description Every account of the organization; `targets` and `asset_filter` must then be empty. */
+            all_assets?: boolean;
+            asset_filter?: components["schemas"]["AttributeFilter"];
+            account_names?: components["schemas"]["AccountNames"];
             /** @description Protocols the policy applies to; empty or absent for all. */
             protocols?: string[];
             /** @description Client networks the policy applies to (e.g. `10.0.0.0/8`, `2001:db8::/32`); empty or absent for any. */
             source_cidrs?: string[];
+            source_ranges?: components["schemas"]["AddressRanges"];
             /** Format: date-time */
             valid_from?: string;
             /**
@@ -9211,10 +9810,17 @@ export interface components {
             description: string;
             effect: components["schemas"]["PolicyEffect"];
             status: components["schemas"]["OrganizationStatus"];
+            priority: number;
             subjects: components["schemas"]["PolicySubjects"];
+            all_users: boolean;
+            user_filter: components["schemas"]["AttributeFilter"];
             targets: components["schemas"]["PolicyTargets"];
+            all_assets: boolean;
+            asset_filter: components["schemas"]["AttributeFilter"];
+            account_names: components["schemas"]["AccountNames"];
             protocols: string[];
             source_cidrs: string[];
+            source_ranges: string[];
             /** Format: date-time */
             valid_from?: string;
             /** Format: date-time */
@@ -11503,10 +12109,11 @@ export interface components {
             next_cursor?: string;
         };
         /**
-         * @description `redact` shows `******` whatever the value; `partial` keeps
-         *     `keep_start` and `keep_end` characters (never more than a third of
-         *     the value at each end) and replaces the others with `*`; `email`
-         *     keeps the first character and the domain (`j***@example.com`);
+         * @description `redact` shows `mask_text` (default `******`) whatever the value;
+         *     `partial` keeps `keep_start` and `keep_end` characters (never more
+         *     than a third of the value at each end) and replaces the others
+         *     with the first character of `mask_text`; `email` keeps the first
+         *     character and the domain (`j***@example.com`);
          *     `hash` shows 16 hexadecimal digits of a digest salted by the
          *     policy, equal for equal values. NULL stays NULL.
          * @enum {string}
@@ -11531,8 +12138,13 @@ export interface components {
             keep_end?: number;
             /** @description Protocols it applies to (`postgresql`, `mysql` with MariaDB and ClickHouse, `sqlserver`, `oracle`); empty or absent for all. */
             protocols?: ("postgresql" | "mysql" | "sqlserver" | "oracle")[];
+            /** @description What replaces a value (default `******`); its first character fills `partial` and `email`. */
+            mask_text?: string;
             subjects?: components["schemas"]["CommandPolicySubjects"];
+            user_filter?: components["schemas"]["AttributeFilter"];
             targets?: components["schemas"]["CommandPolicyTargets"];
+            asset_filter?: components["schemas"]["AttributeFilter"];
+            account_names?: components["schemas"]["AccountNames"];
         };
         MaskingPolicy: {
             id: components["schemas"]["UUID"];
@@ -11545,11 +12157,15 @@ export interface components {
             method: components["schemas"]["MaskingMethod"];
             keep_start: number;
             keep_end: number;
+            mask_text: string;
             protocols: string[];
             subjects: components["schemas"]["CommandPolicySubjects"];
+            user_filter: components["schemas"]["AttributeFilter"];
             /** @description True when the policy was written without users or groups: it applies to every member. False with no subjects left when every user it named has left the organization: it then applies to nobody until it names subjects again. */
             everyone: boolean;
             targets: components["schemas"]["CommandPolicyTargets"];
+            asset_filter: components["schemas"]["AttributeFilter"];
+            account_names: components["schemas"]["AccountNames"];
             /** @description Goes up with each change; connection audit events keep it. */
             version: number;
             /** Format: date-time */
@@ -11559,6 +12175,74 @@ export interface components {
         };
         MaskingPolicyPage: {
             items: components["schemas"]["MaskingPolicy"][];
+            /** @description Absent on the last page. */
+            next_cursor?: string;
+        };
+        /**
+         * @description `copy`: from the remote desktop to the user; `paste`: from the user to the remote desktop.
+         * @enum {string}
+         */
+        ClipboardOperation: "copy" | "paste";
+        ClipboardPolicyInput: {
+            name: string;
+            description?: string;
+            status?: components["schemas"]["OrganizationStatus"];
+            /** @description Lowest first; for each operation, the first policy that applies and names it decides. */
+            priority: number;
+            subjects?: components["schemas"]["CommandPolicySubjects"];
+            user_filter?: components["schemas"]["AttributeFilter"];
+            targets?: components["schemas"]["CommandPolicyTargets"];
+            asset_filter?: components["schemas"]["AttributeFilter"];
+            account_names?: components["schemas"]["AccountNames"];
+            operations: components["schemas"]["ClipboardOperation"][];
+            /** @enum {string} */
+            action: "allow" | "deny";
+            /** @description For an allow, the longest text copied, in characters; 0 for the installation's (262144). A longer text is dropped whole. */
+            copy_max_chars?: number;
+            /** @description For an allow, the longest text pasted, in characters; 0 for the installation's. */
+            paste_max_chars?: number;
+            /**
+             * Format: int64
+             * @description For an allow, the largest file copied out through the exchange drive; 0 for the installation's.
+             */
+            download_max_bytes?: number;
+            /**
+             * Format: int64
+             * @description For an allow, the largest file put on the exchange drive; 0 for the installation's.
+             */
+            upload_max_bytes?: number;
+        };
+        ClipboardPolicy: {
+            id: components["schemas"]["UUID"];
+            org_id: components["schemas"]["UUID"];
+            name: string;
+            description: string;
+            status: components["schemas"]["OrganizationStatus"];
+            priority: number;
+            subjects: components["schemas"]["CommandPolicySubjects"];
+            /** @description Written without users, groups or user filter: applies to every member. */
+            everyone: boolean;
+            user_filter: components["schemas"]["AttributeFilter"];
+            targets: components["schemas"]["CommandPolicyTargets"];
+            asset_filter: components["schemas"]["AttributeFilter"];
+            account_names: components["schemas"]["AccountNames"];
+            operations: components["schemas"]["ClipboardOperation"][];
+            /** @enum {string} */
+            action: "allow" | "deny";
+            copy_max_chars: number;
+            paste_max_chars: number;
+            /** Format: int64 */
+            download_max_bytes: number;
+            /** Format: int64 */
+            upload_max_bytes: number;
+            version: number;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        ClipboardPolicyPage: {
+            items: components["schemas"]["ClipboardPolicy"][];
             /** @description Absent on the last page. */
             next_cursor?: string;
         };
@@ -11697,10 +12381,11 @@ export interface components {
         /**
          * @description `allow` lets the sign-in in; `deny` refuses it, answered like wrong
          *     credentials; `review` holds it until one of the reviewers confirms
-         *     it (ADR-0137).
+         *     it (ADR-0137); `notify` lets it in and tells the reviewers
+         *     (ADR-0160).
          * @enum {string}
          */
-        SignInRuleAction: "allow" | "deny" | "review";
+        SignInRuleAction: "allow" | "deny" | "review" | "notify";
         /**
          * @description `console`: the web console and single sign-on; `ssh`: an SSH client through the gateway.
          * @enum {string}
@@ -11712,8 +12397,9 @@ export interface components {
             status?: components["schemas"]["OrganizationStatus"];
             /** @description Lowest first (default 50); equal priorities in creation order. */
             priority?: number;
-            /** @description Every user; `users` and `groups` are then ignored. */
+            /** @description Every user; `users`, `groups` and `user_filter` must then be empty. */
             all_users?: boolean;
+            user_filter?: components["schemas"]["AttributeFilter"];
             users?: components["schemas"]["UUID"][];
             /** @description Groups of any organization. */
             groups?: components["schemas"]["UUID"][];
@@ -11721,12 +12407,13 @@ export interface components {
             clients?: components["schemas"]["SignInClient"][];
             /** @description Client networks the rule applies to; empty or absent for any. */
             source_cidrs?: string[];
+            source_ranges?: components["schemas"]["AddressRanges"];
             /** @description IANA time zone of the schedule (default `UTC`). */
             time_zone?: string;
             /** @description Weekly windows the rule applies in; empty or absent for any time. */
             schedule?: components["schemas"]["ScheduleWindow"][];
             action: components["schemas"]["SignInRuleAction"];
-            /** @description For `review` only, 1 to 50 users; none otherwise. */
+            /** @description For `review` and `notify`, 1 to 50 users; none otherwise. */
             reviewers?: components["schemas"]["UUID"][];
             /** @description Longest wait of a review (default 5). */
             review_minutes?: number;
@@ -11750,11 +12437,13 @@ export interface components {
             status: components["schemas"]["OrganizationStatus"];
             priority: number;
             all_users: boolean;
+            user_filter: components["schemas"]["AttributeFilter"];
             users: components["schemas"]["SignInRuleUser"][];
             /** @description A group that no longer exists has an empty name. */
             groups: components["schemas"]["SignInRuleGroup"][];
             clients: components["schemas"]["SignInClient"][];
             source_cidrs: string[];
+            source_ranges: string[];
             time_zone: string;
             schedule: components["schemas"]["ScheduleWindow"][];
             action: components["schemas"]["SignInRuleAction"];
@@ -11785,6 +12474,11 @@ export interface components {
             rule_id?: components["schemas"]["UUID"];
             rule_name?: string;
         };
+        /**
+         * @description `notified`: a sign-in a `notify` rule let in and told the reviewers of (ADR-0160).
+         * @enum {string}
+         */
+        SignInReviewStatus: "pending" | "approved" | "denied" | "expired" | "notified";
         SignInReview: {
             id: components["schemas"]["UUID"];
             user_id: components["schemas"]["UUID"];
@@ -11800,7 +12494,7 @@ export interface components {
             user_agent?: string;
             /** @description How the first factor was given: local, ldap, oidc, saml… */
             method: string;
-            status: components["schemas"]["CommandReviewStatus"];
+            status: components["schemas"]["SignInReviewStatus"];
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -14691,6 +15385,80 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
+    listMySshKeys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The keys. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SshKeyList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    addMySshKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SshKeyCreate"];
+            };
+        };
+        responses: {
+            /** @description Registered. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SshKey"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    deleteMySshKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                keyId: components["schemas"]["UUID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
     listApiTokens: {
         parameters: {
             query?: never;
@@ -15360,6 +16128,159 @@ export interface operations {
             503: components["responses"]["Unavailable"];
         };
     };
+    getTimeSync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The settings and the hosts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TimeSync"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    setTimeSync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TimeSyncUpdate"];
+            };
+        };
+        responses: {
+            /** @description The settings and the hosts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TimeSync"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    forgetTimeSyncHost: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Forgotten. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getSmtpSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The settings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SmtpSettings"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    setSmtpSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SmtpSettingsUpdate"];
+            };
+        };
+        responses: {
+            /** @description The settings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SmtpSettings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    sendSmtpTest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    to: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The outcome. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SmtpTestResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
     listSignInRules: {
         parameters: {
             query?: never;
@@ -15548,8 +16469,8 @@ export interface operations {
     listSignInReviews: {
         parameters: {
             query?: {
-                view?: "to_review" | "mine" | "all";
-                status?: components["schemas"]["CommandReviewStatus"];
+                view?: "to_review" | "mine" | "notices" | "all";
+                status?: components["schemas"]["SignInReviewStatus"];
                 /** @description Page size. */
                 limit?: components["parameters"]["Limit"];
                 /** @description Opaque cursor from a previous page's `next_cursor`. */
@@ -17166,6 +18087,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
             503: components["responses"]["Unavailable"];
         };
@@ -17653,6 +18575,114 @@ export interface operations {
             413: components["responses"]["PayloadTooLarge"];
         };
     };
+    listNotificationRules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The rules. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationRules"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    setNotificationRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                event: components["schemas"]["NotificationEvent"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationRuleInput"];
+            };
+        };
+        responses: {
+            /** @description The rule. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationRule"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    resetNotificationRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                event: components["schemas"]["NotificationEvent"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The default rule. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationRule"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    listMailOutbox: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The e-mails. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailOutbox"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
     listCommandPolicies: {
         parameters: {
             query?: {
@@ -17939,6 +18969,161 @@ export interface operations {
         };
     };
     deleteMaskingPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                policyId: components["parameters"]["PolicyId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    listClipboardPolicies: {
+        parameters: {
+            query?: {
+                /** @description Part of the name, ignoring case. */
+                q?: string;
+                /** @description Page size. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Opaque cursor from a previous page's `next_cursor`. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of clipboard policies. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClipboardPolicyPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    createClipboardPolicy: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Client-chosen key; a retry by the same user with the same key and body within 24 h returns the first response. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClipboardPolicyInput"];
+            };
+        };
+        responses: {
+            /** @description Created. */
+            201: {
+                headers: {
+                    /** @description URL of the new policy. */
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClipboardPolicy"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    getClipboardPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                policyId: components["parameters"]["PolicyId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The policy. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClipboardPolicy"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    replaceClipboardPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                policyId: components["parameters"]["PolicyId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClipboardPolicyInput"];
+            };
+        };
+        responses: {
+            /** @description The policy as stored. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClipboardPolicy"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    deleteClipboardPolicy: {
         parameters: {
             query?: never;
             header?: never;

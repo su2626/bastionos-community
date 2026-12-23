@@ -32,13 +32,16 @@ import (
 	"github.com/su2626/bastionos/libs/go/platform/losslimit"
 	"github.com/su2626/bastionos/libs/go/platform/mtls"
 	"github.com/su2626/bastionos/libs/go/platform/openbao"
+	"github.com/su2626/bastionos/services/controlplane/internal/access"
 	"github.com/su2626/bastionos/services/controlplane/internal/auth"
 	"github.com/su2626/bastionos/services/controlplane/internal/authz"
+	"github.com/su2626/bastionos/services/controlplane/internal/clippolicy"
 	"github.com/su2626/bastionos/services/controlplane/internal/connect"
 	"github.com/su2626/bastionos/services/controlplane/internal/iam"
 	"github.com/su2626/bastionos/services/controlplane/internal/inventory"
 	"github.com/su2626/bastionos/services/controlplane/internal/mfa"
 	"github.com/su2626/bastionos/services/controlplane/internal/signin"
+	"github.com/su2626/bastionos/services/controlplane/internal/sshkey"
 )
 
 // Prefix of every route.
@@ -70,6 +73,11 @@ type Handler struct {
 	// SignIn holds the reviews of the sign-in rules (ADR-0137); nil: a
 	// sign-in held for a review cannot be waited for, and ends.
 	SignIn *signin.Store
+	// SSHKeys, Users and Access serve sign-ins with a user's SSH key and
+	// the terminal menu (ADR-0161); nil: neither is open.
+	SSHKeys *sshkey.Service
+	Users   *iam.Store
+	Access  *access.Store
 }
 
 // Register adds the routes to mux.
@@ -77,6 +85,10 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+Prefix+"/login", h.login)
 	mux.HandleFunc("POST "+Prefix+"/mfa", h.secondFactor)
 	mux.HandleFunc("POST "+Prefix+"/logout", h.logout)
+	mux.HandleFunc("POST "+Prefix+"/ssh-key/check", h.sshKeyCheck)
+	mux.HandleFunc("POST "+Prefix+"/ssh-key/login", h.sshKeyLogin)
+	mux.HandleFunc("POST "+Prefix+"/targets", h.targets)
+	mux.HandleFunc("POST "+Prefix+"/session", h.sessionInUse)
 	mux.HandleFunc("POST "+Prefix+"/sign-in/wait", h.signInWait)
 	mux.HandleFunc("POST "+Prefix+"/connection-confirmation/wait", h.confirmationWait)
 	mux.HandleFunc("POST "+Prefix+"/connections", h.authorize)
@@ -114,6 +126,7 @@ const (
 	CodeForbidden          = "FORBIDDEN"
 	CodeInvalidCredentials = "INVALID_CREDENTIALS" // #nosec G101 -- an error code, not a credential
 	CodeRateLimited        = "RATE_LIMITED"
+	CodeSSORequired        = "SSO_REQUIRED" // sign in to the console first (ADR-0161)
 	CodeInvalidCode        = "INVALID_CODE"
 	CodeUnauthenticated    = "UNAUTHENTICATED"
 	CodeEnrollRequired     = "MFA_ENROLL_REQUIRED"
@@ -268,6 +281,10 @@ type Grant struct {
 	// MaskingPolicies apply to a connection of the SQL workbench, in the
 	// order they are tried (ADR-0108); absent when none does.
 	MaskingPolicies []datamask.Rule `json:"masking_policies,omitempty"`
+	// Clipboard is what the clipboard policies decide for a remote
+	// desktop (ADR-0160); absent for other protocols, and an operation
+	// not decided follows the actions.
+	Clipboard *Clipboard `json:"clipboard,omitempty"`
 	// Jump is set when the asset is reached through a zone's jump host.
 	Jump *Jump `json:"jump,omitempty"`
 	// Connector is set when the asset is reached through a site connector
@@ -329,13 +346,17 @@ type PushAccount struct {
 	// Create: the gateway creates the account on the target when it does
 	// not exist.
 	Create bool `json:"create,omitempty"`
+	// ServiceAccount: the account is a service account (ADR-0153); the
+	// gateway grants it sudo on the target (a file in /etc/sudoers.d).
+	ServiceAccount bool `json:"service_account,omitempty"`
 }
 
 func pushAccount(p *connect.Push) *PushAccount {
 	if p == nil {
 		return nil
 	}
-	return &PushAccount{AccountID: p.Account, Username: p.Username, CredentialType: p.CredentialType, Create: p.Create}
+	return &PushAccount{AccountID: p.Account, Username: p.Username, CredentialType: p.CredentialType, Create: p.Create,
+		ServiceAccount: p.ServiceAccount}
 }
 
 // RotationClaimRequest asks for a rotation a module asked for (ADR-0077),
@@ -697,45 +718,60 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	c, addr, ok := clientOf(req.ClientAddress)
+	c, _, ok := clientOf(req.ClientAddress)
 	if !ok || req.Username == "" || req.Password == "" || len(req.RelayID) > 64 {
 		fail(w, http.StatusBadRequest, CodeBadRequest, "")
 		return
 	}
-	if req.RelayID != "" {
-		// From outside (ADR-0043): through an active relay of an active
-		// organization only, or the password is not even checked. The rest
-		// (an external member of the relay's organization, with a second
-		// factor) is checked by the sign-in itself.
-		// A refusal is audited like any refused sign-in, with the name
-		// typed and the relay; never the password.
-		relay, err := uuid.Parse(req.RelayID)
-		if err == nil {
-			var org uuid.UUID
-			if org, err = h.Auth.RelayOrg(r.Context(), relay); err != nil {
-				h.internal(w, err)
-				return
-			}
-			if org != uuid.Nil {
-				c.Relay = relay
-			}
-		}
-	}
-	if req.RelayID != "" && c.Relay == uuid.Nil {
-		if err := h.Auth.Refused(r.Context(), "local", "relay refused", nil, req.Username, map[string]any{"relay_id": req.RelayID}, c); err != nil &&
-			!errors.Is(err, auth.ErrInvalidCredentials) {
-			h.internal(w, err)
-			return
-		}
-		h.Log.Info("sign-in through an access relay refused", "relay_id", req.RelayID, "client_address", addr.String())
-		fail(w, http.StatusForbidden, CodeRelayRefused, "")
+	if !h.throughRelay(w, r, req.RelayID, "local", req.Username, &c) {
 		return
 	}
-	ctx := r.Context()
-	cookie, p, err := h.Auth.Login(ctx, req.Username, req.Password, c)
+	cookie, p, err := h.Auth.Login(r.Context(), req.Username, req.Password, c)
+	h.signedIn(w, r, cookie, p, err)
+}
+
+// throughRelay sets the relay a sign-in by method came through, if any. It
+// reports whether the sign-in may continue; otherwise it has answered.
+func (h *Handler) throughRelay(w http.ResponseWriter, r *http.Request, relayID, method, username string, c *auth.Client) bool {
+	if relayID == "" {
+		return true
+	}
+	// From outside (ADR-0043): through an active relay of an active
+	// organization only, or the password is not even checked. The rest
+	// (an external member of the relay's organization, with a second
+	// factor) is checked by the sign-in itself.
+	// A refusal is audited like any refused sign-in, with the name typed
+	// and the relay; never the password.
+	if relay, err := uuid.Parse(relayID); err == nil {
+		org, err := h.Auth.RelayOrg(r.Context(), relay)
+		if err != nil {
+			h.internal(w, err)
+			return false
+		}
+		if org != uuid.Nil {
+			c.Relay = relay
+			return true
+		}
+	}
+	if err := h.Auth.Refused(r.Context(), method, "relay refused", nil, username, map[string]any{"relay_id": relayID}, *c); err != nil &&
+		!errors.Is(err, auth.ErrInvalidCredentials) {
+		h.internal(w, err)
+		return false
+	}
+	h.Log.Info("sign-in through an access relay refused", "relay_id", relayID, "client_address", c.Address)
+	fail(w, http.StatusForbidden, CodeRelayRefused, "")
+	return false
+}
+
+// signedIn answers a sign-in with the session it opened, or with why it
+// was refused.
+func (h *Handler) signedIn(w http.ResponseWriter, r *http.Request, cookie string, p auth.Principal, err error) {
 	switch {
 	case errors.Is(err, auth.ErrRateLimited):
 		fail(w, http.StatusTooManyRequests, CodeRateLimited, "")
+		return
+	case errors.Is(err, auth.ErrSSOFirst):
+		fail(w, http.StatusForbidden, CodeSSORequired, "")
 		return
 	case errors.Is(err, auth.ErrInvalidCredentials):
 		fail(w, http.StatusUnauthorized, CodeInvalidCredentials, "")
@@ -746,7 +782,7 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.MFA == auth.MFAEnroll {
 		// The authenticator app is set up in the web console only.
-		if err := h.Auth.Logout(ctx, p.Session); err != nil {
+		if err := h.Auth.Logout(r.Context(), p.Session); err != nil {
 			h.internal(w, err)
 			return
 		}
@@ -782,6 +818,12 @@ func (h *Handler) secondFactor(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, CodeState, "")
 		return
 	}
+	release, err := h.Auth.BeginCode(p, c)
+	if err != nil { // too many wrong codes of this user
+		fail(w, http.StatusTooManyRequests, CodeRateLimited, "")
+		return
+	}
+	defer release()
 	if !h.Auth.AllowAttempt(c) {
 		fail(w, http.StatusTooManyRequests, CodeRateLimited, "")
 		return
@@ -1060,6 +1102,7 @@ func (h *Handler) terminal(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	g, err := h.Connect.Authorize(ctx, connect.Request{User: p.User, Session: p.Session.ID, Org: c.Org, Account: c.Account, Confirmed: c.Confirmed,
+		Internal: rotate && c.Internal, DecideFor: c.DecideFor,
 		Protocol: connect.TicketProtocol(c.Mode), Gateway: gw, Client: c.Client, EnforcesActions: req.EnforcesActions,
 		Jumps: req.Jumps, Connectors: req.Connectors, Instance: inst, Peer: peer, Relay: relay,
 		NeedsConnect:    c.Mode == connect.ModeExec || connect.IsDesktop(c.Mode) || rotate || c.Mode == connect.ModeTelnet || c.Mode == connect.ModeWeb,
@@ -1317,6 +1360,7 @@ func (h *Handler) grantResultScan(w http.ResponseWriter, gw string, user uuid.UU
 		if out.CommandPolicies == nil {
 			out.CommandPolicies = []cmdpolicy.Rule{}
 		}
+		out.Clipboard = clipboardOf(g.Clipboard)
 		if g.Protocol == connect.ModeTelnet {
 			out.Protocol = connect.ModeTelnet
 		}
@@ -1733,4 +1777,34 @@ func (h *Handler) confirmationWait(w http.ResponseWriter, r *http.Request) {
 	}
 	write(w, http.StatusOK, ConfirmationWaitResponse{Status: review.Status, Reviewer: review.DecidedName, Comment: review.Comment,
 		ExpiresAt: review.ExpiresAt})
+}
+
+// ClipboardOp is what the clipboard policies decide for one operation
+// (ADR-0160).
+type ClipboardOp struct {
+	// Decided: a policy named the operation; otherwise it follows the
+	// actions of the access (copy: download, paste: upload).
+	Decided bool `json:"decided"`
+	Allowed bool `json:"allowed"`
+	// MaxChars and MaxBytes limit an allowed operation, 0 for the
+	// gateway's own limits.
+	MaxChars int   `json:"max_chars,omitempty"`
+	MaxBytes int64 `json:"max_bytes,omitempty"`
+}
+
+// Clipboard is what the clipboard policies decide for a remote desktop:
+// copy is from the desktop to the user, paste from the user to it.
+type Clipboard struct {
+	Copy  ClipboardOp `json:"copy"`
+	Paste ClipboardOp `json:"paste"`
+}
+
+func clipboardOf(d *clippolicy.Decision) *Clipboard {
+	if d == nil {
+		return nil
+	}
+	op := func(o clippolicy.Op) ClipboardOp {
+		return ClipboardOp{Decided: o.Decided, Allowed: o.Allowed, MaxChars: o.MaxChars, MaxBytes: o.MaxBytes}
+	}
+	return &Clipboard{Copy: op(d.Copy), Paste: op(d.Paste)}
 }

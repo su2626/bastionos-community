@@ -39,7 +39,8 @@ func (s *Server) maskingPolicyCaller(ctx context.Context, org uuid.UUID, perm au
 func fromAPIMaskingPolicy(b apigen.MaskingPolicyInput) maskpolicy.Input {
 	in := maskpolicy.Input{
 		Name: b.Name, Description: deref(b.Description), Priority: b.Priority, Columns: b.Columns, Method: string(b.Method),
-		KeepStart: deref(b.KeepStart), KeepEnd: deref(b.KeepEnd),
+		KeepStart: deref(b.KeepStart), KeepEnd: deref(b.KeepEnd), MaskText: deref(b.MaskText),
+		UserFilter: fromAPIFilter(b.UserFilter), AssetFilter: fromAPIFilter(b.AssetFilter), AccountNames: deref(b.AccountNames),
 	}
 	if b.Protocols != nil {
 		for _, p := range *b.Protocols {
@@ -68,6 +69,8 @@ func toAPIMaskingPolicy(p maskpolicy.Policy) apigen.MaskingPolicy {
 		Targets:   apigen.CommandPolicyTargets{Nodes: &p.Nodes, Assets: &p.Assets, Accounts: &p.Accounts},
 		Version:   p.Version,
 		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
+		MaskText: p.MaskText, UserFilter: toAPIFilter(p.UserFilter), AssetFilter: toAPIFilter(p.AssetFilter),
+		AccountNames: names(p.AccountNames),
 	}
 }
 

@@ -31,6 +31,7 @@ import (
 	"github.com/su2626/bastionos/services/controlplane/internal/access"
 	"github.com/su2626/bastionos/services/controlplane/internal/audit"
 	"github.com/su2626/bastionos/services/controlplane/internal/authz"
+	"github.com/su2626/bastionos/services/controlplane/internal/clippolicy"
 	"github.com/su2626/bastionos/services/controlplane/internal/commandpolicy"
 	"github.com/su2626/bastionos/services/controlplane/internal/iam"
 	"github.com/su2626/bastionos/services/controlplane/internal/inventory"
@@ -174,6 +175,9 @@ type Grant struct {
 	Connector *Connector
 	// Protocol is the protocol the connection was decided for.
 	Protocol string
+	// Clipboard is what the clipboard policies decide for a remote
+	// desktop (ADR-0160); nil for other protocols.
+	Clipboard *clippolicy.Decision
 	// Web is how a connection of protocol web opens the asset (ADR-0125).
 	Web       *Web
 	ExpiresAt time.Time
@@ -221,7 +225,15 @@ type Request struct {
 	// ticket, EP-SSH-02): the user must belong to the organization.
 	Org, Account uuid.UUID
 	Protocol     string
-	Gateway      string // the gateway's mTLS identity
+	// Internal is BastionOS's own connection on a service account
+	// (ADR-0153), for a rotation: no policy is asked for the service
+	// account. DecideFor, when set, is the account a push through it
+	// changes: the decision is made for that account instead. Both are
+	// set by the control plane from the rotation, never from what a
+	// gateway says.
+	Internal  bool
+	DecideFor uuid.UUID
+	Gateway   string // the gateway's mTLS identity
 	// Instance names the replica among those sharing Gateway, and Peer is
 	// where the other replicas reach it (ADR-0038); both may be empty.
 	Instance, Peer string
@@ -525,12 +537,33 @@ func (s *Service) Authorize(ctx context.Context, r Request) (Grant, error) {
 	if r.Relay != nil {
 		source = netip.Addr{}
 	}
-	d, err := s.access.Decide(ctx, org, access.Request{User: r.User.ID, Account: account, Protocol: r.Protocol, SourceIP: source, At: now})
+	d, err := s.access.Decide(ctx, org, access.Request{User: r.User.ID, Account: account, Protocol: r.Protocol, SourceIP: source, At: now,
+		Internal: r.Internal})
 	if errors.Is(err, iam.ErrNotFound) {
 		return Grant{}, ErrTargetNotFound
 	}
 	if err != nil {
 		return Grant{}, err
+	}
+	if d.Reason == access.ReasonInternal && r.DecideFor != uuid.Nil && r.DecideFor != account {
+		// A push through a service account (ADR-0153) is decided for the
+		// account it changes; the connection holds no policy of its own,
+		// as none names the service account it signs in as.
+		f, err := s.access.Decide(ctx, org, access.Request{User: r.User.ID, Account: r.DecideFor, Protocol: r.Protocol, SourceIP: source, At: now})
+		if errors.Is(err, iam.ErrNotFound) {
+			return Grant{}, ErrTargetNotFound
+		}
+		if err != nil {
+			return Grant{}, err
+		}
+		if !f.Allowed || !slices.Contains(f.Actions, access.ActionConnect) {
+			d = f
+			if f.Allowed {
+				d = access.Decision{Reason: "action_not_allowed", Policies: f.Policies, Actions: []string{}}
+			}
+		} else {
+			d.Until, d.Ends = f.Until, f.Ends
+		}
 	}
 	g := Grant{ID: uuid.Must(uuid.NewV7()), Org: org, Account: account, Policies: d.Policies, Actions: d.Actions, Protocol: r.Protocol,
 		ExpiresAt: expiry(now, s.Lifetime, d.Until)}
@@ -551,6 +584,12 @@ func (s *Service) Authorize(ctx context.Context, r Request) (Grant, error) {
 				"matched_policy_ids": policies, "actions": d.Actions, "gateway": r.Gateway, "source_ip": addr(r.Client)}}
 		if r.Relay != nil {
 			ev.Data["relay_id"] = r.Relay.ID.String()
+		}
+		if d.Reason == access.ReasonInternal || r.Internal {
+			ev.Data["internal"] = true
+			if r.DecideFor != uuid.Nil {
+				ev.Data["decided_for_account_id"] = r.DecideFor.String()
+			}
 		}
 		return ev
 	}
@@ -809,6 +848,13 @@ func (s *Service) Authorize(ctx context.Context, r Request) (Grant, error) {
 			return err
 		}
 		g.CommandPolicies = commandpolicy.Rules(cps)
+		if r.Protocol == "rdp" || r.Protocol == "vnc" {
+			cd, err := clippolicy.DecideTx(ctx, tx, org, r.User.ID, account)
+			if err != nil {
+				return err
+			}
+			g.Clipboard = &cd
+		}
 		var jumpID, connectorID *uuid.UUID
 		if g.Jump != nil {
 			jumpID = &g.Jump.Account

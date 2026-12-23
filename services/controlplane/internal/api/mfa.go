@@ -56,6 +56,21 @@ var (
 		"The session ended; sign in again."))
 )
 
+// beginCode is auth.Service.BeginCode, with the answer when the user's codes
+// are held after too many wrong ones.
+func (s *Server) beginCode(ctx context.Context, p auth.Principal) (release func(), held *mfaProblem) {
+	release, err := s.Auth.BeginCode(p, clientFrom(ctx))
+	if err != nil {
+		problem := errCodeAttempts
+		var w *auth.WaitError
+		if errors.As(err, &w) {
+			problem = mfaProblem(newProblem(http.StatusTooManyRequests, "RATE_LIMITED", "Too many attempts", retryIn(w.Wait)))
+		}
+		return nil, &problem
+	}
+	return release, nil
+}
+
 func (s *Server) mfaCaller(ctx context.Context) (auth.Principal, error) {
 	p, ok := PrincipalFrom(ctx)
 	if !ok {
@@ -125,6 +140,11 @@ func (s *Server) VerifySecondFactor(ctx context.Context, req apigen.VerifySecond
 	if p.MFA != auth.MFAVerify {
 		return errNotPending, nil
 	}
+	release, held := s.beginCode(ctx, p)
+	if held != nil {
+		return *held, nil
+	}
+	defer release()
 	c := clientFrom(ctx)
 	attempt, ok := s.Auth.Attempt(c)
 	if !ok {
@@ -276,12 +296,18 @@ func (s *Server) DisableMyTOTP(ctx context.Context, req apigen.DisableMyTOTPRequ
 	if required {
 		return errMFAMandatory, nil
 	}
+	release, held := s.beginCode(ctx, p)
+	if held != nil {
+		return *held, nil
+	}
+	defer release()
 	if !s.Auth.AllowAttempt(clientFrom(ctx)) {
 		return errCodeAttempts, nil
 	}
 	if err := s.MFA.Disable(ctx, p.User.ID, req.Body.Code); err != nil {
 		return s.codeFailure(ctx, p, err)
 	}
+	s.Auth.CodeAccepted(p)
 	return apigen.DisableMyTOTP204Response{}, nil
 }
 
@@ -291,6 +317,11 @@ func (s *Server) RegenerateMyRecoveryCodes(ctx context.Context, req apigen.Regen
 	if err != nil {
 		return nil, err
 	}
+	release, held := s.beginCode(ctx, p)
+	if held != nil {
+		return *held, nil
+	}
+	defer release()
 	if !s.Auth.AllowAttempt(clientFrom(ctx)) {
 		return errCodeAttempts, nil
 	}
@@ -298,6 +329,7 @@ func (s *Server) RegenerateMyRecoveryCodes(ctx context.Context, req apigen.Regen
 	if err != nil {
 		return s.codeFailure(ctx, p, err)
 	}
+	s.Auth.CodeAccepted(p)
 	return apigen.RegenerateMyRecoveryCodes200JSONResponse{Body: apigen.RecoveryCodes{RecoveryCodes: codes},
 		Headers: apigen.RegenerateMyRecoveryCodes200ResponseHeaders{CacheControl: &noStore}}, nil
 }

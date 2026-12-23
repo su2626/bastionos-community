@@ -395,7 +395,14 @@ export const accessPolicies = [
   org_id: ORG,
   effect: 'allow',
   status: 'active',
+  priority: 50,
+  all_users: false,
+  user_filter: [] as unknown[],
+  all_assets: false,
+  asset_filter: [] as unknown[],
+  account_names: [] as string[],
   source_cidrs: [],
+  source_ranges: [] as string[],
   time_zone: 'Europe/Zurich',
   actions: ['connect', 'download', 'upload'],
   created_at: created,
@@ -431,6 +438,32 @@ export const maskingPolicies = [
   protocols: [],
   subjects: {},
   everyone: true,
+  mask_text: '******',
+  user_filter: [],
+  asset_filter: [],
+  account_names: [],
+  version: 1,
+  created_at: created,
+  updated_at: created,
+  ...p,
+}));
+
+export const clipboardPolicies = [
+  { name: 'no-paste-production', description: 'Nothing pasted into production desktops', priority: 10, operations: ['paste'], action: 'deny', asset_filter: [{ attr: 'node', op: 'equals', values: ['Production'] }] },
+  { name: 'short-copies', description: 'Short texts out of the Windows servers', priority: 20, operations: ['copy'], action: 'allow', copy_max_chars: 2000, download_max_bytes: 10 << 20, asset_filter: [{ attr: 'platform', op: 'equals', values: ['windows'] }] },
+].map((p) => ({
+  id: id('00001113'),
+  org_id: ORG,
+  status: 'active',
+  subjects: {},
+  everyone: true,
+  user_filter: [],
+  targets: {},
+  account_names: [],
+  copy_max_chars: 0,
+  paste_max_chars: 0,
+  download_max_bytes: 0,
+  upload_max_bytes: 0,
   version: 1,
   created_at: created,
   updated_at: created,
@@ -478,7 +511,7 @@ export const PERMISSIONS = [
   'installation:organizations:read', 'installation:organizations:write', 'installation:users:read', 'installation:users:write', 'installation:audit:read',
   'installation:license:read', 'installation:license:write', 'installation:branding:write', 'installation:panic:freeze', 'installation:panic:read',
   'installation:panic:configure', 'installation:audit-export:read', 'installation:audit-export:write', 'installation:alerts:read', 'installation:alerts:write', 'installation:ha:manage',
-  'installation:operations:read', 'installation:operations:manage',
+  'installation:operations:read', 'installation:operations:manage', 'installation:system:read', 'installation:system:write',
 ];
 
 /** The ready-made scopes of API tokens, as the control plane lists them (ADR-0141). */
@@ -502,6 +535,17 @@ export interface DemoApiToken {
 }
 
 /** API tokens of the demo's users: a CMDB import, a weekly report, a SIEM. */
+/** The visitor's SSH keys. */
+export function sshKeys(): { id: string; name: string; public_key: string; fingerprint: string; created_at: string; last_used_at?: string; last_used_address?: string }[] {
+  return [
+    {
+      id: '55f0a000-0000-4000-8000-000000000001', name: 'portable', public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDemoOnlyDemoOnlyDemoOnlyDemoOnlyDemoOnlyDe',
+      fingerprint: 'SHA256:4kPq2Zr8nVx1Lb7TdYw0HsJf5GmCe9UaRo3EiKtNy6M', created_at: iso(now - 21 * DAY),
+      last_used_at: iso(now - 3 * 3_600_000), last_used_address: '10.20.0.14',
+    },
+  ];
+}
+
 export function apiTokens(): DemoApiToken[] {
   const tok = (u: (typeof users)[number], name: string, prefix: string, preset: string, created: number, days: number, used?: number, address?: string) => ({
     id: `7a1e0c00-0000-4000-8000-${prefix.toLowerCase().padEnd(12, '0').slice(0, 12)}`,

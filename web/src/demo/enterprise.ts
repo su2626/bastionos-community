@@ -6,6 +6,7 @@
 // directories and identity providers, zones, connectors and relays.
 
 import * as D from './data';
+import { DEMO_VERSION } from './version';
 import { uuid } from './synth';
 
 const H = 3_600_000;
@@ -326,14 +327,14 @@ export function operationsOverview() {
   return {
     polled_at: at(-20_000),
     replicas: [
-      { instance: 'cp-a', version: '1.1.0', seen_at: at(-8000) },
-      { instance: 'cp-b', version: '1.1.0', seen_at: at(-6000) },
+      { instance: 'cp-a', version: DEMO_VERSION, seen_at: at(-8000) },
+      { instance: 'cp-b', version: DEMO_VERSION, seen_at: at(-6000) },
     ],
     open_incidents: 0,
     critical_incidents: 0,
     state: {
       generated_at: at(-20_000),
-      control_plane: { instance: 'cp-a', version: '1.1.0', status: 'ready', checks: { postgres: 'ok', openbao: 'ok', audit: 'ok' } },
+      control_plane: { instance: 'cp-a', version: DEMO_VERSION, status: 'ready', checks: { postgres: 'ok', openbao: 'ok', audit: 'ok' } },
       license: { status: 'active', edition: 'ultimate', not_after: D.license.license.not_after, seats_used: 6, seats_total: 25 },
       gateways: [
         { identity: 'ssh-gateway/gw-a', open: 2, seen_at: at(-4000) },

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/su2626/bastionos/services/controlplane/internal/audit"
+	"github.com/su2626/bastionos/services/controlplane/internal/auth"
 	"github.com/su2626/bastionos/services/controlplane/internal/authz"
 	"github.com/su2626/bastionos/services/controlplane/internal/directory"
 )
@@ -216,6 +217,24 @@ func TestDirectoryEndpoints(t *testing.T) {
 	}
 	if in != 1 || out != 1 || other != 0 {
 		t.Errorf("jdoe's logins in acme: %d succeeded, %d failed; in beta: %d", in, out, other)
+	}
+
+	// With an SSH key, the directory is asked whether it still holds them,
+	// without a password (ADR-0161).
+	a.auth.Present = dirs.Present
+	jdoe, err := a.iam.GetUserByUsername(t.Context(), "jdoe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := auth.Client{Address: "192.0.2.10", SSH: true}
+	if _, _, err := a.auth.LoginKey(t.Context(), jdoe, nil, from); err != nil {
+		t.Errorf("jdoe with a key: %v", err)
+	}
+	dirs.DialChecker = func(context.Context, directory.Directory, string) (directory.Checker, error) {
+		return fakeChecker{}, nil // jdoe left the directory
+	}
+	if _, _, err := a.auth.LoginKey(t.Context(), jdoe, nil, from); !errors.Is(err, auth.ErrInvalidCredentials) {
+		t.Errorf("jdoe with a key, gone from the directory: %v", err)
 	}
 
 	// A disabled directory does not run.

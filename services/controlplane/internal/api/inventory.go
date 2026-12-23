@@ -66,6 +66,14 @@ func deref[T any](p *T) T {
 	return *p
 }
 
+// Service accounts (ADR-0153).
+var (
+	errServiceAccountProblem = newProblem(http.StatusBadRequest, "SERVICE_ACCOUNT_INVALID", "Invalid service account",
+		"A service account is privileged and signs in with an SSH certificate, or a password or an SSH key of its own.")
+	errServiceAccountExistsProblem = newProblem(http.StatusConflict, "SERVICE_ACCOUNT_EXISTS", "Service account exists",
+		"This asset already has an active service account.")
+)
+
 var errKeyReusedProblem = newProblem(http.StatusConflict, "IDEMPOTENCY_KEY_REUSED",
 	"Idempotency key reused", "This key was used for a different request.")
 
@@ -81,6 +89,10 @@ func (s *Server) created(ctx context.Context, org, user uuid.UUID, op string, ke
 			return problemResponse(newProblem(http.StatusConflict, conflictCode, conflictTitle, "")), nil
 		case errors.Is(err, inventory.ErrJumpInvalid):
 			return problemResponse(errJumpInvalidProblem), nil
+		case errors.Is(err, inventory.ErrServiceAccount):
+			return problemResponse(errServiceAccountProblem), nil
+		case errors.Is(err, inventory.ErrServiceAccountExists):
+			return problemResponse(errServiceAccountExistsProblem), nil
 		case errors.Is(err, iam.ErrInvalid):
 			return problemResponse(newProblem(http.StatusBadRequest, "VALIDATION_FAILED", "Invalid request", invalid)), nil
 		case errors.Is(err, iam.ErrNotFound):
@@ -191,7 +203,7 @@ func fromAPIWeb(w *apigen.WebSettings) *inventory.WebSettings {
 func toAPIAccount(a inventory.Account) apigen.Account {
 	return apigen.Account{
 		Id: a.ID, OrgId: a.OrgID, AssetId: a.AssetID, Username: a.Username, CredentialType: apigen.CredentialType(a.CredentialType),
-		Privileged: a.Privileged, Description: a.Description, HasSecret: a.HasSecret, SecretUpdatedAt: a.SecretUpdatedAt,
+		Privileged: a.Privileged, ServiceAccount: a.ServiceAccount, Description: a.Description, HasSecret: a.HasSecret, SecretUpdatedAt: a.SecretUpdatedAt,
 		TemplateId: nilIfZero(a.TemplateID), SecretFromTemplate: a.SecretFromTemplate,
 		Status:    apigen.OrganizationStatus(a.Status),
 		CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt,
@@ -592,7 +604,7 @@ func (s *Server) CreateAccount(ctx context.Context, req apigen.CreateAccountRequ
 		func(ctx context.Context, tx pgx.Tx) (any, string, error) {
 			a, err := inventory.CreateAccountTx(ctx, tx, req.OrgId, req.AssetId, inventory.AccountCreate{
 				Username: req.Body.Username, CredentialType: string(req.Body.CredentialType),
-				Privileged: deref(req.Body.Privileged), Description: deref(req.Body.Description)})
+				Privileged: deref(req.Body.Privileged), ServiceAccount: deref(req.Body.ServiceAccount), Description: deref(req.Body.Description)})
 			return toAPIAccount(a), BasePath + "/orgs/" + req.OrgId.String() + "/accounts/" + a.ID.String(), err
 		})
 	if err != nil {
@@ -624,7 +636,7 @@ func (s *Server) GetAccount(ctx context.Context, req apigen.GetAccountRequestObj
 
 // UpdateAccount implements PATCH /orgs/{orgId}/accounts/{accountId}.
 func (s *Server) UpdateAccount(ctx context.Context, req apigen.UpdateAccountRequestObject) (apigen.UpdateAccountResponseObject, error) {
-	_, visible, allowed, err := s.inventoryCaller(ctx, req.OrgId, authz.AccountsWrite, true)
+	c, visible, allowed, err := s.inventoryCaller(ctx, req.OrgId, authz.AccountsWrite, true)
 	nf := apigen.UpdateAccount404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse: notFound()}
 	switch {
 	case err != nil:
@@ -634,7 +646,7 @@ func (s *Server) UpdateAccount(ctx context.Context, req apigen.UpdateAccountRequ
 	case !allowed:
 		return apigen.UpdateAccount403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: forbidden()}, nil
 	}
-	up := inventory.AccountUpdate{Privileged: req.Body.Privileged, Description: req.Body.Description}
+	up := inventory.AccountUpdate{Privileged: req.Body.Privileged, ServiceAccount: req.Body.ServiceAccount, Description: req.Body.Description}
 	if req.Body.CredentialType != nil {
 		v := string(*req.Body.CredentialType)
 		up.CredentialType = &v
@@ -652,10 +664,21 @@ func (s *Server) UpdateAccount(ctx context.Context, req apigen.UpdateAccountRequ
 			"Remove the secret before changing the credential type")}, nil
 	case errors.Is(err, inventory.ErrRotationOpen):
 		return apigen.UpdateAccount409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse: rotationInProgress()}, nil
+	case errors.Is(err, inventory.ErrServiceAccountExists):
+		return apigen.UpdateAccount409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse: conflict("SERVICE_ACCOUNT_EXISTS",
+			"This asset already has an active service account")}, nil
+	case errors.Is(err, inventory.ErrServiceAccount):
+		return apigen.UpdateAccount400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse: badRequest(
+			"A service account is privileged and signs in with an SSH certificate, or a password or an SSH key of its own.")}, nil
 	case errors.Is(err, iam.ErrInvalid):
 		return apigen.UpdateAccount400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse: badRequest("Invalid credential type, description or status.")}, nil
 	case err != nil:
 		return nil, err
+	}
+	// Made a service account, or one again: its secret rotates (ADR-0153),
+	// asked by a member who may change secrets.
+	if a.ServiceAccount && a.HasSecret && (req.Body.ServiceAccount != nil || req.Body.Status != nil) && c.may(authz.SecretsWrite, authz.InstallOrgsWrite) {
+		s.rotateServiceAccount(ctx, req.OrgId, a.ID, c.user)
 	}
 	return apigen.UpdateAccount200JSONResponse(toAPIAccount(a)), nil
 }

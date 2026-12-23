@@ -19,10 +19,12 @@ gateway masks the values before they leave it.
 | `status` | `active` or `disabled`. |
 | `priority` | 1 to 1000. Lowest first, then name: **the first policy that names a column masks it**. |
 | `columns` | 1 to 50 patterns of column names, matched regardless of case. `*` stands for any run of characters, `?` for one: `card_number`, `*iban*`, `phone*`. A pattern of wildcards only (`*`) is refused. |
-| `method` | `redact`: `******`. `partial`: keeps `keep_start` and `keep_end` characters (0 to 16, at least one) and replaces the others with `*`, never showing more than a third of the value on each side; under three characters, redacted. `email`: `j***@example.com`; a value that is not an address is redacted. `hash`: 16 hexadecimal digits of SHA-256 salted with the policy's ID; equal values stay equal within a policy. |
+| `mask_text` | 1 to 32 printable characters, default `******` (ADR-0160): what `redact` shows; its first character fills `partial` and `email`. |
+| `method` | `redact`: the mask text. `partial`: keeps `keep_start` and `keep_end` characters (0 to 16, at least one) and replaces the others with `*`, never showing more than a third of the value on each side; under three characters, redacted. `email`: `j***@example.com`; a value that is not an address is redacted. `hash`: 16 hexadecimal digits of SHA-256 salted with the policy's ID; equal values stay equal within a policy. |
 | `protocols` | `postgresql`, `mysql` (MariaDB and ClickHouse too), `sqlserver`, `oracle`; none for all. |
 | `subjects` | Users and groups; **none: every member**. A disabled group still masks. |
 | `targets` | Nodes (every asset below them), assets and accounts; **none: every database account**. |
+| `user_filter`, `asset_filter`, `account_names` | As for access policies (ADR-0160): users and targets chosen by attributes, accounts by username. A filter replaces the subjects or targets. |
 | `version` | Goes up with each change; the audit event of a connection names the policies and versions it carried. |
 
 API: `GET/POST /orgs/{orgId}/masking-policies`,

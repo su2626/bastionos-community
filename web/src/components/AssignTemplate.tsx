@@ -4,10 +4,11 @@
 import { useState, type SyntheticEvent } from 'react';
 import { useDebounced } from '../lib/debounce';
 import { useT } from '../lib/i18n';
-import { nodePaths, useApplyTemplate, useAssets, useAssetTags, useNodes, type AccountTemplate, type AssetFilter } from '../lib/inventory';
+import { nodePaths, pushCounts, useApplyTemplate, useAssets, useAssetTags, useNodes, type AccountTemplate, type AssetFilter } from '../lib/inventory';
 import { NodeTree } from './NodeTree';
 import { TagChips, TagInput } from './Tags';
 import { ErrorLine, Loading } from './ui';
+
 
 // What the API takes in one call (AccountTemplateApply).
 const MAX_NODES = 100;
@@ -70,6 +71,7 @@ export function AssignTemplate({ org, template, onClose }: { org: string; templa
   const free = page.filter((a) => !coveredBy(a.node_id));
   const pageAll = free.length > 0 && free.every((a) => pickedAssets.has(a.id));
   const counts = (apply.data?.items ?? []).reduce<Record<string, number>>((m, r) => ({ ...m, [r.outcome]: (m[r.outcome] ?? 0) + 1 }), {});
+  const pushes = pushCounts(apply.data?.items ?? []);
 
   const submit = (e: SyntheticEvent) => {
     e.preventDefault();
@@ -218,6 +220,10 @@ export function AssignTemplate({ org, template, onClose }: { org: string; templa
             <p className="go" role="status">
               {t('acct.applied', { created: counts.created ?? 0, linked: counts.linked ?? 0, already: counts.already ?? 0 })}
               {(counts.conflict ?? 0) > 0 && <span className="hi"> {t('acct.conflicts', { n: counts.conflict ?? 0 })}</span>}
+              {pushes.queued > 0 && <> {t('acct.pushed', { n: pushes.queued })}</>}
+              {pushes.failed > 0 && (
+                <span className="hi"> {t('acct.notPushed', { n: pushes.failed, reasons: pushes.reasons.map((r) => t(`acct.push.${r}`)).join(', ') })}</span>
+              )}
             </p>
           )}
           <div className="actions">

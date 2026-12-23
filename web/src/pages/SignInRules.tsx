@@ -2,14 +2,17 @@
 // Copyright (c) 2026 Lefeuvre IT Systems
 
 import { useState, type SyntheticEvent } from 'react';
+import { FilterEditor } from '../components/FilterEditor';
+import { filterComplete, filterSummary, type AttributeFilter } from '../lib/attrFilter';
 import { GroupCombo } from '../components/GroupCombo';
 import { Combo } from '../components/Combo';
 import { DeleteButton, ErrorLine, Loading, StatusLabel } from '../components/ui';
+import { WeekGrid } from '../components/WeekGrid';
 import { useDebounced } from '../lib/debounce';
 import { useT } from '../lib/i18n';
 import type { Key } from '../lib/messages';
 import { useUserSearch } from '../lib/orgs';
-import { WEEKDAYS, dayRuns, splitList, type ScheduleWindow, type Weekday } from '../lib/policies';
+import { dayRuns, splitAddresses, type ScheduleWindow, type Weekday } from '../lib/policies';
 import { useSession } from '../lib/session';
 import {
   SIGN_IN_ACTIONS,
@@ -29,14 +32,14 @@ import {
  * reviewers confirms it. Installation-wide, tried in priority order.
  */
 
-const ACTION_CLASS: Record<SignInRuleAction, string> = { allow: 'st-go', deny: 'st-red', review: 'st-amb' };
+const ACTION_CLASS: Record<SignInRuleAction, string> = { allow: 'st-go', deny: 'st-red', review: 'st-amb', notify: 'st-amb' };
+
+type Who = 'all' | 'named' | 'filter';
 
 interface Named {
   id: string;
   label: string;
 }
-
-const emptyWindow = (): ScheduleWindow => ({ days: ['mon', 'tue', 'wed', 'thu', 'fri'], start: '08:00', end: '18:00' });
 
 /** A user picker over the whole installation, searched as the user types. */
 function UserCombo({ id, label, onPick }: { id: string; label: string; onPick: (u: Named) => void }) {
@@ -92,27 +95,28 @@ function Editor({ rule, onDone }: { rule: SignInRule | undefined; onDone: () => 
   const [status, setStatus] = useState(rule?.status ?? 'active');
   const [priority, setPriority] = useState(String(rule?.priority ?? 50));
   const [action, setAction] = useState<SignInRuleAction>(rule?.action ?? 'allow');
-  const [everyone, setEveryone] = useState(rule?.all_users ?? false);
+  const [who, setWho] = useState<Who>(rule?.all_users ? 'all' : (rule?.user_filter.length ?? 0) > 0 ? 'filter' : 'named');
+  const [filter, setFilter] = useState<AttributeFilter>(rule?.user_filter ?? []);
   const [users, setUsers] = useState<Named[]>((rule?.users ?? []).map(userLabel));
   const [groups, setGroups] = useState<Named[]>((rule?.groups ?? []).map((g) => ({ id: g.id, label: g.name || g.id.slice(0, 8) })));
   const [clients, setClients] = useState<SignInClient[]>(rule?.clients ?? []);
-  const [cidrs, setCidrs] = useState((rule?.source_cidrs ?? []).join('\n'));
+  const [cidrs, setCidrs] = useState([...(rule?.source_cidrs ?? []), ...(rule?.source_ranges ?? [])].join('\n'));
   const [zone, setZone] = useState(rule?.time_zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
   const [schedule, setSchedule] = useState<ScheduleWindow[]>(rule?.schedule ?? []);
   const [reviewers, setReviewers] = useState<Named[]>((rule?.reviewers ?? []).map(userLabel));
   const [minutes, setMinutes] = useState(String(rule?.review_minutes ?? 5));
-  const dayName = (d: Weekday) => t(`day.${d}` as Key);
-  const setWindow = (i: number, w: Partial<ScheduleWindow>) => {
-    setSchedule((s) => s.map((x, j) => (j === i ? { ...x, ...w } : x)));
-  };
   const add = (list: Named[], x: Named) => (list.some((y) => y.id === x.id) ? list : [...list, x]);
   const prio = Number(priority);
   const mins = Number(minutes);
   const valid =
     name.trim() !== '' &&
     Number.isInteger(prio) && prio >= 1 && prio <= 1000 &&
-    (everyone || users.length + groups.length > 0) &&
-    (action !== 'review' || (reviewers.length > 0 && Number.isInteger(mins) && mins >= 1 && mins <= 30));
+    (who === 'all' || (who === 'named' ? users.length + groups.length > 0 : filter.length > 0 && filterComplete(filter))) &&
+    schedule.length <= 84 &&
+    (action !== 'review' || (reviewers.length > 0 && Number.isInteger(mins) && mins >= 1 && mins <= 30)) &&
+    (action !== 'notify' || reviewers.length > 0);
+  const addresses = splitAddresses(cidrs);
+  const told = action === 'review' || action === 'notify';
 
   const submit = (e: SyntheticEvent) => {
     e.preventDefault();
@@ -124,14 +128,16 @@ function Editor({ rule, onDone }: { rule: SignInRule | undefined; onDone: () => 
           status,
           priority: prio,
           action,
-          all_users: everyone,
-          users: everyone ? [] : users.map((u) => u.id),
-          groups: everyone ? [] : groups.map((g) => g.id),
+          all_users: who === 'all',
+          users: who === 'named' ? users.map((u) => u.id) : [],
+          groups: who === 'named' ? groups.map((g) => g.id) : [],
+          user_filter: who === 'filter' ? filter : [],
           clients,
-          source_cidrs: splitList(cidrs),
+          source_cidrs: addresses.cidrs,
+          source_ranges: addresses.ranges,
           time_zone: zone.trim() || 'UTC',
           schedule,
-          reviewers: action === 'review' ? reviewers.map((r) => r.id) : [],
+          reviewers: told ? reviewers.map((r) => r.id) : [],
           ...(action === 'review' ? { review_minutes: mins } : {}),
           ...(rule ? { version: rule.version } : {}),
         },
@@ -161,11 +167,16 @@ function Editor({ rule, onDone }: { rule: SignInRule | undefined; onDone: () => 
       <input id="sir-priority" className="box num" type="number" min={1} max={1000} value={priority} onChange={(e) => { setPriority(e.target.value); }} />
 
       <span className="d">{t('sir.who')}</span>
-      <div>
-        <label className="check">
-          <input type="checkbox" checked={everyone} onChange={(e) => { setEveryone(e.target.checked); }} /> {t('sir.everyone')}
-        </label>
-        {!everyone && (
+      <div className="who">
+        <span className="tabs" role="group" aria-label={t('sir.who')}>
+          {(['all', 'named', 'filter'] as const).map((w) => (
+            <button key={w} type="button" className={`tab${w === who ? ' on' : ''}`} aria-pressed={w === who} onClick={() => { setWho(w); }}>
+              {t(`who.${w}`)}
+            </button>
+          ))}
+        </span>
+        {who === 'filter' && <FilterEditor id="sir-filter" kind="user" value={filter} onChange={setFilter} />}
+        {who === 'named' && (
           <>
             <Chips items={users} onRemove={(id) => { setUsers((l) => l.filter((x) => x.id !== id)); }} />
             <Chips items={groups} prefix="@" onRemove={(id) => { setGroups((l) => l.filter((x) => x.id !== id)); }} />
@@ -193,52 +204,25 @@ function Editor({ rule, onDone }: { rule: SignInRule | undefined; onDone: () => 
       </span>
 
       <label htmlFor="sir-cidrs" className="d">{t('policies.cidrs')}</label>
-      <textarea id="sir-cidrs" className="box" rows={2} spellCheck={false} placeholder="10.0.0.0/8" value={cidrs} onChange={(e) => { setCidrs(e.target.value); }} />
+      <textarea id="sir-cidrs" className="box" rows={2} spellCheck={false} placeholder="10.0.0.0/8  10.1.0.1-10.1.0.50" value={cidrs} onChange={(e) => { setCidrs(e.target.value); }} />
 
       <label htmlFor="sir-zone" className="d">{t('policies.timeZone')}</label>
       <input id="sir-zone" className="box" maxLength={64} spellCheck={false} value={zone} onChange={(e) => { setZone(e.target.value); }} />
 
       <span className="d">{t('policies.schedule')}</span>
-      <div className="windows">
-        {schedule.length === 0 && <span className="f">{t('policies.anyTime')}</span>}
-        {schedule.map((w, i) => (
-          <div key={i} className="win" role="group" aria-label={t('policies.window', { n: i + 1 })}>
-            {WEEKDAYS.map((d) => (
-              <button
-                key={d}
-                type="button"
-                className={`tab${w.days.includes(d) ? ' on' : ''}`}
-                aria-pressed={w.days.includes(d)}
-                aria-label={dayName(d)}
-                onClick={() => {
-                  setWindow(i, { days: w.days.includes(d) ? w.days.filter((x) => x !== d) : WEEKDAYS.filter((x) => x === d || w.days.includes(x)) });
-                }}
-              >
-                {dayName(d).slice(0, 2)}
-              </button>
-            ))}
-            <input className="box hm" aria-label={t('policies.start')} pattern="([01][0-9]|2[0-3]):[0-5][0-9]" required value={w.start} onChange={(e) => { setWindow(i, { start: e.target.value }); }} />
-            –
-            <input className="box hm" aria-label={t('policies.end')} pattern="([01][0-9]|2[0-3]):[0-5][0-9]|24:00" required value={w.end} onChange={(e) => { setWindow(i, { end: e.target.value }); }} />
-            <button type="button" className="btn" aria-label={t('policies.removeWindow', { n: i + 1 })} onClick={() => { setSchedule((s) => s.filter((_, j) => j !== i)); }}>
-              ×
-            </button>
-          </div>
-        ))}
-        {schedule.length < 28 && (
-          <button type="button" className="btn" onClick={() => { setSchedule((s) => [...s, emptyWindow()]); }}>
-            + {t('policies.addWindow')}
-          </button>
-        )}
-      </div>
+      <WeekGrid value={schedule} onChange={setSchedule} label={t('policies.schedule')} />
 
-      {action === 'review' && (
+      {told && (
         <>
-          <span className="d">{t('sir.reviewers')}</span>
+          <span className="d">{action === 'notify' ? t('sir.notified') : t('sir.reviewers')}</span>
           <div>
             <Chips items={reviewers} onRemove={(id) => { setReviewers((l) => l.filter((x) => x.id !== id)); }} />
             <UserCombo id="sir-reviewer" label={t('sir.addReviewer')} onPick={(u) => { setReviewers((l) => add(l, u)); }} />
           </div>
+        </>
+      )}
+      {action === 'review' && (
+        <>
           <label htmlFor="sir-minutes" className="d">{t('sir.minutes')}</label>
           <input id="sir-minutes" className="box num" type="number" min={1} max={30} value={minutes} onChange={(e) => { setMinutes(e.target.value); }} />
         </>
@@ -340,7 +324,7 @@ export function SignInRulesPage() {
   const when = (r: SignInRule) =>
     [
       r.clients.length ? r.clients.map((c) => t(`sir.client.${c}`)).join(', ') : '',
-      r.source_cidrs.join(' '),
+      [...r.source_cidrs, ...r.source_ranges].join(' '),
       r.schedule.map((w) => `${dayRuns(w.days, (d) => dayName(d).slice(0, 3))} ${w.start}–${w.end}`).join(' ; '),
     ]
       .filter((x) => x !== '')
@@ -404,7 +388,7 @@ export function SignInRulesPage() {
                   <td className="num">{r.priority}</td>
                   <td>
                     <span className={`st ${ACTION_CLASS[r.action]}`}>{t(`sir.action.${r.action}`)}</span>
-                    {r.action === 'review' && <div className="f">{r.reviewers.map((u) => u.username).join(', ')}</div>}
+                    {(r.action === 'review' || r.action === 'notify') && <div className="f">{r.reviewers.map((u) => u.username).join(', ')}</div>}
                   </td>
                   <td>
                     {canWrite ? (
@@ -418,6 +402,8 @@ export function SignInRulesPage() {
                   <td>
                     {r.all_users ? (
                       <span className="f">{t('sir.everyone')}</span>
+                    ) : r.user_filter.length > 0 ? (
+                      filterSummary(r.user_filter, t)
                     ) : (
                       [...r.users.map((u) => u.username), ...r.groups.map((g) => `@${g.name}`)].join(', ')
                     )}

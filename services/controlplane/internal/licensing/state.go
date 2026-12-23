@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/su2626/bastionos/libs/go/license"
+	"github.com/su2626/bastionos/services/controlplane/internal/access"
 	"github.com/su2626/bastionos/services/controlplane/internal/audit"
 	"github.com/su2626/bastionos/services/controlplane/internal/store"
 )
@@ -372,16 +373,79 @@ func (s *Store) CountSeats(ctx context.Context) (int, error) {
 				return err
 			}
 			ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+			if err != nil {
+				return err
+			}
 			for _, id := range ids {
 				users[id] = struct{}{}
 			}
-			return err
+			return broadSeats(ctx, tx, org, users)
 		})
 		if err != nil {
 			return 0, err
 		}
 	}
 	return len(users), nil
+}
+
+// broadSeats adds to users the active members of org that an allow naming
+// every user, or users by attributes, gives access to (ADR-0160).
+func broadSeats(ctx context.Context, tx pgx.Tx, org uuid.UUID, users map[uuid.UUID]struct{}) error {
+	rows, err := tx.Query(ctx, `
+		SELECT all_users, user_filter FROM access_policies p
+		WHERE p.effect = 'allow' AND p.status = 'active' AND cardinality(p.actions) > 0
+		  AND (p.valid_until IS NULL OR p.valid_until > now())
+		  AND (p.all_users OR p.user_filter <> '[]')`)
+	if err != nil {
+		return err
+	}
+	var all bool
+	var raw []byte
+	var filters []access.Filter
+	everyone := false
+	if _, err := pgx.ForEachRow(rows, []any{&all, &raw}, func() error {
+		if all {
+			everyone = true
+			return nil
+		}
+		f, err := access.DecodeFilter(raw)
+		filters = append(filters, f)
+		return err
+	}); err != nil {
+		return err
+	}
+	if !everyone && len(filters) == 0 {
+		return nil
+	}
+	rows, err = tx.Query(ctx, `SELECT u.id FROM org_members m JOIN users u ON u.id = m.user_id
+		WHERE m.org_id = $1 AND u.status = 'active'`, org)
+	if err != nil {
+		return err
+	}
+	members, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return err
+	}
+	for _, id := range members {
+		if _, ok := users[id]; ok {
+			continue
+		}
+		if everyone {
+			users[id] = struct{}{}
+			continue
+		}
+		attrs, _, err := access.UserAttrsTx(ctx, tx, org, id)
+		if err != nil {
+			return err
+		}
+		for _, f := range filters {
+			if f.Match(attrs) {
+				users[id] = struct{}{}
+				break
+			}
+		}
+	}
+	return nil
 }
 
 // Document returns the stored license document, byte for byte, or nil

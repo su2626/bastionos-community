@@ -289,6 +289,10 @@ spec:
             - name: BASTION_DB_PUBLIC_CA_FILE
               value: /etc/bastionos/db-public-ca/ca.crt
             {{- end }}
+            {{- if $v.smtpCAConfigMap }}
+            - name: BASTION_SMTP_CA_FILE
+              value: /etc/bastionos/smtp-ca/ca.crt
+            {{- end }}
             {{- with $v.trustedProxies }}
             - name: BASTION_TRUSTED_PROXIES
               value: {{ join "," . | quote }}
@@ -641,6 +645,11 @@ spec:
               mountPath: /etc/bastionos/db-public-ca
               readOnly: true
             {{- end }}
+            {{- if and (eq $component "controlplane") $v.smtpCAConfigMap }}
+            - name: smtp-ca
+              mountPath: /etc/bastionos/smtp-ca
+              readOnly: true
+            {{- end }}
             {{- if or (eq $component "controlplane") (and (eq $component "ssh-gateway") $v.hostKeySecret.name) }}
             {{- include "bastionos.s3Mounts" $ | nindent 12 }}
             {{- end }}
@@ -782,6 +791,13 @@ spec:
             sizeLimit: {{ $v.recording.sizeLimit }}
         {{- include "bastionos.s3Volumes" $ | nindent 8 }}
         {{- end }}
+        {{- end }}
+        {{- if and (eq $component "controlplane") $v.smtpCAConfigMap }}
+        - name: smtp-ca
+          configMap:
+            name: {{ $v.smtpCAConfigMap }}
+            items:
+              - {key: ca.crt, path: ca.crt}
         {{- end }}
         {{- if and (eq $component "controlplane") $.Values.dbGateway.service.publicCAConfigMap }}
         - name: db-public-ca

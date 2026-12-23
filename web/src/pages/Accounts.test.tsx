@@ -20,6 +20,9 @@ const tpl = (over: Record<string, unknown> = {}) => ({
   status: 'active',
   accounts: 0,
   following: 0,
+  secret_strategy: 'shared',
+  password_rules: { length: 0, symbols: true, exclude: '' },
+  push_via: '',
   created_at: at,
   updated_at: at,
   ...over,
@@ -58,9 +61,10 @@ const account = (id: string, assetId: string, assetName: string, over: Record<st
   ...over,
 });
 
-function server(theme: 'amber' | 'classic' = 'amber') {
+function server(theme: 'amber' | 'classic' = 'amber', entitled = false) {
   let templates: ReturnType<typeof tpl>[] = [];
   return fakeServer([
+    on('GET', `${base}/modules`, () => ({ status: 200, body: { items: [{ id: 'secrets-autopilot', entitled, enabled: entitled }] } })),
     on('GET', '/auth/session', () => ({ status: 200, body: sessionInfo({ preferences: { ui_theme: theme, terminal_theme: 'bastion', locale: 'fr', terminal_suggestions: true } }) })),
     on('GET', /^\/orgs\?/, () => ({ status: 200, body: { items: [ORG] } })),
     on('GET', `${base}/permissions`, () => ({ status: 200, body: { permissions: ['assets:read', 'accounts:read', 'accounts:write', 'secrets:write'] } })),
@@ -120,7 +124,7 @@ describe('accounts', () => {
     await u.click(screen.getByRole('button', { name: '+ Nouveau compte réutilisable' }));
     const form = screen.getByRole('form', { name: 'Nouveau compte réutilisable' });
     await u.type(within(form).getByLabelText('compte'), 'nimda');
-    await u.click(within(form).getByRole('checkbox'));
+    await u.click(within(form).getByRole('checkbox', { name: 'compte à privilèges' }));
     await u.click(within(form).getByRole('button', { name: /créer/ }));
     expect(calls.find((c) => c.method === 'POST' && c.path === `${base}/account-templates`)?.body).toEqual({
       username: 'nimda',
@@ -169,6 +173,31 @@ describe('accounts', () => {
     const panel = await screen.findByRole('region', { name: 'nimda' });
     expect(await within(panel).findByText(/au coffre, depuis le/)).toBeInTheDocument();
     expect(calls.find((c) => c.method === 'PUT' && c.path === `${base}/account-templates/t-nimda/secret`)?.body).toEqual({ password: 'Une-Phrase-Longue' });
+  });
+
+  it('makes a reusable account with a password per asset and says what was pushed', async () => {
+    const calls = server('amber', true);
+    const u = userEvent.setup();
+    renderApp('/admin/accounts?tab=templates');
+    await u.click(await screen.findByRole('button', { name: '+ Nouveau compte réutilisable' }));
+    const form = screen.getByRole('form', { name: 'Nouveau compte réutilisable' });
+    await u.type(within(form).getByLabelText('compte'), 'app');
+    await u.selectOptions(within(form).getByLabelText('Secret'), 'per_asset');
+    // No secret to type: each machine gets its own.
+    expect(within(form).queryByLabelText('mot de passe')).not.toBeInTheDocument();
+    await u.type(within(form).getByLabelText('Pousser par'), 'root');
+    await u.type(within(form).getByRole('spinbutton', { name: 'Longueur' }), '20');
+    await u.type(within(form).getByRole('textbox', { name: 'Symboles exclus' }), '!#!');
+    await u.click(within(form).getByRole('button', { name: /créer/ }));
+    expect(calls.find((c) => c.method === 'POST' && c.path === `${base}/account-templates`)?.body).toEqual({
+      username: 'app',
+      credential_type: 'password',
+      privileged: false,
+      secret_strategy: 'per_asset',
+      push_via: 'root',
+      password_rules: { length: 20, symbols: true, exclude: '!#' },
+    });
+    expect(calls.some((c) => c.method === 'PUT' && c.path.endsWith('/secret'))).toBe(false);
   });
 
   it('lists every account with where its secret comes from, in the classic layout', async () => {
