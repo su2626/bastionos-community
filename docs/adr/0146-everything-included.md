@@ -41,7 +41,10 @@ loss of any one of them.
    themselves.
 5. **OpenBao** (8200, 8201) with Raft storage on the three machines,
    `retry_join`, the same static seal key. The first host keeps its node
-   ID; its address is rewritten once with `peers.json`.
+   ID; its address is rewritten once with `peers.json`. The members that
+   join never get that file: it replaces the whole membership, and a
+   member that read it at its next start left the cluster (fixed in 1.6.4,
+   `scripts/ha-openbao-restart-test.sh`).
 6. **Object storage.** Each full host keeps its own SeaweedFS server, and
    `filer.sync -isActivePassive` copies each way. Only the filer ports
    (8888, 18888) are published, on `BASTION_HA_ADDRESS`: gRPC with mutual

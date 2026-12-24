@@ -26,11 +26,18 @@ if [ ! -s "$data/node-id" ]; then
     # The single host's node, named in its old configuration.
     printf 'openbao' > "$data/node-id"
   else
+    # A new member: there is no single host's address to rewrite, now or
+    # at a later start.
+    : > "$data/bastionos-ha"
     printf '%s' "$node" > "$data/node-id"
   fi
 fi
 id=$(cat "$data/node-id")
-if [ -e "$data/vault.db" ] && [ ! -e "$data/bastionos-ha" ]; then
+# Only the former single host's node is rewritten, once. peers.json
+# replaces the whole membership: written on a member that joined, it makes
+# that member a cluster of its own. The members that joined with 1.6.0 to
+# 1.6.3 have no marker, so the node's ID decides as well.
+if [ "$id" = openbao ] && [ -e "$data/vault.db" ] && [ ! -e "$data/bastionos-ha" ]; then
   # Its raft configuration still names 127.0.0.1:8201.
   mkdir -p "$data/raft"
   printf '[{"id": "%s", "address": "%s:8201", "non_voter": false}]\n' "$id" "$addr" > "$data/raft/peers.json"

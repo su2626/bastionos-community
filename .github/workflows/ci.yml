@@ -411,6 +411,12 @@ jobs:
         run: ./scripts/installer-bundle-test.sh
       - name: NTP on the host (bastionos ntp sync, ADR-0156)
         run: ./scripts/ntp-host-test.sh
+      - name: high availability, a machine that joins and the witness's upgrade (ADR-0146)
+        run: |
+          scripts/ci/pull.sh "$(sed -n 's/^ *image: *\(openbao\/openbao:[^ ]*\)$/\1/p' deploy/compose/compose.yaml | head -1)" >/dev/null
+          ./scripts/ha-join-test.sh
+      - name: high availability, OpenBao after a complete stop (ADR-0146)
+        run: ./scripts/ha-openbao-restart-test.sh
       - name: license and headers (ADR-0118)
         run: |
           ./scripts/license-headers.sh --check

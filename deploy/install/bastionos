@@ -1095,7 +1095,10 @@ cmd_join_finish() {
     # (--no-deps), before the stack's openbao-bootstrap has populated the
     # openbao-identities volume. Compose refuses the control plane's
     # subpath mount of that volume when the directory is not there yet, so
-    # create the (empty) per-service directories first.
+    # create the (empty) per-service directories first. The secret files
+    # the first host keeps to itself (ADR-0150) must exist before that:
+    # Compose refuses to start a service when one of its files is missing.
+    "$BASTION_HOME/scripts/dev-secrets.sh" >/dev/null
     COMPOSE_FILE=$files ensure_identities_dirs
     COMPOSE_FILE=$files enterprise_fetch "$ver" "" ||
       die "$(t "no Enterprise archive: run bastionos join-finish again once the Control Center answers" "pas d'archive Enterprise : relancez bastionos join-finish quand le Control Center répond")"
@@ -1160,7 +1163,11 @@ cmd_upgrade() {
   # Enterprise: the archive of the new version first. A refusal (license
   # expired, revoked, of another installation) changes nothing: the
   # installation keeps running its version.
-  if [ "$(edition)" = enterprise ]; then
+  # The witness (ADR-0146) runs no control plane and holds nothing to back
+  # up: it takes the bundle and the images only.
+  if ha_witness_here; then
+    backup=no
+  elif [ "$(edition)" = enterprise ]; then
     step "$(t "Enterprise archive $target" "Archive Enterprise $target")"
     enterprise_fetch "$target" "$bundle"
   fi
@@ -1180,7 +1187,7 @@ cmd_upgrade() {
   printf '%s\n' "$target" >"$BASTION_HOME/VERSION"
   envset BASTION_VERSION "$target"
   [ "$(envget BASTION_PREMIUM_VERSION)" != "$current" ] || envset BASTION_PREMIUM_VERSION "$target"
-  if [ "$(edition)" = enterprise ]; then
+  if [ "$(edition)" = enterprise ] && ! ha_witness_here; then
     enterprise_load
     enterprise_env
   fi
@@ -1232,12 +1239,14 @@ ENTERPRISE_DIR= ENTERPRISE_ARCHIVE= ENTERPRISE_IMAGE= ENTERPRISE_ID= ENTERPRISE_
 # directory to exist already; on a host joining from the console the control
 # plane is run (to fetch the Enterprise archive) before openbao-bootstrap
 # has created them. Empty directories are enough for the fetch; the bootstrap
-# fills and re-locks them at the next apply. Best effort: the fetch reports
-# the real error if it still cannot start. Uses openbao-bootstrap's image,
-# which mounts the volume and runs a shell as root.
+# fills and re-locks them at the next apply. A failure is shown, and the
+# fetch goes on: it reports whether it can start. Uses openbao-bootstrap's
+# image, which mounts the volume and runs a shell as root.
 ensure_identities_dirs() {
-  compose run --rm --no-deps -T --user 0:0 --entrypoint /bin/sh openbao-bootstrap -c \
-    'for c in controlplane ssh-gateway db-gateway; do mkdir -p "/identities/$c" && chown 65532:65532 "/identities/$c" && chmod 0500 "/identities/$c"; done' >/dev/null 2>&1 || true
+  local out
+  out=$(compose run --rm --no-deps -T --user 0:0 --entrypoint /bin/sh openbao-bootstrap -c \
+    'for c in controlplane ssh-gateway db-gateway; do mkdir -p "/identities/$c" && chown 65532:65532 "/identities/$c" && chmod 0500 "/identities/$c" || exit 1; done' 2>&1) ||
+    warn "$(t "the directories of the services' OpenBao identities could not be made:" "les dossiers des identités OpenBao des services n'ont pas pu être créés :") $out"
 }
 
 enterprise_fetch() {

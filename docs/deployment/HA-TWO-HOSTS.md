@@ -239,6 +239,30 @@ upgrade X.Y.Z`): its clean stop hands the lease over at once, and its
 open sessions drain before it stops. Both hosts must run the same version
 afterwards: the schema is shared.
 
+The witness takes each version too, first: `sudo bastionos upgrade X.Y.Z`
+there fetches the deployment files and its images only.
+
+### From 1.6.0 to 1.6.3, with everything included
+
+In these versions a machine that joined leaves the OpenBao cluster at the
+next restart of its OpenBao. Upgrade the three machines to 1.6.4 before
+restarting any of them: each upgrade puts the corrected file in place
+before it starts anything. The
+witness's 1.6.3 command cannot upgrade it: there, once,
+
+    sudo sed -i 's/^BASTION_EDITION=.*/BASTION_EDITION=community/' /var/dck/bastionos/deploy/compose/.env
+    sudo bastionos upgrade 1.6.4 --no-backup
+
+(the witness runs no edition: only this check reads the line).
+
+If a machine was restarted before, `bao operator raft list-peers` lists
+fewer than three members. After the upgrade, choose the machine whose
+OpenBao serves the current data (the active host's control plane reads its
+secrets) and take a backup there (`sudo bastionos backup`). Then, on the
+two other machines, stop OpenBao, empty its `openbao-data` volume and start
+it again: each joins as a new member and copies the data. Never empty the
+three.
+
 ## Spreading the load (Ultimate)
 
 Everything included does it (above). With services of your own, put a

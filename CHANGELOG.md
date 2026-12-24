@@ -10,6 +10,22 @@ How to cut a version: [docs/deployment/RELEASING.md](docs/deployment/RELEASING.m
 
 ## [Unreleased]
 
+## [1.6.4] - 2026-12-24
+
+Corrections of high availability with everything included. Upgrade with
+`sudo bastionos upgrade 1.6.4` (no database migration), the three machines
+before any of them restarts; on a witness installed by 1.6.0 to 1.6.3, see
+[HA-TWO-HOSTS.md](docs/deployment/HA-TWO-HOSTS.md#upgrades).
+
+### Fixed
+- A machine that had joined left the OpenBao cluster at its next restart,
+  and a complete stop of the three machines split the cluster: the members
+  that joined now come back as members, those installed by an earlier
+  version included.
+- `bastionos join-finish` on a new machine failed to fetch the Enterprise
+  archive (`openbao-identities ... no such file or directory`).
+- `bastionos upgrade` on the witness failed for want of a control plane.
+
 ## [1.6.3] - 2026-12-23
 
 The hosts' time, e-mail, off-host backups, SSH keys and the terminal menu,
