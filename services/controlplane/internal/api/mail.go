@@ -62,6 +62,9 @@ func toAPISmtp(st mailnotify.Settings) apigen.SmtpSettings {
 const smtpInvalid = "Invalid settings: a host name or address, a port from 1 to 65535, starttls or tls, a sender address, " +
 	"a sender name of at most 64 characters, fr or en, no line break; a user name needs a password; turned on, a host and a sender."
 
+//nolint:gosec // G101: a message, not a password.
+const smtpPasswordAgain = "The host, port, security or user name changes: give the password again."
+
 // GetSmtpSettings implements GET /installation/smtp.
 func (s *Server) GetSmtpSettings(ctx context.Context, _ apigen.GetSmtpSettingsRequestObject) (apigen.GetSmtpSettingsResponseObject, error) {
 	_, ok, err := s.mailCaller(ctx, authz.InstallSystemRead)
@@ -93,6 +96,8 @@ func (s *Server) SetSmtpSettings(ctx context.Context, req apigen.SetSmtpSettings
 	switch {
 	case errors.Is(err, mailnotify.ErrInvalidSettings):
 		return apigen.SetSmtpSettings400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse: badRequest(smtpInvalid)}, nil
+	case errors.Is(err, mailnotify.ErrPasswordRequired):
+		return apigen.SetSmtpSettings400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse: badRequest(smtpPasswordAgain)}, nil
 	case errors.Is(err, mailnotify.ErrUnavailable):
 		return apigen.SetSmtpSettings503ApplicationProblemPlusJSONResponse{UnavailableApplicationProblemPlusJSONResponse: secretsUnavailable()}, nil
 	case err != nil:

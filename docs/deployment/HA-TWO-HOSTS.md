@@ -263,6 +263,32 @@ two other machines, stop OpenBao, empty its `openbao-data` volume and start
 it again: each joins as a new member and copies the data. Never empty the
 three.
 
+## Certificates
+
+With everything included, the first host holds the key of the internal
+authority and makes the certificates of the three machines, for ten years.
+Those made by 1.6.4 or earlier last one year: the upgrade of the first host
+renews them all, and both generations work together meanwhile. The other
+machines cannot sign theirs (ADR-0150); copy them once from the first host,
+at any time before the first year ends, then apply:
+
+```sh
+sudo tar -C /var/dck/bastionos/deploy/compose/.secrets -cf - \
+  --exclude=ca.key --exclude=ca.srl internal-tls ha-nodes |
+  ssh root@OTHER-HOST 'tar --overwrite -C /var/dck/bastionos/deploy/compose/.secrets -xf - && bastionos apply &&
+    cd /var/dck/bastionos/deploy/compose && docker compose restart'
+```
+
+Run it once per other machine. `/var/dck/bastionos` is the default
+installation directory: put yours if it differs, on either side. The command
+needs SSH access as root to the other machine; without it, write the archive
+to a file (`-cf certificates.tar`, readable by root only, as it holds private
+keys), carry it over by any safe means, run the commands between quotes there
+as root with `-xf certificates.tar`, and delete the file on both machines.
+
+`bastionos status` names the certificates with less than a month left, and
+`bastionos apply` on such a machine warns six months ahead.
+
 ## Spreading the load (Ultimate)
 
 Everything included does it (above). With services of your own, put a

@@ -113,3 +113,78 @@ func TestCheckURL(t *testing.T) {
 		}
 	}
 }
+
+// The report of a connected license succeeds only once its signed answer is
+// recorded (ADR-0162); another one records nothing.
+func TestOnceRecordsTheSignedAnswer(t *testing.T) {
+	cc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"received_at":"2026-12-16T10:00:01Z","license_status":"valid","signed_status":"signed","registry":"reg"}`))
+	}))
+	defer cc.Close()
+	rep := report()
+	r := New(cc.URL, true, func(context.Context) (*Report, error) { return rep, nil })
+	r.Client = cc.Client()
+	var got []Answer
+	var fail error
+	r.Record = func(_ context.Context, _ *Report, a Answer) error { got = append(got, a); return fail }
+	if _, err := r.Once(t.Context()); err != nil || len(got) != 0 {
+		t.Fatalf("not connected: %v %v", got, err)
+	}
+	rep.RegistryVersion = 3
+	if _, err := r.Once(t.Context()); err != nil || len(got) != 1 || got[0] != (Answer{LicenseStatus: "valid", Signed: "signed", Registry: "reg"}) {
+		t.Fatalf("recorded: %v %v", got, err)
+	}
+	fail = errors.New("bad signature")
+	if n, err := r.Once(t.Context()); !errors.Is(err, fail) || n != 0 || r.State().Status != Failed {
+		t.Fatalf("refused answer: %d %v %+v", n, err, r.State())
+	}
+}
+
+// Wake reports at once, without waiting for the day's turn.
+func TestWake(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	r := New("https://cc.invalid", true, func(context.Context) (*Report, error) { cancel(); return nil, nil })
+	r.Wake()
+	r.Wake()
+	r.Run(ctx)
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatal("not woken")
+	}
+}
+
+// A license imported by another process (bastionos license import, another
+// node) is reported without waiting for the day's turn, once.
+func TestDue(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	var got int
+	r := New("https://cc.invalid", true, func(context.Context) (*Report, error) { got++; return nil, errors.New("down") })
+	r.poll = 5 * time.Millisecond
+	polls := 0
+	r.Due = func(context.Context) string {
+		if polls++; polls < 3 {
+			return ""
+		}
+		return "lic-1"
+	}
+	r.Run(ctx)
+	if got != 1 || polls < 5 {
+		t.Fatalf("%d reports after %d polls", got, polls)
+	}
+}
+
+// A refusal for reports too close to each other is told apart: it is
+// retried after RetrySoon.
+func TestTooMany(t *testing.T) {
+	cc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"code":"TOO_MANY_REPORTS"}`))
+	}))
+	defer cc.Close()
+	r := New(cc.URL, true, func(context.Context) (*Report, error) { return report(), nil })
+	r.Client = cc.Client()
+	if _, err := r.Once(t.Context()); !errors.Is(err, errTooMany) || !strings.Contains(err.Error(), "429 TOO_MANY_REPORTS") {
+		t.Fatalf("429: %v", err)
+	}
+}

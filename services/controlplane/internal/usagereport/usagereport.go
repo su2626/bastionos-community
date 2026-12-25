@@ -11,9 +11,10 @@
 // then writes the same report to a file that the customer uploads in the
 // portal.
 //
-// A report changes nothing here: the license, verified offline, decides
-// what the installation may do. A failure to report is retried and logged,
-// never more.
+// The answer to a connected license's report is signed (ADR-0162): it
+// carries a revocation, and without one for 14 days the Enterprise
+// functions close. An isolated license sends nothing at all. For a license
+// issued before those modes, a report changes nothing here.
 package usagereport
 
 import (
@@ -47,7 +48,11 @@ const (
 	Every = 24 * time.Hour
 	// RetryAfter a failed report.
 	RetryAfter = time.Hour
-	maxAnswer  = 64 << 10
+	// RetrySoon follows a refusal for too many reports: the Control Center
+	// takes one a minute from an installation.
+	RetrySoon = 2 * time.Minute
+	// An answer may carry two signed documents of 64 KiB, JSON-escaped.
+	maxAnswer = 256 << 10
 )
 
 // Report is the document sent, and the file `bastionos usage export`
@@ -64,6 +69,20 @@ type Report struct {
 	PrivilegedUsers int       `json:"privileged_users"`
 	Assets          int       `json:"assets"`
 	Organizations   int       `json:"organizations"`
+	// RegistryVersion is sent for a connected license only (ADR-0162): the
+	// answer carries the trust registry when a newer one exists.
+	RegistryVersion uint64 `json:"registry_version,omitempty"`
+}
+
+// Answer is what the Control Center answers a report.
+type Answer struct {
+	// LicenseStatus is what it knows of the license, unsigned.
+	LicenseStatus string
+	// Signed is the signed license status (license.Answer), "" for a
+	// license that is not a connected one.
+	Signed string
+	// Registry is a newer trust registry, "" when there is none.
+	Registry string
 }
 
 // Measure returns the report of now, or nil when there is nothing to
@@ -105,9 +124,20 @@ type Reporter struct {
 	// Client does the request; its timeout bounds a report.
 	Client *http.Client
 	Log    *slog.Logger
+	// Record keeps the signed answer to a connected license's report; its error
+	// makes the report a failure, retried like any other.
+	Record func(ctx context.Context, rep *Report, a Answer) error
+	// Due returns the ID of a stored license that waits for its first
+	// contact, or "": it was imported by another process, "bastionos
+	// license import" or another node, which cannot Wake this one. It is
+	// asked every poll, and reported once without waiting for the day's
+	// turn; a failure is then retried as usual.
+	Due func(ctx context.Context) string
 	// Tasks records the runs (ADR-0128).
 	Tasks *tasks.Recorder
 
+	poll time.Duration
+	wake chan struct{}
 	mu   sync.Mutex
 	last State
 }
@@ -124,7 +154,7 @@ func CheckURL(raw string) error {
 // New returns the reporter to the Control Center at controlCenter. With
 // enabled false, Run does nothing.
 func New(controlCenter string, enabled bool, measure Measure) *Reporter {
-	r := &Reporter{url: strings.TrimRight(controlCenter, "/") + "/usage/v1/reports", enabled: enabled, measure: measure,
+	r := &Reporter{url: strings.TrimRight(controlCenter, "/") + "/usage/v1/reports", enabled: enabled, measure: measure, poll: time.Minute, wake: make(chan struct{}, 1),
 		Client: &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment}},
 		Log:    slog.Default()}
 	r.last = State{Status: Pending}
@@ -141,18 +171,28 @@ func (r *Reporter) State() State {
 	return r.last
 }
 
+// Enabled reports whether reports are sent at all.
+func (r *Reporter) Enabled() bool { return r.enabled }
+
+// Wake makes Run report now: a license was just imported.
+func (r *Reporter) Wake() {
+	select {
+	case r.wake <- struct{}{}:
+	default:
+	}
+}
+
 // Run reports some minutes after start, then every Every (RetryAfter after
 // a failure), until ctx ends.
 func (r *Reporter) Run(ctx context.Context) {
 	if !r.enabled {
 		return
 	}
-	wait := 5*time.Minute + jitter(10*time.Minute)
+	next := time.Now().Add(5*time.Minute + jitter(10*time.Minute))
+	tried := ""
 	for {
-		select {
-		case <-ctx.Done():
+		if !r.waitFor(ctx, next, &tried) {
 			return
-		case <-time.After(wait):
 		}
 		started := time.Now()
 		sent, err := r.Once(ctx)
@@ -161,13 +201,47 @@ func (r *Reporter) Run(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			r.Log.Info("usage report failed; BASTION_USAGE_REPORT=false turns it off", "error", err.Error())
-			wait = RetryAfter + jitter(10*time.Minute)
+			r.Log.Warn("the daily contact with the Control Center failed", "error", err.Error())
+			next = time.Now().Add(RetryAfter + jitter(10*time.Minute))
+			if errors.Is(err, errTooMany) {
+				next = time.Now().Add(RetrySoon)
+			}
 			continue
 		}
-		wait = Every + jitter(time.Hour)
+		next = time.Now().Add(Every + jitter(time.Hour))
 	}
 }
+
+// waitFor returns true when a report is to be sent: at next, on Wake, or
+// for a license that waits for its first contact and is not *tried yet. It
+// returns false when ctx ends.
+func (r *Reporter) waitFor(ctx context.Context, next time.Time, tried *string) bool {
+	due := time.NewTimer(time.Until(next))
+	defer due.Stop()
+	poll := time.NewTicker(r.poll)
+	defer poll.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-r.wake:
+			return true
+		case <-due.C:
+			return true
+		case <-poll.C:
+			if r.Due == nil {
+				continue
+			}
+			if id := r.Due(ctx); id != "" && id != *tried {
+				*tried = id
+				return true
+			}
+		}
+	}
+}
+
+// errTooMany is a refusal for reports sent too close to each other.
+var errTooMany = errors.New("too many reports")
 
 func jitter(d time.Duration) time.Duration { return rand.N(d) } // #nosec G404 -- spreading requests, not a secret
 
@@ -183,7 +257,11 @@ func (r *Reporter) Once(ctx context.Context) (int, error) {
 		r.set(func(s *State) { s.Status, s.Error = Idle, "" })
 		return 0, nil
 	}
-	status, err := r.send(ctx, rep)
+	ans, err := r.send(ctx, rep)
+	if err == nil && rep.RegistryVersion != 0 && r.Record != nil {
+		err = r.Record(ctx, rep, ans)
+	}
+	status := ans.LicenseStatus
 	if err != nil {
 		r.set(func(s *State) { s.Status, s.Error = Failed, err.Error() })
 		return 0, err
@@ -203,25 +281,25 @@ func (r *Reporter) set(f func(*State)) {
 	f(&r.last)
 }
 
-func (r *Reporter) send(ctx context.Context, rep *Report) (string, error) {
+func (r *Reporter) send(ctx context.Context, rep *Report) (Answer, error) {
 	body, err := json.Marshal(rep)
 	if err != nil {
-		return "", err
+		return Answer{}, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.url, bytes.NewReader(body))
 	if err != nil {
-		return "", err
+		return Answer{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "BastionOS")
 	res, err := r.Client.Do(req)
 	if err != nil {
-		return "", err
+		return Answer{}, err
 	}
 	defer func() { _ = res.Body.Close() }()
 	b, err := io.ReadAll(io.LimitReader(res.Body, maxAnswer))
 	if err != nil {
-		return "", err
+		return Answer{}, err
 	}
 	if res.StatusCode != http.StatusOK {
 		var p struct {
@@ -236,19 +314,25 @@ func (r *Reporter) send(ctx context.Context, rep *Report) (string, error) {
 		if p.Detail != "" {
 			msg += ": " + p.Detail
 		}
-		return "", errors.New(truncate(msg, 300))
+		if res.StatusCode == http.StatusTooManyRequests {
+			return Answer{}, fmt.Errorf("%s: %w", truncate(msg, 300), errTooMany)
+		}
+		return Answer{}, errors.New(truncate(msg, 300))
 	}
 	var receipt struct {
 		LicenseStatus string `json:"license_status"`
+		Signed        string `json:"signed_status"`
+		Registry      string `json:"registry"`
 	}
 	if err := json.Unmarshal(b, &receipt); err != nil {
-		return "", fmt.Errorf("%s: unreadable answer", req.URL.Host)
+		return Answer{}, fmt.Errorf("%s: unreadable answer", req.URL.Host)
 	}
 	switch receipt.LicenseStatus {
 	case "valid", "superseded", "revoked", "expired", "not_yet_valid":
-		return receipt.LicenseStatus, nil
+	default:
+		receipt.LicenseStatus = ""
 	}
-	return "", nil
+	return Answer(receipt), nil
 }
 
 func truncate(s string, n int) string {

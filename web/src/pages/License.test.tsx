@@ -175,4 +175,23 @@ describe('license', () => {
     expect(screen.queryByRole('button', { name: 'importer' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'retirer la licence' })).not.toBeInTheDocument();
   });
+
+  it('shows the daily contact, its closing date and a banner when it fails', async () => {
+    const contact = {
+      mode: 'connected', overdue: true, reporting_off: true, last_at: '2026-11-20T09:00:00Z', closes_at: '2026-12-04T09:00:00Z',
+    };
+    server(admin, [on('GET', '/system/license', () => ({ status: 200, body: { ...active, contact } }))]);
+    renderApp('/admin/license');
+    expect(await screen.findByText(/sans contact, arrêt des fonctions Enterprise le/)).toBeInTheDocument();
+    expect(screen.getByText(/BASTION_USAGE_REPORT/)).toBeInTheDocument();
+    expect(screen.getByText(/Vérifiez la sortie HTTPS/)).toBeInTheDocument();
+  });
+
+  it('expects no contact of an isolated license', async () => {
+    const contact = { mode: 'isolated', overdue: false, reporting_off: false };
+    server(admin, [on('GET', '/system/license', () => ({ status: 200, body: { ...active, contact } }))]);
+    renderApp('/admin/license');
+    expect(await screen.findByText('licence isolée, aucun contact attendu')).toBeInTheDocument();
+    expect(screen.queryByText(/Vérifiez la sortie HTTPS/)).not.toBeInTheDocument();
+  });
 });

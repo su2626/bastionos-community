@@ -63,7 +63,12 @@ func runRelease(ctx context.Context, env app.CommandEnv, args []string) int {
 			fmt.Fprintln(env.Stderr, releaseUsage)
 			return 2
 		}
-		m, err = fetchRelease(ctx, env, release.Fetcher{ControlCenter: *cc, Client: &http.Client{Timeout: 30 * time.Minute}}, v, *out)
+		t := outboundTransport(env.Config)
+		if err := env.Config.Err(); err != nil {
+			fmt.Fprintf(env.Stderr, "license release: %v\n", err)
+			return 1
+		}
+		m, err = fetchRelease(ctx, env, release.Fetcher{ControlCenter: *cc, Client: &http.Client{Timeout: 30 * time.Minute, Transport: t}}, v, *out)
 	}
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "license release: %v\n", err)

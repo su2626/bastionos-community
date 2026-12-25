@@ -35,7 +35,11 @@ function Form({ settings, editable }: { settings: SmtpSettings; editable: boolea
   const portOk = Number.isInteger(portN) && portN >= 1 && portN <= 65535;
   const fromOk = from === '' || validAddress(from);
   const hostOk = !/[\s/@]/.test(host);
-  const hasPassword = (settings.has_password && !clearPassword) || password !== '';
+  // The stored password serves only the relay and the user it was typed for.
+  const sameRelay =
+    host.trim() === settings.host && portN === settings.port && security === settings.security && username.trim() === settings.username;
+  const kept = settings.has_password && !clearPassword && sameRelay;
+  const hasPassword = kept || password !== '';
   const valid = portOk && fromOk && hostOk && (!enabled || (host !== '' && from !== '')) && (username === '' || hasPassword);
 
   const pickSecurity = (s: Security) => {
@@ -116,14 +120,14 @@ function Form({ settings, editable }: { settings: SmtpSettings; editable: boolea
         <div className="field">
           <label htmlFor="smtp-password" className="d">{t('mail.password')}</label>
           <input id="smtp-password" className="box" type="password" value={password} maxLength={512} disabled={!editable}
-            autoComplete="new-password" placeholder={settings.has_password && !clearPassword ? t('mail.passwordKept') : ''}
+            autoComplete="new-password" placeholder={kept ? t('mail.passwordKept') : ''}
             onChange={(e) => { setPassword(e.target.value); }} />
-          {editable && settings.has_password && password === '' && (
+          {editable && settings.has_password && sameRelay && password === '' && (
             <label className="check f">
               <input type="checkbox" checked={clearPassword} onChange={(e) => { setClearPassword(e.target.checked); }} /> {t('mail.passwordClear')}
             </label>
           )}
-          {username !== '' && !hasPassword && <span className="bad">{t('mail.passwordNeeded')}</span>}
+          {username !== '' && !hasPassword && <span className="bad">{t(settings.has_password && !clearPassword ? 'mail.passwordAgain' : 'mail.passwordNeeded')}</span>}
         </div>
         <div className="field">
           <label htmlFor="smtp-from" className="d">{t('mail.from')}</label>

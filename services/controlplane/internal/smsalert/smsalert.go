@@ -171,8 +171,8 @@ type RecipientInput struct {
 }
 
 // Input changes the settings: nil fields keep their value. Recipients,
-// when set, replace the whole list. Changing the provider's kind destroys
-// its secret.
+// when set, replace the whole list. Changing the provider's kind,
+// account, address, authentication or user name destroys its secret.
 type Input struct {
 	Status                *string
 	Label                 *string

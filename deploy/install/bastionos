@@ -633,7 +633,7 @@ selfsigned_certificate() {
   local host=$1 dir="$SECRETS/tls" san
   if is_ipv4 "$host"; then san="IP:$host"; else san="DNS:$host"; fi
   (umask 077
-   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 -sha256 \
+   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 825 -sha256 \
      -subj "/CN=$host/O=BastionOS self-signed" -addext "subjectAltName=$san" \
      -addext "basicConstraints=critical,CA:FALSE" -addext "extendedKeyUsage=serverAuth" \
      -keyout "$dir/console.key" -out "$dir/console.crt" >/dev/null 2>&1) ||
@@ -656,13 +656,18 @@ tls_fingerprint() { openssl x509 -in "$SECRETS/tls/console.crt" -noout -fingerpr
 # browsers trust, the chain is checked too (Let's Encrypt may need a
 # minute to issue it).
 tls_check() {
-  local mode host port tries=1 i
+  local mode host port tries=1 i end=$((SECONDS + ${BASTION_INSTALL_TLS_WAIT:-60}))
   mode=$(envget BASTION_TLS_MODE)
   case ${mode:-proxy} in proxy) return 0 ;; esac
   command -v curl >/dev/null || return 0
   host=$(envget BASTION_TLS_HOST); port=$(envget BASTION_HTTPS_PORT)
   local args=(-fsS -o /dev/null --max-time 10 --noproxy '*' --resolve "$host:$port:127.0.0.1" "https://$host:$port/healthz")
-  curl -k "${args[@]}" 2>/dev/null || { warn "$(t "HTTPS does not answer on port $port: bastionos logs tls" "HTTPS ne répond pas sur le port $port : bastionos logs tls")"; return 1; }
+  # The front finds the console a few seconds after the containers of an
+  # upgrade are replaced: given a minute before the warning.
+  until curl -k "${args[@]}" 2>/dev/null; do
+    [ "$SECONDS" -lt "$end" ] || { warn "$(t "HTTPS does not answer on port $port: bastionos logs tls" "HTTPS ne répond pas sur le port $port : bastionos logs tls")"; return 1; }
+    sleep 2
+  done
   case $mode in
     selfsigned) curl --cacert "$SECRETS/tls/console.crt" "${args[@]}" 2>/dev/null ;;
     files) curl "${args[@]}" 2>/dev/null ||
@@ -1037,6 +1042,7 @@ cmd_apply() {
   # never makes the outbound call.
   if airgap && [ -z "$(envget BASTION_UPDATE_CHECK)" ]; then envset BASTION_UPDATE_CHECK false; fi
   "$BASTION_HOME/scripts/dev-secrets.sh" >/dev/null
+  renew_certificates
   start_stack
   enterprise_modules_sync
   ha_publish
@@ -1479,7 +1485,7 @@ cmd_status() {
   say "${B}BastionOS $(envget BASTION_VERSION) ($(edition))$N  ($BASTION_HOME)"
   compose_loud ps --format 'table {{.Service}}\t{{.Status}}\t{{.Ports}}'
   if wait_healthy_once; then say "${G}$(t "API: healthy" "API : en bonne santé")$N"; else say "${R}$(t "API: no answer" "API : pas de réponse")$N"; fi
-  # Internal certificates last a year (scripts/dev-secrets.sh).
+  # Made for ten years, renewed by apply and upgrade (dev-secrets.sh).
   local f end
   for f in "$SECRETS"/internal-tls/*.pem "$SECRETS"/db-listener-tls/cert.pem "$SECRETS"/tls/console.crt; do
     [ -f "$f" ] || continue
@@ -2085,20 +2091,48 @@ ha_node_address() {
 # ha_node_cert NAME ADDRESS: .secrets/ha-nodes/NAME.pem and .key, for the
 # address, signed by the internal CA (serverAuth and clientAuth).
 ha_node_cert() {
+  # The same key when it is renewed, and the file written in place.
   local name=${1:?} addr=${2:?} d="${SECRETS:?}/ha-nodes" tls="${SECRETS:?}/internal-tls"
   [ -s "$tls/ca.key" ] || die "$(t "$tls/ca.key is missing" "$tls/ca.key manque")"
   mkdir -p "$d"
-  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$name" \
-    -keyout "$d/$name.key" -out "$d/$name.csr" 2>/dev/null
+  [ -s "$d/$name.key" ] || openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$d/$name.key" 2>/dev/null
+  openssl req -new -key "$d/$name.key" -subj "/CN=$name" -out "$d/$name.csr" 2>/dev/null
   printf 'subjectAltName=IP:%s,IP:127.0.0.1,DNS:%s\nextendedKeyUsage=serverAuth,clientAuth\nkeyUsage=critical,digitalSignature\nbasicConstraints=critical,CA:FALSE\n' \
     "$addr" "$name" >"$d/$name.ext"
   openssl x509 -req -in "$d/$name.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca.key" -CAcreateserial \
-    -days 365 -extfile "$d/$name.ext" -out "$d/$name.pem" 2>/dev/null ||
+    -days 3650 -extfile "$d/$name.ext" -out "$d/$name.pem" 2>/dev/null ||
     die "$(t "cannot sign the certificate of $name" "impossible de signer le certificat de $name")"
   rm -f -- "${d:?}/${name:?}.csr" "${d:?}/${name:?}.ext"
   # Read by etcd and PostgreSQL (uid 70), OpenBao and SeaweedFS: the
   # directory keeps the other accounts of the host out (dev-secrets.sh).
   chmod 644 "$d/$name.pem" "$d/$name.key"
+}
+
+# ends_within DAYS FILE: the certificate ends before that.
+ends_within() { ! openssl x509 -in "$2" -noout -checkend $(($1 * 86400)) >/dev/null 2>&1; }
+
+# renew_certificates: what scripts/dev-secrets.sh does not know: the
+# console's self-signed certificate, and the hosts of high availability. The
+# host with the CA key renews them all; the others get theirs from it.
+renew_certificates() {
+  local n f
+  if [ "$(envget BASTION_TLS_MODE)" = selfsigned ] && [ -s "$SECRETS/internal-tls/ca.key" ] &&
+      [ -s "$SECRETS/tls/console.crt" ] && ends_within 60 "$SECRETS/tls/console.crt"; then
+    selfsigned_certificate "$(envget BASTION_TLS_HOST)"
+    # Caddy reads it when it starts.
+    compose restart tls >/dev/null 2>&1 || true
+    warn "$(t "the console's self-signed certificate was renewed: browsers ask to accept it again" "le certificat autosigné de la console a été renouvelé : les navigateurs redemandent de l'accepter")"
+  fi
+  [ "$(envget BASTION_HA_BUNDLED)" = yes ] || return 0
+  if [ -s "$SECRETS/internal-tls/ca.key" ]; then
+    for n in $(printf '%s' "$(envget BASTION_HA_NODES)" | tr ',' ' '); do
+      f="$SECRETS/ha-nodes/${n%%=*}.pem"
+      if [ ! -s "$f" ] || ends_within 730 "$f"; then ha_node_cert "${n%%=*}" "${n#*=}"; fi
+    done
+  elif ends_within 180 "$SECRETS/internal-tls/ca.pem"; then
+    warn "$(t "the certificates of this host end soon: copy them from the first host (docs/deployment/HA-TWO-HOSTS.md, Certificates)" "les certificats de cette machine expirent bientôt : copiez-les depuis la première machine (docs/deployment/HA-TWO-HOSTS.md, Certificates)")"
+  fi
+  ha_local_files
 }
 
 # ha_local_files: this host's certificate where the Compose files read it,
@@ -2139,7 +2173,7 @@ ha_joined_env() {
 ha_witness_start() {
   envset COMPOSE_FILE compose.ha-witness.yaml
   ha_bundled_env
-  ha_local_files
+  renew_certificates
   step "$(t "Witness of the replicated services" "Témoin des services répliqués")"
   if [ -z "${BASTION_INSTALL_NO_PULL:-}" ] && ! airgap; then
     pull_images || die "$(t "pull failed (login, version, network?)" "le téléchargement a échoué (connexion, version, réseau ?)")"

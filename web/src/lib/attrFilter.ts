@@ -11,6 +11,8 @@ import type { Key } from './messages';
 
 export type AttributeFilter = Schemas['AttributeFilter'];
 export type AttributeCondition = Schemas['AttributeCondition'];
+/** A condition of a sign-in rule: a group is one of the organizations named. */
+export type OrgCondition = AttributeCondition & { organizations?: string[] };
 export type Attr = AttributeCondition['attr'];
 export type Op = AttributeCondition['op'];
 
@@ -29,7 +31,13 @@ export function filterComplete(f: AttributeFilter): boolean {
   return f.every((c) => c.values.length > 0);
 }
 
+/** Whether every condition on a group names its organizations too (sign-in rules). */
+export function orgsComplete(f: OrgCondition[]): boolean {
+  return f.every((c) => c.attr !== 'group' || (c.organizations ?? []).length > 0);
+}
+
 /** A filter in one line, for the lists. */
-export function filterSummary(f: AttributeFilter, t: (k: Key) => string): string {
-  return f.map((c) => `${t(`filter.attr.${c.attr}` as Key)} ${t(`filter.op.${c.op}` as Key)} ${c.values.join(', ')}`).join(' · ');
+export function filterSummary(f: OrgCondition[], t: (k: Key) => string, orgs: { id: string; name: string }[] = []): string {
+  const where = (c: OrgCondition) => (c.organizations?.length ? ` (${c.organizations.map((id) => orgs.find((o) => o.id === id)?.name ?? id.slice(0, 8)).join(', ')})` : '');
+  return f.map((c) => `${t(`filter.attr.${c.attr}` as Key)} ${t(`filter.op.${c.op}` as Key)} ${c.values.join(', ')}${where(c)}`).join(' · ');
 }

@@ -13,7 +13,9 @@
 #   2. the three stopped, then started together: one cluster of three;
 #   3. the same with the volumes as 1.6.0 to 1.6.3 left them (no marker on
 #      the members that joined), as after an upgrade;
-#   4. the leader stopped: the two others still answer and accept writes.
+#   4. the leader stopped: the two others still answer and accept writes;
+#   5. w replaced by an upgrade: it announces its new version (the control
+#      planes of the other hosts read it with its health).
 #
 # HA_SH names another ha.sh to try. Needs Docker, openssl.
 set -euo pipefail
@@ -81,11 +83,12 @@ single secrets enable -path=secret -version=2 kv >/dev/null
 single kv put secret/test value=single >/dev/null
 docker stop "$id-single" >/dev/null; docker rm "$id-single" >/dev/null
 
+version=1.0.0
 start() { # host
   docker run -d --name "$id-$1" --label "$id" --network "$id" --ip "${ip[$1]}" -v "$id-$1:/openbao/file" \
     -v "$work/ha.sh:/openbao/ha.sh:ro" -v "$work/unseal:/run/secrets/openbao_unseal_key:ro" \
     -v "$work/ca.pem:/run/secrets/internal_ca:ro" -v "$work/$1.pem:/run/secrets/ha_node_cert:ro" \
-    -v "$work/$1.key:/run/secrets/ha_node_key:ro" -e "BASTION_NODE=$1" -e "BASTION_HA_ADDRESS=${ip[$1]}" \
+    -v "$work/$1.key:/run/secrets/ha_node_key:ro" -e "BASTION_NODE=$1" -e "BASTION_VERSION=$version" -e "BASTION_HA_ADDRESS=${ip[$1]}" \
     -e "BASTION_HA_OPENBAO_PEERS=${ip[a]},${ip[b]},${ip[w]}" -e "BAO_ADDR=https://${ip[$1]}:8200" \
     -e BAO_CACERT=/run/secrets/internal_ca --entrypoint /bin/sh "$image" /openbao/ha.sh >/dev/null
 }
@@ -133,5 +136,17 @@ docker stop "$id-$leader" >/dev/null
 for h in a b w; do [ "$h" = "$leader" ] || other=$h; done
 wait_for 60 "no write with $leader stopped" bao "$other" kv put secret/test value=failover
 docker start "$id-$leader" >/dev/null
+healthy failover
+
+echo "5. the witness replaced by an upgrade announces its new version"
+announces() { # host version
+  [ "$(docker exec "$id-$1" wget -S -q -O /dev/null --no-check-certificate "https://${ip[$1]}:8200/v1/sys/health?standbyok=true" 2>&1 |
+    tr -d '\r' | sed -n 's/^ *[Xx]-[Bb]astion[Oo][Ss]-[Vv]ersion: *//p')" = "$2" ]
+}
+wait_for 30 "w does not announce its version" announces w 1.0.0
+docker rm -f "$id-w" >/dev/null
+version=1.0.1
+start w
+wait_for 60 "w does not announce its new version" announces w 1.0.1
 healthy failover
 echo "ok: the replicated OpenBao survives a complete stop"

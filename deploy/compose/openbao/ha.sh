@@ -53,7 +53,14 @@ fi
   done
   printf '}\n\n'
   printf 'listener "tcp" {\n  address = "%s:8200"\n  cluster_address = "%s:8201"\n' "$addr" "$addr"
-  printf '  tls_cert_file = "%s"\n  tls_key_file = "%s"\n  tls_min_version = "tls12"\n}\n\n' "$cert" "$key"
+  printf '  tls_cert_file = "%s"\n  tls_key_file = "%s"\n  tls_min_version = "tls12"\n' "$cert" "$key"
+  # The witness runs no control plane: its version of BastionOS is read
+  # with the health of its OpenBao, by the control planes of the others.
+  case ${BASTION_VERSION:-} in
+    ''|*[!A-Za-z0-9._+-]*) ;;
+    *) printf '  custom_response_headers {\n    "default" = { "X-BastionOS-Version" = ["%s"] }\n  }\n' "$BASTION_VERSION" ;;
+  esac
+  printf '}\n\n'
   printf 'seal "static" {\n  current_key_id = "compose-1"\n  current_key = "file:///run/secrets/openbao_unseal_key"\n}\n\n'
   printf 'api_addr = "https://%s:8200"\ncluster_addr = "https://%s:8201"\n' "$addr" "$addr"
   printf 'disable_mlock = true\nui = false\n'

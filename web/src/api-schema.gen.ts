@@ -105,7 +105,8 @@ export interface paths {
          *     issued by the control center, as text. The license is refused with
          *     `422 LICENSE_REFUSED` (the `reason` says why) when it does not
          *     verify, has expired, is bound to another installation, or comes with
-         *     a trust registry older than one already accepted. Audited.
+         *     a trust registry older than one already accepted. `license` may also
+         *     be a grace extension for the stored license (ADR-0162). Audited.
          */
         put: operations["importLicense"];
         post?: never;
@@ -863,7 +864,9 @@ export interface paths {
          * Change a destination of the audit export
          * @description Needs `installation:audit-export:write`. Delivery goes on from the
          *     same events, wherever it now sends them. Disabled, a destination
-         *     receives nothing and keeps its place.
+         *     receives nothing and keeps its place. Another kind, endpoint,
+         *     authentication or user name removes the secret: the events wait
+         *     until it is stored again.
          */
         patch: operations["updateAuditDestination"];
         trace?: never;
@@ -968,7 +971,9 @@ export interface paths {
          * Change the security alerts by SMS
          * @description Needs `installation:alerts:write`. Fields left out keep their value;
          *     `recipients` replaces the whole list (a recipient without `id` is
-         *     new). Changing the provider's kind destroys its secret. Only events
+         *     new). Changing the provider's kind, account, address,
+         *     authentication or user name destroys its secret, to store again.
+         *     Only events
          *     recorded after the alerts were first switched on are ever sent.
          *     Audited. Setting `status: disabled` alone is allowed whatever the
          *     license.
@@ -2225,6 +2230,7 @@ export interface paths {
          *     Enterprise Basic: while the license does not open RADIUS, turning
          *     it on is refused (`403 EDITION_REQUIRED`) and turning it off is
          *     the only change made; the second factor stays asked until then.
+         *     Naming a server that was not listed needs `secret` again (`400`).
          */
         put: operations["setRadiusSettings"];
         post?: never;
@@ -2309,8 +2315,10 @@ export interface paths {
          *     always encrypted: STARTTLS required (`starttls`, usually port 587)
          *     or TLS from the start (`tls`, usually 465), and the relay's
          *     certificate checked. `password` left out keeps the stored one, an
-         *     empty one removes it; it is sealed like the second factors. A user
-         *     name needs a password. Audited
+         *     empty one removes it, and so does an empty user name; it is sealed
+         *     like the second factors. A user name needs a password, given again
+         *     when the host, the port, the security or the user name changes.
+         *     Audited
          *     (`bastionos.audit.installation.smtp_changed/v1`).
          */
         put: operations["setSmtpSettings"];
@@ -5353,7 +5361,9 @@ export interface paths {
          * Change, disable or re-enable a directory
          * @description Needs `directories:write`, or `installation:organizations:write`. A
          *     disabled directory is not synchronized; its users and groups stay as
-         *     they are.
+         *     they are. Another server, StartTLS or read account removes the bind
+         *     password (`has_bind_secret` turns false): nothing is read until it
+         *     is stored again. Any other change keeps it.
          */
         patch: operations["updateDirectory"];
         trace?: never;
@@ -5563,6 +5573,7 @@ export interface paths {
         /**
          * Change, disable or re-enable an identity provider
          * @description Needs `identity_providers:write`, or `installation:organizations:write`. A disabled provider lets no one in.
+         *     Another issuer or client ID removes the client secret, to store again.
          */
         patch: operations["updateIdentityProvider"];
         trace?: never;
@@ -6109,8 +6120,9 @@ export interface paths {
         /**
          * Replace a notification channel
          * @description Needs `access_requests:configure`. Without `secret` the stored one
-         *     is kept; an empty `secret` removes an optional one. The kind never
-         *     changes.
+         *     is kept; an empty `secret` removes an optional one. Another webhook
+         *     address, or another SMTP server, port, security or user, needs it
+         *     again (`400`). The kind never changes.
          */
         put: operations["replaceAccessNotificationChannel"];
         post?: never;
@@ -7553,7 +7565,7 @@ export interface components {
         };
         LicenseRefusal: components["schemas"]["Problem"] & {
             /** @enum {string} */
-            reason: "malformed" | "bad_signature" | "untrusted_root" | "registry_rollback" | "unknown_key" | "key_window" | "revoked" | "invalid_payload" | "expired" | "instance_mismatch" | "no_registry" | "invalid_registry" | "issued_in_future";
+            reason: "malformed" | "bad_signature" | "untrusted_root" | "registry_rollback" | "unknown_key" | "key_window" | "revoked" | "invalid_payload" | "expired" | "instance_mismatch" | "no_registry" | "invalid_registry" | "issued_in_future" | "extension_mismatch" | "replaced";
         };
         LicenseState: {
             /** @description What a license may be bound to (`instance_binding`). */
@@ -7591,8 +7603,41 @@ export interface components {
              * @description Why premium modules are refused now; absent when they are not. Core features never are.
              * @enum {string}
              */
-            limited?: "no_license" | "invalid" | "not_yet_valid" | "expired" | "seat_overage" | "clock_rollback";
+            limited?: "no_license" | "invalid" | "not_yet_valid" | "expired" | "seat_overage" | "clock_rollback" | "no_contact" | "replaced";
             seats: components["schemas"]["LicenseSeats"];
+            contact?: components["schemas"]["LicenseContact"];
+        };
+        /** @description The license's mode towards the Control Center (ADR-0162); absent for a license issued before it existed. */
+        LicenseContact: {
+            /**
+             * @description `connected`: daily contact, the Enterprise functions close after 14 days without one; `isolated`: no contact, nothing closes for it.
+             * @enum {string}
+             */
+            mode: "connected" | "isolated";
+            /**
+             * Format: date-time
+             * @description Last signed answer of the Control Center.
+             */
+            last_at?: string;
+            /**
+             * Format: date-time
+             * @description When the Enterprise functions close without another contact.
+             */
+            closes_at?: string;
+            /**
+             * Format: date-time
+             * @description End of the grace extension imported.
+             */
+            extended_until?: string;
+            /**
+             * Format: date-time
+             * @description Start of the newer license that replaces this one; the Enterprise functions close 14 days after it unless the new license is imported.
+             */
+            replaced_at?: string;
+            /** @description No contact for two days or more. */
+            overdue: boolean;
+            /** @description The daily contact is turned off by the configuration (`BASTION_USAGE_REPORT` or `BASTION_UPDATE_CHECK`) although the license needs it. */
+            reporting_off: boolean;
         };
         LicenseDetails: {
             license_id: string;
@@ -7991,7 +8036,11 @@ export interface components {
             port: number;
             security: components["schemas"]["SmtpSecurity"];
             username: string;
-            /** @description Left out, the stored one is kept; empty, it is removed. */
+            /**
+             * @description Left out, the stored one is kept, unless the host, the port, the
+             *     security or the user name changes: it must then be given again.
+             *     Empty, it is removed.
+             */
             password?: string;
             from_address: string;
             from_name: string;
@@ -8073,7 +8122,7 @@ export interface components {
         RadiusSettingsUpdate: {
             enabled: boolean;
             servers: components["schemas"]["RadiusServers"];
-            /** @description The shared secret; left out, the stored one is kept. */
+            /** @description The shared secret; left out, the stored one is kept, with its servers only. */
             secret?: string;
             nas_identifier: string;
             timeout_seconds: number;
@@ -12391,6 +12440,27 @@ export interface components {
          * @enum {string}
          */
         SignInClient: "console" | "ssh";
+        SignInCondition: {
+            /**
+             * @description `group`: the name of one of the user's groups, in `organizations`.
+             * @enum {string}
+             */
+            attr: "username" | "display_name" | "email" | "group";
+            /** @enum {string} */
+            op: "equals" | "not_equals" | "contains" | "starts_with" | "ends_with" | "regex";
+            values: string[];
+            /**
+             * @description For `group`, 1 to 100 organizations: only their groups count, as
+             *     a name may exist in several. None for the other attributes.
+             */
+            organizations?: components["schemas"]["UUID"][];
+        };
+        /** @description Conditions on the user that must all hold; empty or absent for none. */
+        SignInFilter: components["schemas"]["SignInCondition"][];
+        SignInFilterOrganization: {
+            id: components["schemas"]["UUID"];
+            name: string;
+        };
         SignInRuleInput: {
             name: string;
             description?: string;
@@ -12399,7 +12469,7 @@ export interface components {
             priority?: number;
             /** @description Every user; `users`, `groups` and `user_filter` must then be empty. */
             all_users?: boolean;
-            user_filter?: components["schemas"]["AttributeFilter"];
+            user_filter?: components["schemas"]["SignInFilter"];
             users?: components["schemas"]["UUID"][];
             /** @description Groups of any organization. */
             groups?: components["schemas"]["UUID"][];
@@ -12437,7 +12507,15 @@ export interface components {
             status: components["schemas"]["OrganizationStatus"];
             priority: number;
             all_users: boolean;
-            user_filter: components["schemas"]["AttributeFilter"];
+            user_filter: components["schemas"]["SignInFilter"];
+            /** @description The organizations named in `user_filter`, for display. */
+            filter_organizations: components["schemas"]["SignInFilterOrganization"][];
+            /**
+             * @description The rule comes from a version where a condition on a group had
+             *     no organization, and more than one, none, or a pattern fits.
+             *     It decides as before; saving it settles the organizations.
+             */
+            to_confirm: boolean;
             users: components["schemas"]["SignInRuleUser"][];
             /** @description A group that no longer exists has an empty name. */
             groups: components["schemas"]["SignInRuleGroup"][];

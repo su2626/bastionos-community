@@ -30,6 +30,15 @@ Status: **implemented** (EP-PLAT-04). Decisions: [ADR-0005](../adr/0005-gateway-
   without restart; if a new file is unreadable, the previous material keeps
   being used and the readiness check `internal-tls` fails once the
   certificate in use has expired.
+- With Compose, `scripts/dev-secrets.sh` makes the authority and the
+  certificates for ten years. `bastionos apply` and `bastionos upgrade` run
+  it, and it makes again those with less than two years left, one-year ones
+  of 1.6.4 and earlier included, with the same keys: the previous and the new
+  ones accept each other, and running components read the new ones
+  (`scripts/certificates-renewal-test.sh`). Their keys sit on the same host
+  and never change by themselves, so a shorter life would protect nothing.
+  A host that joined a cluster has no authority key (ADR-0150): see
+  [HA-TWO-HOSTS](../deployment/HA-TWO-HOSTS.md#certificates).
 - The internal listener carries the gateway ↔ control plane API. Today it
   exposes `GET /internal/v1/whoami` (returns the verified caller identity);
   gateways use it as their `controlplane-mtls` readiness check. The gRPC

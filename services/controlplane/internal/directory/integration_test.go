@@ -302,6 +302,9 @@ func TestIntegrationSync(t *testing.T) {
 		if _, err := s.Update(ctx, org.ID, d.ID, Config{URL: &e.startTLS, StartTLS: ptr(true)}); err != nil {
 			t.Fatal(err)
 		}
+		if err := s.SetBindSecret(ctx, org.ID, d.ID, e.adminPW); err != nil {
+			t.Fatal(err)
+		}
 		if c, err := s.Test(ctx, org.ID, d.ID); err != nil || c.UsersSeen != 3 {
 			t.Errorf("StartTLS test = %+v %v", c, err)
 		}

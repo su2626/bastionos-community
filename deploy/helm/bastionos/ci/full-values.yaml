@@ -48,6 +48,7 @@ ingress:
   tlsSecretName: bastion-tls
 controlplane:
   smtpCAConfigMap: bastionos-smtp-ca
+  outbound: {proxy: "http://proxy.example.com:3128", caConfigMap: bastionos-outbound-ca}
   mfa:
     seedKeySecret: {name: bastionos-mfa-seed-key, key: seed-key}
 sshGateway:

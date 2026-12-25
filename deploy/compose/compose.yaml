@@ -63,6 +63,9 @@ secrets:
   # An empty file unless BASTION_SMTP_CA_FILE is set (ADR-0157).
   smtp_ca:
     file: ${BASTION_SMTP_CA_FILE:-/dev/null}
+  # An empty file unless BASTION_OUTBOUND_CA_FILE is set (ADR-0162).
+  outbound_ca:
+    file: ${BASTION_OUTBOUND_CA_FILE:-/dev/null}
   controlplane_tls_cert:
     file: ./.secrets/internal-tls/controlplane.pem
   controlplane_tls_key:
@@ -169,6 +172,15 @@ services:
   controlplane:
     <<: *hardened
     image: ${BASTION_REGISTRY:-bastionos}/controlplane:${BASTION_VERSION:-dev}
+    # The lease of an instance that could not release it, killed or stopped
+    # after PostgreSQL as an upgrade may do, lasts a minute (ADR-0114): the
+    # new one waits for it, and must not be given up meanwhile.
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/service", "healthcheck"]
+      interval: 10s
+      timeout: 4s
+      start_period: 90s
+      retries: 3
     build:
       context: ../..
       dockerfile: build/docker/go-service.Dockerfile
@@ -261,9 +273,18 @@ services:
       # day, the license and three counts (privileged users, assets,
       # organizations) to the Control Center; nothing without a license.
       # Unset, it follows BASTION_UPDATE_CHECK (off without Internet
-      # access: bastionos usage export writes the report to a file).
+      # access: bastionos usage export writes the report to a file). A
+      # connected license needs it: 14 days without an answer close the
+      # Enterprise functions (ADR-0162); an isolated one sends nothing.
       BASTION_USAGE_REPORT: ${BASTION_USAGE_REPORT:-}
       BASTION_CONTROL_CENTER_URL: ${BASTION_CONTROL_CENTER_URL:-}
+      # Without direct Internet access: the HTTP proxy (http:// or
+      # https://, credentials allowed) of the two calls above and of the
+      # download of the Enterprise archive, and, when it inspects TLS, the
+      # path on this host of its authority, a PEM file the container can
+      # read. No other call uses them.
+      BASTION_OUTBOUND_PROXY: ${BASTION_OUTBOUND_PROXY:-}
+      BASTION_OUTBOUND_CA_FILE: ${BASTION_OUTBOUND_CA_FILE:+/run/secrets/outbound_ca}
     secrets:
       - postgres_password
       - mfa_seed_key
@@ -274,6 +295,7 @@ services:
       - {source: controlplane_tls_key, target: internal_tls_key}
       - db_listener_tls_cert
       - smtp_ca
+      - outbound_ca
     volumes:
       - {type: volume, source: openbao-identities, target: /run/bastionos/openbao, read_only: true, volume: {subpath: controlplane}}
     ports:
@@ -346,13 +368,14 @@ services:
     # an upgrade recreates the control plane with it, the previous gateway
     # cannot give the lease back and the new one waits for it to expire
     # (up to a minute): the start period keeps `up --wait` from calling it
-    # unhealthy meanwhile.
+    # unhealthy meanwhile. The retries do the same for a gateway that keeps
+    # running while a new control plane waits for the lease of a killed one.
     healthcheck:
       test: ["CMD", "/usr/local/bin/service", "healthcheck"]
       interval: 10s
       timeout: 4s
       start_period: 90s
-      retries: 3
+      retries: 9
     build:
       context: ../..
       dockerfile: build/docker/go-service.Dockerfile
@@ -508,13 +531,14 @@ services:
     # an upgrade recreates the control plane with it, the previous gateway
     # cannot give the lease back and the new one waits for it to expire
     # (up to a minute): the start period keeps `up --wait` from calling it
-    # unhealthy meanwhile.
+    # unhealthy meanwhile. The retries do the same for a gateway that keeps
+    # running while a new control plane waits for the lease of a killed one.
     healthcheck:
       test: ["CMD", "/usr/local/bin/service", "healthcheck"]
       interval: 10s
       timeout: 4s
       start_period: 90s
-      retries: 3
+      retries: 9
     build:
       context: ../..
       dockerfile: build/docker/go-service.Dockerfile

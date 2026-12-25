@@ -64,6 +64,37 @@ describe('access request notifications', () => {
     await user.click(await screen.findByRole('button', { name: 'tester' }));
     expect(await screen.findByText('Le test a échoué : hooks.slack.com answered 404 no_service')).toBeInTheDocument();
   });
+
+  it('asks for the SMTP password or the signing key again when the destination changes', async () => {
+    const ch = (over: object) => ({ org_id: ORG.id, status: 'active', language: 'fr', events: ['pending'], workflows: [], include_reason: true, has_secret: true,
+      created_at: now, updated_at: now, ...over });
+    server(['access_requests:read', 'access_requests:configure'], [
+      on('GET', `${base}/access-notification-channels`, () => ({ status: 200, body: { items: [
+        ch({ id: 'c-1', name: 'Mail', kind: 'email', config: { smtp_host: 'relay.example', smtp_port: 587, smtp_security: 'starttls', smtp_username: 'bastion',
+          from: 'bastion@example.com', recipients: ['ops@example.com'] } }),
+        ch({ id: 'c-2', name: 'ITSM', kind: 'webhook', config: { url: 'https://itsm.example/\u2026' } }),
+      ] } })),
+    ]);
+    const again = 'La destination change : ressaisissez le secret.';
+    const user = userEvent.setup();
+    renderApp('/admin/approval-workflows');
+    await user.click(await screen.findByText('Mail'));
+    const mail = screen.getByRole('form', { name: 'Canal Mail' });
+    const save = within(mail).getByRole('button', { name: 'enregistrer ↵' });
+    await user.type(within(mail).getByLabelText('nom'), ' 2');
+    expect(save).toBeEnabled();
+    await user.type(within(mail).getByLabelText('serveur SMTP'), '.org');
+    expect(within(mail).getByText(again)).toBeInTheDocument();
+    expect(save).toBeDisabled();
+    await user.type(within(mail).getByLabelText('mot de passe SMTP'), 'pw');
+    expect(save).toBeEnabled();
+    await user.click(screen.getByText('ITSM'));
+    const hook = await screen.findByRole('form', { name: 'Canal ITSM' });
+    expect(within(hook).getByRole('button', { name: 'enregistrer ↵' })).toBeEnabled();
+    await user.type(within(hook).getByPlaceholderText('https://'), '/x');
+    expect(within(hook).getByText(again)).toBeInTheDocument();
+    expect(within(hook).getByRole('button', { name: 'enregistrer ↵' })).toBeDisabled();
+  });
 });
 
 describe('a link to a request', () => {

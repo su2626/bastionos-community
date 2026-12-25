@@ -180,6 +180,12 @@ type Server struct {
 	seal               *openbao.SealStatus
 	// License is the installation's license (EP-LIC-02).
 	License *licensing.Store
+	// LicenseImported, when set, is called after an import: the daily
+	// contact with the Control Center happens now (ADR-0162).
+	LicenseImported func()
+	// DailyContactOff is true when the configuration turns that contact
+	// off, for the console to say why a connected license closes.
+	DailyContactOff bool
 	// Updates is the background check for a newer release (ADR-0107);
 	// nil answers disabled.
 	Updates *updates.Checker

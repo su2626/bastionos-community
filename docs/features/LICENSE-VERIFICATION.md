@@ -163,10 +163,28 @@ The control plane keeps one license for the installation (table
   Community license has no seats to exceed.
 - **Entitlements**: `State.Entitled(module)` is true when the module is in
   the license and nothing limits premium modules (`no_license`, `invalid`,
-  `not_yet_valid`, `expired`, `seat_overage`, `clock_rollback`). Only premium modules consult
+  `not_yet_valid`, `expired`, `seat_overage`, `clock_rollback`, `no_contact`, `replaced`). Only premium modules consult
   it; the core never does.
 - **Removal** (`DELETE`): the installation runs Community; the registry and
   its version stay.
+- **Daily contact** ([ADR-0162](../adr/0162-daily-contact-and-automatic-revocation.md)):
+  a license that signs `connection: connected` needs a signed answer of the
+  Control Center once a day (outbound HTTPS, port 443, through the proxy of
+  the environment if any). A revocation in it applies at once (`invalid`,
+  `revoked`). `contact.closes_at` is 14 days after the date of the last
+  signed status, or after the start of the license before any; past it the
+  state is `limited: no_contact` until the next contact. `connection: isolated` makes no contact and never closes for it:
+  export the report with `bastionos usage export`. A license without the field
+  is unchanged. A failure and its cause are on the background tasks page
+  (`usage_report`); it is retried every hour, and right after an import.
+- **Replaced license**: when the signed status says that a newer license
+  replaces the stored one, `contact.replaced_at` is its start and the
+  Enterprise functions close 14 days after it (`limited: replaced`) unless
+  the new one is imported. A license that one imported here replaces is
+  refused (`replaced`).
+- **Grace extension**: a signed file the vendor gives when the Control
+  Center cannot be reached, imported like a license. It moves `closes_at`
+  (`contact.extended_until`), at most 90 days after its signature.
 
 Not yet: usage snapshots signed by an instance key (ADR-0013), and the
 entitlement endpoint the premium services will call.

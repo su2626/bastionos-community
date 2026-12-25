@@ -11,6 +11,7 @@ import { api, query, type Schemas } from './http';
  */
 
 export type SignInRule = Schemas['SignInRule'];
+export type SignInCondition = Schemas['SignInCondition'];
 export type SignInRuleInput = Schemas['SignInRuleInput'];
 export type SignInRuleAction = Schemas['SignInRuleAction'];
 export type SignInClient = Schemas['SignInClient'];

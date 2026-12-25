@@ -54,10 +54,10 @@ function rule(over: Record<string, unknown> = {}) {
   };
 }
 
-function server(perms: string[], extra: Parameters<typeof fakeServer>[0] = [], session = sessionInfo()) {
+function server(perms: string[], extra: Parameters<typeof fakeServer>[0] = [], session = sessionInfo(), orgs = [ORG]) {
   return fakeServer([
     on('GET', '/auth/session', () => ({ status: 200, body: session })),
-    on('GET', /^\/orgs\?/, () => ({ status: 200, body: { items: [ORG] } })),
+    on('GET', /^\/orgs\?/, () => ({ status: 200, body: { items: orgs } })),
     on('GET', `${base}/permissions`, () => ({ status: 200, body: { permissions: perms } })),
     on('GET', `${base}/modules`, () => ({ status: 200, body: { items: [] } })),
     ...extra,
@@ -141,6 +141,36 @@ describe('sign-in rules', () => {
       expect(posted(calls, '/installation/sign-in-rules')).toHaveLength(1);
     });
     expect(posted(calls, '/installation/sign-in-rules')[0]?.body).toMatchObject({ name: 'Nuit', action: 'deny', all_users: true, source_cidrs: ['0.0.0.0/0'] });
+  });
+
+  it('names the organizations of a group, and has an unsure one confirmed', async () => {
+    const beta = { ...ORG, id: 'o-beta', name: 'beta', display_name: 'Beta' };
+    const put: unknown[] = [];
+    server(['installation:users:read', 'installation:users:write'], [
+      on('GET', '/installation/sign-in-rules', () => ({ status: 200, body: { items: [rule({
+        all_users: false,
+        user_filter: [{ attr: 'group', op: 'equals', values: ['vpn'], organizations: [ORG.id, 'o-beta'] }],
+        filter_organizations: [{ id: ORG.id, name: 'Main' }, { id: 'o-beta', name: 'Beta' }],
+        to_confirm: true,
+      })], ignored: false } })),
+      on('PUT', '/installation/sign-in-rules/r-1', (c) => { put.push(c.body); return { status: 200, body: rule() }; }),
+    ], sessionInfo(), [ORG, beta]);
+    const user = userEvent.setup();
+    renderApp('/admin/sign-in-rules');
+    expect(await screen.findByText(/groupe .* vpn \(Main, Beta\)/)).toBeInTheDocument();
+    expect(screen.getByText('organisation à confirmer')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Hors bureau' }));
+    const form = screen.getByRole('form', { name: /Hors bureau/ });
+    expect(within(form).getByText(/Vérifiez l’organisation/)).toBeInTheDocument();
+    const save = within(form).getByRole('button', { name: /enregistrer/ });
+    await user.click(within(form).getByRole('button', { name: `Retirer ${ORG.display_name}` }));
+    await user.click(within(form).getByRole('button', { name: 'Retirer Beta' }));
+    expect(save).toBeDisabled();
+    await user.click(within(form).getByLabelText('organisation du groupe'));
+    await user.click(await screen.findByRole('option', { name: 'Beta' }));
+    await user.click(save);
+    await waitFor(() => { expect(put).toHaveLength(1); });
+    expect(put[0]).toMatchObject({ user_filter: [{ attr: 'group', op: 'equals', values: ['vpn'], organizations: ['o-beta'] }] });
   });
 
   it('says why a rule that would lock the author out is refused', async () => {

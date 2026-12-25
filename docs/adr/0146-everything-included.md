@@ -52,7 +52,9 @@ loss of any one of them.
 7. **The witness** runs etcd and OpenBao only
    (`compose.ha-witness.yaml`), never a load balancer or a console. The
    control planes probe its OpenBao health over TLS and record it; the
-   page's sixth check says whether it is heard.
+   page's sixth check says whether it is heard. Its version of
+   BastionOS comes with that answer (response header
+   `X-BastionOS-Version`, set by `openbao/ha.sh` on the witness).
 8. **Defects of steps 1 and 2 found by the rehearsal, fixed here.** A
    standby host's gateways now see that their control plane is on standby
    (`lease.StandbyAt` on its `/readyz`) and wait instead of failing; a

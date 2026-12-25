@@ -42,6 +42,10 @@ const (
 // turned on (no server, no shared secret).
 var ErrInvalidSettings = errors.New("radius: invalid settings")
 
+// ErrSecretRequired is a change that names another server without giving
+// the shared secret again: the stored one stays with its servers.
+var ErrSecretRequired = errors.New("radius: another server needs the shared secret again")
+
 // ErrUnavailable is returned when the shared secret cannot be sealed or opened.
 var ErrUnavailable = errors.New("radius: the secret sealer is unavailable")
 
@@ -186,6 +190,9 @@ func (s *Store) Set(ctx context.Context, u Update, by iam.User) (Settings, error
 		prev, err := settingsTx(ctx, tx)
 		if err != nil {
 			return err
+		}
+		if ct == nil && prev.HasSecret && slices.ContainsFunc(servers, func(v string) bool { return !slices.Contains(prev.Servers, v) }) {
+			return ErrSecretRequired
 		}
 		if u.Enabled && (len(servers) == 0 || (ct == nil && !prev.HasSecret)) {
 			return ErrInvalidSettings

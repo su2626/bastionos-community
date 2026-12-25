@@ -656,7 +656,12 @@ function SettingsTab({ dir, write, onDeleted }: { dir: Directory; write: boolean
           locked={update.isPending}
           submitLabel={t('common.save')}
           onCancel={() => { setEditing(false); update.reset(); }}
-          onSubmit={(f) => { update.mutate({ id: dir.id, body: updateBody(f) }, { onSuccess: () => { setEditing(false); } }); }}
+          onSubmit={(f) => {
+            update.mutate({ id: dir.id, body: updateBody(f) }, {
+              // Another server or account: its password is asked at once.
+              onSuccess: (d) => { setEditing(false); if (dir.has_bind_secret && !d.has_bind_secret) { setSaved(false); setPw(''); } },
+            });
+          }}
         />
         {update.isError && <ErrorLine error={update.error} />}
       </div>
@@ -721,6 +726,7 @@ function SettingsTab({ dir, write, onDeleted }: { dir: Directory; write: boolean
                 secret.mutate({ id: dir.id, password: pw }, { onSuccess: () => { setPw(null); setSaved(true); } });
               }}
             >
+              {update.isSuccess && !dir.has_bind_secret && <p className="full callout">{t('common.secretAgain')}</p>}
               <label htmlFor="dir-newpw" className="d">{t('dir.bindPassword')}</label>
               <input id="dir-newpw" className="box" type="password" autoComplete="new-password" required autoFocus maxLength={1024} value={pw} onChange={(e) => { setPw(e.target.value); }} />
               <div className="full actions">

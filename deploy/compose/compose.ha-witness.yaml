@@ -55,6 +55,8 @@ services:
       BAO_CACERT: /run/secrets/internal_ca
       BASTION_NODE: ${BASTION_NODE}
       BASTION_HA_ADDRESS: ${BASTION_HA_ADDRESS}
+      # Announced to the control planes of the full hosts (openbao/ha.sh).
+      BASTION_VERSION: ${BASTION_VERSION:-dev}
       BASTION_HA_OPENBAO_PEERS: ${BASTION_HA_OPENBAO_PEERS:?set BASTION_HA_OPENBAO_PEERS to the addresses of the OpenBao members}
     secrets: [openbao_unseal_key, internal_ca, ha_node_cert, ha_node_key]
     volumes:

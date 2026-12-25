@@ -27,19 +27,33 @@ export const WARN_DAYS = 30;
 export type LicenseNotice =
   | { kind: 'ending'; until: string }
   | { kind: 'grace'; until: string }
-  | { kind: 'ended' };
+  | { kind: 'ended' }
+  | { kind: 'revoked' }
+  | { kind: 'noContact'; until: string }
+  | { kind: 'contactClosed' }
+  | { kind: 'replaced'; until: string }
+  | { kind: 'replacedClosed' };
 
 /**
  * What the administrators' banner says about the license (ADR-0098): its
  * end within WARN_DAYS days, the grace period, or the Enterprise functions
- * stopped. Nothing without a license (Community) or far from its end.
+ * stopped; a revoked license, and a connected one the Control Center has not
+ * answered for two days or more, or that a newer one replaces (ADR-0162). Nothing without a license
+ * (Community) or far from its end.
  */
 export function licenseNotice(st: LicenseState | undefined, now: Date): LicenseNotice | undefined {
+  if (st?.status === 'invalid' && st.reason === 'revoked') return { kind: 'revoked' };
   const lic = st?.license;
   if (!st || !lic) return undefined;
+  const running = st.status === 'grace' || st.status === 'active';
+  if (running && st.limited === 'replaced') return { kind: 'replacedClosed' };
+  if (running && st.contact?.replaced_at && st.contact.closes_at && !st.limited) return { kind: 'replaced', until: st.contact.closes_at };
+  if (st.status === 'grace' && st.limited === 'no_contact') return { kind: 'contactClosed' };
   if (st.status === 'grace') return { kind: 'grace', until: lic.grace_until };
   if (st.status === 'expired') return { kind: 'ended' };
   if (st.status !== 'active') return undefined;
+  if (st.limited === 'no_contact') return { kind: 'contactClosed' };
+  if (st.contact?.overdue && st.contact.closes_at) return { kind: 'noContact', until: st.contact.closes_at };
   const left = new Date(lic.not_after).getTime() - now.getTime();
   return left <= WARN_DAYS * 86_400_000 ? { kind: 'ending', until: lic.not_after } : undefined;
 }
@@ -78,6 +92,8 @@ const REASONS: Record<string, Key> = {
   no_registry: 'license.reason.noRegistry',
   invalid_registry: 'license.reason.invalidRegistry',
   issued_in_future: 'license.reason.issuedInFuture',
+  extension_mismatch: 'license.reason.extension',
+  replaced: 'license.reason.replaced',
 };
 
 /** Message of a refusal or invalidity reason. */
@@ -92,6 +108,8 @@ const LIMITS: Record<string, Key> = {
   expired: 'license.limited.expired',
   seat_overage: 'license.limited.seats',
   clock_rollback: 'license.limited.clock',
+  no_contact: 'license.limited.contact',
+  replaced: 'license.limited.replaced',
 };
 
 /** Why premium modules are refused, as a sentence. */

@@ -85,7 +85,7 @@ type Rule struct {
 	Users       []uuid.UUID
 	Groups      []uuid.UUID
 	// UserFilter names the users by attributes (ADR-0160).
-	UserFilter    access.Filter
+	UserFilter    Filter
 	Clients       []string // empty: every client
 	SourceCIDRs   []netip.Prefix
 	SourceRanges  []access.Range
@@ -107,7 +107,7 @@ type Input struct {
 	Priority                  int
 	AllUsers                  bool
 	Users, Groups             []uuid.UUID
-	UserFilter                access.Filter
+	UserFilter                Filter
 	Clients                   []string
 	SourceCIDRs               []string
 	SourceRanges              []string
@@ -162,7 +162,7 @@ func (in Input) normalize() (Rule, error) {
 		r.Users, r.Groups = []uuid.UUID{}, []uuid.UUID{}
 	}
 	var ferr error
-	if r.UserFilter, ferr = access.NormalizeFilter(in.UserFilter, access.UserAttrs); ferr != nil {
+	if r.UserFilter, ferr = normalizeFilter(in.UserFilter); ferr != nil {
 		return Rule{}, ErrInvalid
 	}
 	forms := 0
@@ -207,10 +207,11 @@ type Request struct {
 	// Groups maps the groups the user belongs to (in every organization)
 	// to whether each is active.
 	Groups map[uuid.UUID]bool
-	// Attrs and AttrsAll are the user's attributes for the user filters
-	// (ADR-0160): with the names of their active groups, of every group.
-	Attrs, AttrsAll access.Attrs
-	Client          string
+	// Attrs and Member are the user's attributes and groups for the user
+	// filters (ADR-0160).
+	Attrs  access.Attrs
+	Member []GroupRef
+	Client string
 	// SourceIP is the client address; the zero value means unknown.
 	SourceIP netip.Addr
 	At       time.Time
@@ -258,11 +259,7 @@ func (r *Rule) matches(req Request) bool {
 		}
 	}
 	if len(r.UserFilter) > 0 {
-		attrs := req.Attrs
-		if restrict {
-			attrs = req.AttrsAll
-		}
-		subject = attrs != nil && r.UserFilter.Match(attrs)
+		subject = r.UserFilter.match(req, r.Action)
 	}
 	if !subject {
 		return false
@@ -346,7 +343,7 @@ func scanRule(row pgx.CollectableRow) (Rule, error) {
 		return Rule{}, err
 	}
 	var ferr error
-	if r.UserFilter, ferr = access.DecodeFilter(filter); ferr != nil {
+	if r.UserFilter, ferr = decodeFilter(filter); ferr != nil {
 		return Rule{}, ferr
 	}
 	if r.SourceRanges, ferr = access.ParseRanges(ranges); ferr != nil {
@@ -365,7 +362,20 @@ func scanRule(row pgx.CollectableRow) (Rule, error) {
 	return r, err
 }
 
-func listTx(ctx context.Context, tx pgx.Tx, activeOnly bool) ([]Rule, error) {
+// listTx reads the rules, first binding those that need it.
+func (s *Store) listTx(ctx context.Context, tx pgx.Tx, activeOnly bool) ([]Rule, error) {
+	rules, err := selectTx(ctx, tx, activeOnly)
+	if err != nil {
+		return nil, err
+	}
+	bound, err := s.bindTx(ctx, tx, rules)
+	if err != nil || !bound {
+		return rules, err
+	}
+	return selectTx(ctx, tx, activeOnly)
+}
+
+func selectTx(ctx context.Context, tx pgx.Tx, activeOnly bool) ([]Rule, error) {
 	q := "SELECT " + ruleColumns + " FROM sign_in_rules"
 	if activeOnly {
 		q += " WHERE status = 'active'"
@@ -382,7 +392,7 @@ func (s *Store) List(ctx context.Context) ([]Rule, error) {
 	var out []Rule
 	err := s.db.InSystem(ctx, func(tx pgx.Tx) error {
 		var err error
-		out, err = listTx(ctx, tx, false)
+		out, err = s.listTx(ctx, tx, false)
 		return err
 	})
 	return out, mapError(err)
@@ -394,6 +404,16 @@ func (s *Store) Get(ctx context.Context, id uuid.UUID) (Rule, error) {
 	err := s.db.InSystem(ctx, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, "SELECT "+ruleColumns+" FROM sign_in_rules WHERE id = $1", id)
 		if err != nil {
+			return err
+		}
+		if out, err = pgx.CollectExactlyOneRow(rows, scanRule); err != nil {
+			return err
+		}
+		bound, err := s.bindTx(ctx, tx, []Rule{out})
+		if err != nil || !bound {
+			return err
+		}
+		if rows, err = tx.Query(ctx, "SELECT "+ruleColumns+" FROM sign_in_rules WHERE id = $1", id); err != nil {
 			return err
 		}
 		out, err = pgx.CollectExactlyOneRow(rows, scanRule)
@@ -416,6 +436,15 @@ func (s *Store) checkReferences(ctx context.Context, tx pgx.Tx, r Rule) error {
 			distinct[id] = true
 		}
 		if n != len(distinct) {
+			return ErrInvalid
+		}
+	}
+	if orgs := r.UserFilter.Organizations(); len(orgs) > 0 {
+		var n int
+		if err := tx.QueryRow(ctx, "SELECT count(*) FROM organizations WHERE id = ANY($1)", orgs).Scan(&n); err != nil {
+			return err
+		}
+		if n != len(orgs) {
 			return ErrInvalid
 		}
 	}
@@ -475,28 +504,11 @@ func groupNamesTx(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (map[uuid.UUI
 	if len(ids) == 0 {
 		return out, nil
 	}
-	rows, err := tx.Query(ctx, "SELECT id, display_name FROM organizations ORDER BY id LIMIT 10000")
+	names, orgs, err := organizationsTx(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
-	type org struct {
-		id   uuid.UUID
-		name string
-	}
-	orgs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (org, error) {
-		var o org
-		return o, r.Scan(&o.id, &o.name)
-	})
-	if err != nil {
-		return nil, err
-	}
-	names := map[uuid.UUID]string{}
-	ids2 := make([]uuid.UUID, 0, len(orgs))
-	for _, o := range orgs {
-		names[o.id] = o.name
-		ids2 = append(ids2, o.id)
-	}
-	err = inEachOrg(ctx, tx, ids2, func(o uuid.UUID) error {
+	err = inEachOrg(ctx, tx, orgs, func(o uuid.UUID) error {
 		rows, err := tx.Query(ctx, "SELECT id, name FROM groups WHERE org_id = $1 AND id = ANY($2)", o, ids)
 		if err != nil {
 			return err
@@ -516,9 +528,8 @@ func groupNamesTx(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (map[uuid.UUI
 }
 
 // userGroupsTx returns the groups user belongs to in every organization
-// they are a member of, with whether each is active.
-func userGroupsTx(ctx context.Context, tx pgx.Tx, user uuid.UUID) (map[uuid.UUID]bool, error) {
-	out := map[uuid.UUID]bool{}
+// they are a member of.
+func userGroupsTx(ctx context.Context, tx pgx.Tx, user uuid.UUID) ([]GroupRef, error) {
 	rows, err := tx.Query(ctx, "SELECT bastionos_user_organizations($1)", user)
 	if err != nil {
 		return nil, err
@@ -527,20 +538,20 @@ func userGroupsTx(ctx context.Context, tx pgx.Tx, user uuid.UUID) (map[uuid.UUID
 	if err != nil {
 		return nil, err
 	}
+	var out []GroupRef
 	err = inEachOrg(ctx, tx, orgs, func(org uuid.UUID) error {
-		rows, err := tx.Query(ctx, `SELECT DISTINCT g.id, g.status = 'active' FROM group_members m
+		rows, err := tx.Query(ctx, `SELECT DISTINCT g.id, g.name, g.status = 'active' FROM group_members m
 			JOIN groups g ON g.org_id = m.org_id AND g.id = m.group_id WHERE m.org_id = $1 AND m.user_id = $2`, org, user)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var id uuid.UUID
-			var active bool
-			if err := rows.Scan(&id, &active); err != nil {
+			g := GroupRef{Org: org}
+			if err := rows.Scan(&g.ID, &g.Name, &g.Active); err != nil {
 				return err
 			}
-			out[id] = active
+			out = append(out, g)
 		}
 		return rows.Err()
 	})
@@ -562,8 +573,11 @@ func request(ctx context.Context, tx pgx.Tx, rules []Rule, user uuid.UUID, clien
 	filters := slices.ContainsFunc(rules, func(r Rule) bool { return len(r.UserFilter) > 0 })
 	if filters || slices.ContainsFunc(rules, func(r Rule) bool { return len(r.Groups) > 0 }) {
 		var err error
-		if req.Groups, err = userGroupsTx(ctx, tx, user); err != nil {
+		if req.Member, err = userGroupsTx(ctx, tx, user); err != nil {
 			return Request{}, err
+		}
+		for _, g := range req.Member {
+			req.Groups[g.ID] = g.Active
 		}
 	}
 	if filters {
@@ -572,35 +586,10 @@ func request(ctx context.Context, tx pgx.Tx, rules []Rule, user uuid.UUID, clien
 			Scan(&username, &display, &email); err != nil {
 			return Request{}, err
 		}
-		ids := make([]uuid.UUID, 0, len(req.Groups))
-		for g := range req.Groups {
-			ids = append(ids, g)
+		req.Attrs = access.Attrs{access.AttrUsername: {username}, access.AttrDisplayName: {display}}
+		if email != "" {
+			req.Attrs[access.AttrEmail] = []string{email}
 		}
-		names, err := groupNamesTx(ctx, tx, ids)
-		if err != nil {
-			return Request{}, err
-		}
-		var active, all []string
-		for id, on := range req.Groups {
-			n, ok := names[id]
-			if !ok {
-				continue
-			}
-			all = append(all, n.Name)
-			if on {
-				active = append(active, n.Name)
-			}
-		}
-		slices.Sort(active)
-		slices.Sort(all)
-		attrs := func(groups []string) access.Attrs {
-			a := access.Attrs{access.AttrUsername: {username}, access.AttrDisplayName: {display}, access.AttrGroup: groups}
-			if email != "" {
-				a[access.AttrEmail] = []string{email}
-			}
-			return a
-		}
-		req.Attrs, req.AttrsAll = attrs(active), attrs(all)
 	}
 	return req, nil
 }
@@ -623,7 +612,7 @@ func (s *Store) Check(ctx context.Context, user uuid.UUID, client string, ip net
 func (s *Store) decide(ctx context.Context, activeOnly bool, user uuid.UUID, client string, ip netip.Addr, at time.Time) (Decision, error) {
 	d := Decision{Action: ActionAllow}
 	err := s.db.InSystem(ctx, func(tx pgx.Tx) error {
-		rules, err := listTx(ctx, tx, activeOnly)
+		rules, err := s.listTx(ctx, tx, activeOnly)
 		if err != nil || len(rules) == 0 {
 			return err
 		}
@@ -654,7 +643,7 @@ func (s *Store) write(ctx context.Context, by iam.User, self Self, action string
 		if err != nil {
 			return err
 		}
-		rules, err := listTx(ctx, tx, true)
+		rules, err := s.listTx(ctx, tx, true)
 		if err != nil {
 			return err
 		}
@@ -689,7 +678,7 @@ func (s *Store) Create(ctx context.Context, in Input, by iam.User, self Self) (R
 		if err != nil {
 			return nil, err
 		}
-		filter, err := access.EncodeFilter(r.UserFilter)
+		filter, err := encodeFilter(r.UserFilter)
 		if err != nil {
 			return nil, err
 		}
@@ -730,7 +719,7 @@ func (s *Store) Update(ctx context.Context, id uuid.UUID, version int, in Input,
 		if err != nil {
 			return nil, err
 		}
-		filter, err := access.EncodeFilter(r.UserFilter)
+		filter, err := encodeFilter(r.UserFilter)
 		if err != nil {
 			return nil, err
 		}

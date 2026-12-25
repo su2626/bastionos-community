@@ -3,7 +3,7 @@
 
 import { useState, type SyntheticEvent } from 'react';
 import { FilterEditor } from '../components/FilterEditor';
-import { filterComplete, filterSummary, type AttributeFilter } from '../lib/attrFilter';
+import { filterComplete, filterSummary, orgsComplete, type OrgCondition } from '../lib/attrFilter';
 import { GroupCombo } from '../components/GroupCombo';
 import { Combo } from '../components/Combo';
 import { DeleteButton, ErrorLine, Loading, StatusLabel } from '../components/ui';
@@ -11,7 +11,7 @@ import { WeekGrid } from '../components/WeekGrid';
 import { useDebounced } from '../lib/debounce';
 import { useT } from '../lib/i18n';
 import type { Key } from '../lib/messages';
-import { useUserSearch } from '../lib/orgs';
+import { useAllOrganizations, useUserSearch } from '../lib/orgs';
 import { dayRuns, splitAddresses, type ScheduleWindow, type Weekday } from '../lib/policies';
 import { useSession } from '../lib/session';
 import {
@@ -22,6 +22,7 @@ import {
   useSaveSignInRule,
   useSignInRules,
   type SignInClient,
+  type SignInCondition,
   type SignInRule,
   type SignInRuleAction,
 } from '../lib/signIn';
@@ -90,13 +91,14 @@ function Editor({ rule, onDone }: { rule: SignInRule | undefined; onDone: () => 
   const t = useT();
   const { org } = useSession();
   const save = useSaveSignInRule();
+  const orgs = useAllOrganizations();
   const del = useDeleteSignInRule();
   const [name, setName] = useState(rule?.name ?? '');
   const [status, setStatus] = useState(rule?.status ?? 'active');
   const [priority, setPriority] = useState(String(rule?.priority ?? 50));
   const [action, setAction] = useState<SignInRuleAction>(rule?.action ?? 'allow');
   const [who, setWho] = useState<Who>(rule?.all_users ? 'all' : (rule?.user_filter.length ?? 0) > 0 ? 'filter' : 'named');
-  const [filter, setFilter] = useState<AttributeFilter>(rule?.user_filter ?? []);
+  const [filter, setFilter] = useState<OrgCondition[]>(rule?.user_filter ?? []);
   const [users, setUsers] = useState<Named[]>((rule?.users ?? []).map(userLabel));
   const [groups, setGroups] = useState<Named[]>((rule?.groups ?? []).map((g) => ({ id: g.id, label: g.name || g.id.slice(0, 8) })));
   const [clients, setClients] = useState<SignInClient[]>(rule?.clients ?? []);
@@ -111,7 +113,7 @@ function Editor({ rule, onDone }: { rule: SignInRule | undefined; onDone: () => 
   const valid =
     name.trim() !== '' &&
     Number.isInteger(prio) && prio >= 1 && prio <= 1000 &&
-    (who === 'all' || (who === 'named' ? users.length + groups.length > 0 : filter.length > 0 && filterComplete(filter))) &&
+    (who === 'all' || (who === 'named' ? users.length + groups.length > 0 : filter.length > 0 && filterComplete(filter) && orgsComplete(filter))) &&
     schedule.length <= 84 &&
     (action !== 'review' || (reviewers.length > 0 && Number.isInteger(mins) && mins >= 1 && mins <= 30)) &&
     (action !== 'notify' || reviewers.length > 0);
@@ -131,7 +133,7 @@ function Editor({ rule, onDone }: { rule: SignInRule | undefined; onDone: () => 
           all_users: who === 'all',
           users: who === 'named' ? users.map((u) => u.id) : [],
           groups: who === 'named' ? groups.map((g) => g.id) : [],
-          user_filter: who === 'filter' ? filter : [],
+          user_filter: who === 'filter' ? (filter as SignInCondition[]) : [],
           clients,
           source_cidrs: addresses.cidrs,
           source_ranges: addresses.ranges,
@@ -175,7 +177,18 @@ function Editor({ rule, onDone }: { rule: SignInRule | undefined; onDone: () => 
             </button>
           ))}
         </span>
-        {who === 'filter' && <FilterEditor id="sir-filter" kind="user" value={filter} onChange={setFilter} />}
+        {who === 'filter' && (
+          <>
+            {rule?.to_confirm && <p className="callout">{t('sir.toConfirmHelp')}</p>}
+            <FilterEditor
+              id="sir-filter"
+              kind="user"
+              value={filter}
+              onChange={setFilter}
+              orgs={{ options: (orgs.data?.items ?? []).map((o) => ({ id: o.id, label: o.display_name })), ...(org ? { first: org.id } : {}) }}
+            />
+          </>
+        )}
         {who === 'named' && (
           <>
             <Chips items={users} onRemove={(id) => { setUsers((l) => l.filter((x) => x.id !== id)); }} />
@@ -403,7 +416,10 @@ export function SignInRulesPage() {
                     {r.all_users ? (
                       <span className="f">{t('sir.everyone')}</span>
                     ) : r.user_filter.length > 0 ? (
-                      filterSummary(r.user_filter, t)
+                      <>
+                        {filterSummary(r.user_filter, t, r.filter_organizations)}
+                        {r.to_confirm && <div className="hi">{t('sir.toConfirm')}</div>}
+                      </>
                     ) : (
                       [...r.users.map((u) => u.username), ...r.groups.map((g) => `@${g.name}`)].join(', ')
                     )}

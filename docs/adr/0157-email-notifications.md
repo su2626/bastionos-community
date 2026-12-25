@@ -26,10 +26,16 @@ Workflow's channels, the Compliance Center's `BASTION_SMTP_URL`).
    used: STARTTLS is required or TLS starts the connection, and the
    certificate is checked against the system's roots plus
    `BASTION_SMTP_CA_FILE`. The password is sealed like the second factors
-   (local key or OpenBao Transit) and never returned. The connection goes
+   (local key or OpenBao Transit) and never returned; it serves only the
+   relay and the user it was typed for, and is asked again when the host,
+   the port, the security or the user name changes (2026-12-24). The connection goes
    through the target guard: no loopback, no service of the stack. A test
    e-mail (`POST /installation/smtp/test`) is audited with the relay's
-   answer.
+   answer. The same rule holds for every stored secret the control plane
+   or a module sends out: directories (ADR-0029), audit export (ADR-0050),
+   SMS gateway (ADR-0101), RADIUS (ADR-0102), OpenID Connect providers and
+   Access Workflow's channels. Where the secret has its own endpoint, the
+   change removes it; elsewhere the change is refused without it.
 2. **Rules per organization** (Console > Notifications,
    `notification_rules`, read and changed with `organization:update` or
    the installation's organization rights, audited): for each of 14

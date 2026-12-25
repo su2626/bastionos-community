@@ -54,7 +54,10 @@ BASTION_VERSION=1.4.0 BASTION_UPDATE_CHECK=false docker compose -f deploy/compos
 newer release on the Internet (ADR-0107; `controlplane.updateCheck.enabled=false`
 with Helm), and from sending its usage report to the Control Center
 (ADR-0133): with an Enterprise license, run `bastionos usage export` once a
-month and upload the file in the customer portal. The bundle's
+month and upload the file in the customer portal. The license must be an
+isolated one, agreed before it is issued: a connected license closes the
+Enterprise functions after 14 days without the Control Center (ADR-0162).
+The bundle's
 Compose files name third-party images by tag (`postgres:17-alpine`): an
 image loaded from an archive keeps no registry digest on every Docker image
 store, and the archive is covered by the signed checksums instead.

@@ -69,6 +69,44 @@
       },
       "at": "2026-11-17T09:00:00Z",
       "want_error": "revoked"
+    },
+    {
+      "name": "connected",
+      "license": {
+        "format": "bastionos-license",
+        "v": 1,
+        "kid": "op-2026-11",
+        "payload": "eyJsaWNlbnNlX2lkIjoibGljLWNvbm5lY3RlZCIsImN1c3RvbWVyX2lkIjoiY3VzLWFjbWUiLCJlZGl0aW9uIjoic3RhbmRhcmQiLCJtYXhfYXNzZXRzIjo1MDAsIm1vZHVsZXMiOltdLCJpbmNsdWRlZF9wcml2aWxlZ2VkX3VzZXJzIjowLCJzZWF0X3BhY2tzIjpbXSwidG90YWxfcHJpdmlsZWdlZF91c2VycyI6MCwiYmlsbGluZ19jYWRlbmNlIjoiYW5udWFsIiwibm90X2JlZm9yZSI6IjIwMjYtMTEtMTdUMDA6MDA6MDBaIiwibm90X2FmdGVyIjoiMjAyNy0xMS0xN1QwMDowMDowMFoiLCJncmFjZV9kYXlzIjoxNCwiaW5zdGFuY2VfYmluZGluZyI6IjZmMWMyYThlLTNiNGQtNGU1Zi04YTliLTBjMWQyZTNmNGE1YiIsImlzc3VlZF9hdCI6IjIwMjYtMTEtMTdUMDk6MDA6MDBaIiwiY29ubmVjdGlvbiI6ImNvbm5lY3RlZCJ9",
+        "sig": "XXzneHAFBMR6k8mnR_wlSD5t1ELvq2wzSArhCno1jvat4vbDHwEdEpg1Jvt_fBAJeRkjCaP4fRY0_HppgvL8Ag"
+      },
+      "at": "2026-11-17T09:00:00Z",
+      "want_status": "active"
+    },
+    {
+      "name": "isolated",
+      "license": {
+        "format": "bastionos-license",
+        "v": 1,
+        "kid": "op-2026-11",
+        "payload": "eyJsaWNlbnNlX2lkIjoibGljLWlzb2xhdGVkIiwiY3VzdG9tZXJfaWQiOiJjdXMtYWNtZSIsImVkaXRpb24iOiJzdGFuZGFyZCIsIm1heF9hc3NldHMiOjUwMCwibW9kdWxlcyI6W10sImluY2x1ZGVkX3ByaXZpbGVnZWRfdXNlcnMiOjAsInNlYXRfcGFja3MiOltdLCJ0b3RhbF9wcml2aWxlZ2VkX3VzZXJzIjowLCJiaWxsaW5nX2NhZGVuY2UiOiJhbm51YWwiLCJub3RfYmVmb3JlIjoiMjAyNi0xMS0xN1QwMDowMDowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTExLTE3VDAwOjAwOjAwWiIsImdyYWNlX2RheXMiOjE0LCJpbnN0YW5jZV9iaW5kaW5nIjoiNmYxYzJhOGUtM2I0ZC00ZTVmLThhOWItMGMxZDJlM2Y0YTViIiwiaXNzdWVkX2F0IjoiMjAyNi0xMS0xN1QwOTowMDowMFoiLCJjb25uZWN0aW9uIjoiaXNvbGF0ZWQifQ",
+        "sig": "DxZ23a8wcg2ZryfuKYjNZq_SKJ_rQcYdz-TWNBZ0K-nC0CDUucAacylgvFAWgsrpgDGjA9gw7iZZjFWvxMU9Cw"
+      },
+      "at": "2026-11-17T09:00:00Z",
+      "want_status": "active"
     }
-  ]
+  ],
+  "answer": {
+    "format": "bastionos-license-status",
+    "v": 1,
+    "kid": "op-2026-11",
+    "payload": "eyJsaWNlbnNlX2lkIjoibGljLWNvbm5lY3RlZCIsImluc3RhbGxhdGlvbl9pZCI6IjZmMWMyYThlLTNiNGQtNGU1Zi04YTliLTBjMWQyZTNmNGE1YiIsInN0YXR1cyI6InZhbGlkIiwiaXNzdWVkX2F0IjoiMjAyNi0xMS0xN1QwOTowMDowMFoiLCJleHBpcmVzX2F0IjoiMjAyNi0xMS0yMFQwOTowMDowMFoifQ",
+    "sig": "qaZ2Gi0ZxuGY0trTYL2g_E6sH33Ikq4pKZzxC9dC4mvWA3SVAGzrNFx-71nTQXR5XLPSYhFeazGtKEwgdy8CDw"
+  },
+  "extension": {
+    "format": "bastionos-grace-extension",
+    "v": 1,
+    "kid": "op-2026-11",
+    "payload": "eyJsaWNlbnNlX2lkIjoibGljLWNvbm5lY3RlZCIsImluc3RhbGxhdGlvbl9pZCI6IjZmMWMyYThlLTNiNGQtNGU1Zi04YTliLTBjMWQyZTNmNGE1YiIsImlzc3VlZF9hdCI6IjIwMjYtMTEtMTdUMDk6MDA6MDBaIiwidW50aWwiOiIyMDI2LTEyLTE3VDA5OjAwOjAwWiJ9",
+    "sig": "JnkL5izDgDG4PCnymNWUJavBF0M7PrPBtx8tVcrhlgF57xdTWZCEEMrX77rabKLLrFF_0EHWlhRylcJ7pAYhCw"
+  }
 }

@@ -409,6 +409,8 @@ jobs:
         run: ./scripts/installer-version-test.sh
       - name: installer bundle (every Compose file of bastionos)
         run: ./scripts/installer-bundle-test.sh
+      - name: internal certificates renewed before they end
+        run: ./scripts/certificates-renewal-test.sh
       - name: NTP on the host (bastionos ntp sync, ADR-0156)
         run: ./scripts/ntp-host-test.sh
       - name: high availability, a machine that joins and the witness's upgrade (ADR-0146)
@@ -560,7 +562,7 @@ jobs:
   images:
     name: images, scan, SBOM and compose smoke test
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     needs: [go, web]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -686,6 +688,13 @@ jobs:
           # a console page.
           curl -fsS http://127.0.0.1:8081/sql | grep -q '<div id="root">'
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8081/sql/ws)" = 426
+      - name: compose start after the control plane was killed (instance lease, ADR-0114)
+        # Its lease is still held for up to a minute: the start waits for it
+        # instead of failing, as an upgrade that restarts PostgreSQL needs.
+        run: |
+          docker compose -f deploy/compose/compose.yaml kill -s KILL controlplane
+          docker compose -f deploy/compose/compose.yaml up -d --no-build --wait --wait-timeout 180
+          curl -fsS http://127.0.0.1:8080/api/v1/system/health
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.work
@@ -705,6 +714,16 @@ jobs:
             --build-arg SERVICE=controlplane --build-arg VERSION=0.0.0-ci --build-arg COMMIT=${GITHUB_SHA} \
             --build-arg GO_TAGS=devlicense -t "$BASTION_E2E_CONTROLPLANE_IMAGE" .
           ./scripts/ssh-e2e.sh
+      - name: audit drills (weekly, ADR-0097)
+        # Each service stopped in turn, about twelve minutes: no action
+        # without its audit event, no chain broken. Same development build
+        # as the step above.
+        if: github.repository == 'su2626/bastionos' && github.event_name == 'schedule'
+        env:
+          BASTION_E2E_CONTROLPLANE_IMAGE: bastionos/controlplane:dev-devlicense
+        run: |
+          scripts/ci/build-images.sh --missing
+          ./scripts/audit-drills.sh
       - name: SSH certificates lab (Debian, Ubuntu, Rocky Linux, Alpine)
         # ADR-0120, on the Community build: the setup script on real
         # distributions, sign-ins by certificate only, and the refusals
@@ -822,6 +841,13 @@ jobs:
           d="$RUNNER_TEMP/bastionos-install"
           if [ -f "$d/deploy/compose/.env" ]; then (cd "$d/deploy/compose" && docker compose down -v); fi
           rm -rf "$d" "$RUNNER_TEMP/pass-$GITHUB_RUN_ID" "$RUNNER_TEMP/offhost-$GITHUB_RUN_ID"
+      - name: upgrade from the last published version, then restore
+        # Its own bundle and images, as an installation has them; the images
+        # above under another version; a backup, every volume and secret
+        # lost, a restore.
+        run: |
+          scripts/ci/build-images.sh --missing
+          ./scripts/upgrade-restore-test.sh
       - name: compose logs on failure (OpenBao excluded)
         if: failure()
         # OpenBao's logs stay out of CI output (a dev-mode OpenBao prints its

@@ -297,11 +297,21 @@ controlplane:
     url: ""
   # The usage report of an Enterprise installation (ADR-0133): once a day,
   # the license and three counts to the Control Center; nothing without a
-  # license. enabled null follows updateCheck.enabled.
+  # license. enabled null follows updateCheck.enabled. A connected license
+  # needs it: 14 days without an answer close the Enterprise functions
+  # (ADR-0162); an isolated one sends nothing.
   usageReport:
     enabled: null
     # "" is the vendor's Control Center (https://control.bastion-os.com).
     controlCenter: ""
+  # Without direct Internet access: the HTTP proxy of the two calls above
+  # (http:// or https://), and a ConfigMap (key ca.crt) with its authority
+  # when it inspects TLS. No other call uses them. For a proxy with a
+  # password, leave proxy empty and set BASTION_OUTBOUND_PROXY from a Secret
+  # in extraEnv.
+  outbound:
+    proxy: ""
+    caConfigMap: ""
   # Second factors (ADR-0022).
   mfa:
     # Holders of an administrative role must enrol an authenticator app.

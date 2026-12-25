@@ -237,6 +237,15 @@ func (d Directory) servers() []string {
 	return append([]string{d.URL}, d.FallbackURLs...)
 }
 
+// samePeers reports whether d binds as the same account and only to
+// servers old already had, so that its password still fits.
+func (d Directory) samePeers(old Directory) bool {
+	known := old.servers()
+	return d.StartTLS == old.StartTLS && d.BindDN == old.BindDN && !slices.ContainsFunc(d.servers(), func(u string) bool {
+		return !slices.ContainsFunc(known, func(k string) bool { return strings.EqualFold(k, u) })
+	})
+}
+
 // parseCA returns the certificates of a PEM bundle, or an error when it
 // holds anything else.
 func parseCA(s string) (*x509.CertPool, error) {
@@ -568,31 +577,39 @@ func (s *Store) List(ctx context.Context, org uuid.UUID) ([]Directory, error) {
 	return out, err
 }
 
-// Update changes the fields set in c.
+// Update changes the fields set in c. The bind password serves only the
+// servers and the account it was typed for: another one drops it, and
+// nothing binds until SetBindSecret.
 func (s *Store) Update(ctx context.Context, org, id uuid.UUID, c Config) (Directory, error) {
 	fields := c.fields()
 	if len(fields) == 0 {
 		return Directory{}, ErrInvalid
 	}
 	var out Directory
+	var dropped string
 	err := s.inOrg(ctx, org, func(tx pgx.Tx) error {
 		d, err := get(ctx, tx, org, id, true)
 		if err != nil {
 			return err
 		}
+		old := d
 		c.apply(&d)
 		if err := d.validate(); err != nil {
 			return err
+		}
+		if !d.samePeers(old) {
+			dropped = d.secretRef
 		}
 		rows, err := tx.Query(ctx, `UPDATE directories SET name = $3, url = $4, start_tls = $5, ca_pem = $6, bind_dn = $7,
 				user_base_dn = $8, user_filter = $9, group_base_dn = $10, group_filter = $11, id_attribute = $12,
 				username_attribute = $13, display_name_attribute = $14, email_attribute = $15,
 				group_name_attribute = $16, member_attribute = $17, create_groups = $18,
-				sync_interval_minutes = $19, status = $20, updated_at = $21, fallback_urls = $22
+				sync_interval_minutes = $19, status = $20, updated_at = $21, fallback_urls = $22,
+				bind_secret_ref = CASE WHEN $23 THEN NULL ELSE bind_secret_ref END
 			WHERE org_id = $1 AND id = $2 RETURNING `+columns,
 			org, id, d.Name, d.URL, d.StartTLS, d.CAPEM, d.BindDN, d.UserBaseDN, d.UserFilter, d.GroupBaseDN,
 			d.GroupFilter, d.IDAttribute, d.UsernameAttribute, d.DisplayNameAttribute, d.EmailAttribute,
-			d.GroupNameAttribute, d.MemberAttribute, d.CreateGroups, d.SyncIntervalMinutes, d.Status, now(), d.FallbackURLs)
+			d.GroupNameAttribute, d.MemberAttribute, d.CreateGroups, d.SyncIntervalMinutes, d.Status, now(), d.FallbackURLs, dropped != "")
 		if err != nil {
 			return err
 		}
@@ -600,12 +617,31 @@ func (s *Store) Update(ctx context.Context, org, id uuid.UUID, c Config) (Direct
 			return err
 		}
 		extra := map[string]any{"fields": fields}
+		if dropped != "" {
+			extra["bind_secret_removed"] = true
+		}
 		if c.Status != nil {
 			extra["status"] = *c.Status
 		}
 		return changed(ctx, tx, org, "directory", "update", id, extra)
 	})
+	if err == nil && dropped != "" {
+		s.destroySecret(ctx, org, id, dropped)
+	}
 	return out, err
+}
+
+// destroySecret destroys the bind password ref names and the ones before
+// it: a password set just after stays.
+func (s *Store) destroySecret(ctx context.Context, org, id uuid.UUID, ref string) {
+	path, ver, _ := strings.Cut(ref, "@")
+	version, err := strconv.Atoi(ver)
+	if err != nil || path != SecretPath(org, id) || s.Vault == nil {
+		return
+	}
+	if err := s.Vault.DestroyBefore(ctx, path, version+1); err != nil {
+		s.log(ctx, "removing a bind password failed", "directory", id.String(), "error", err)
+	}
 }
 
 // ErrLastAdmin is returned when retiring a directory would disable the

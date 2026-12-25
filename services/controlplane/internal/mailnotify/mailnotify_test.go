@@ -11,6 +11,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
 	"io"
 	"math/big"
@@ -448,5 +449,72 @@ func TestAccessGrantedAndExpired(t *testing.T) {
 	}
 	if got = r.mails(); len(got) != 2 || !strings.Contains(got[1].data, "Access expired") {
 		t.Fatalf("expired: %+v", got)
+	}
+}
+
+// The stored password serves only the relay and the user it was typed for:
+// changing one of them asks for it again.
+func TestPasswordStaysWithItsRelay(t *testing.T) {
+	db := storetest.Migrated(t)
+	ctx := t.Context()
+	admin, err := iam.New(db).CreateMember(ctx, store.SystemOrgID, iam.UserCreate{Username: "admin", DisplayName: "Admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second := newRelay(t), newRelay(t)
+	first.roots.AppendCertsFromPEM(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: second.tls.Certificates[0].Certificate[0]}))
+	s := New(db, fakeSealer{}, dialer, "https://bastion.example")
+	s.SetRoots(first.roots)
+	pw := "s3cret"
+	base := Update{Enabled: true, Host: "127.0.0.1", Port: first.port(), Security: SecurityStartTLS, Username: "relay",
+		FromAddress: "bastion@corp.example", Language: "fr"}
+	with := func(change func(*Update)) Update {
+		u := base
+		change(&u)
+		return u
+	}
+	if _, err := s.SetSettings(ctx, with(func(u *Update) { u.Password = &pw }), admin); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, u := range map[string]Update{
+		"host":     with(func(u *Update) { u.Host = "localhost" }),
+		"port":     with(func(u *Update) { u.Port = second.port() }),
+		"security": with(func(u *Update) { u.Security = SecurityTLS }),
+		"username": with(func(u *Update) { u.Username = "other" }),
+	} {
+		if _, err := s.SetSettings(ctx, u, admin); !errors.Is(err, ErrPasswordRequired) {
+			t.Errorf("%s changed without the password: %v", name, err)
+		}
+	}
+	// Refused, the change left nothing behind: the test still goes to the
+	// first relay.
+	if err := s.TestMail(ctx, "ops@corp.example", admin); err != nil {
+		t.Fatal(err)
+	}
+	if len(first.mails()) != 1 || len(second.mails()) != 0 {
+		t.Fatalf("first %d, second %d", len(first.mails()), len(second.mails()))
+	}
+
+	// The rest changes without it.
+	if st, err := s.SetSettings(ctx, with(func(u *Update) { u.FromName = "Bastion"; u.Language = "en" }), admin); err != nil || !st.HasPassword {
+		t.Fatalf("sender changed: %+v %v", st, err)
+	}
+	// Typed again, it goes with the new relay.
+	if _, err := s.SetSettings(ctx, with(func(u *Update) { u.Port = second.port(); u.Password = &pw }), admin); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.TestMail(ctx, "ops@corp.example", admin); err != nil || len(second.mails()) != 1 || second.mails()[0].auth == "" {
+		t.Fatalf("second relay: %v %+v", err, second.mails())
+	}
+
+	// Without a user name no password is needed, and none is kept to come
+	// back with a later user name.
+	st, err := s.SetSettings(ctx, with(func(u *Update) { u.Username = "" }), admin)
+	if err != nil || st.HasPassword {
+		t.Fatalf("no user name: %+v %v", st, err)
+	}
+	if _, err := s.SetSettings(ctx, base, admin); !errors.Is(err, ErrInvalidSettings) {
+		t.Fatalf("user name back without a password: %v", err)
 	}
 }

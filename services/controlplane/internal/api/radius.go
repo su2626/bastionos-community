@@ -42,6 +42,8 @@ func (s *Server) toAPIRadius(ctx context.Context, st radius.Settings) (apigen.Ra
 	return out, nil
 }
 
+const radiusSecretAgain = "Another server needs the shared secret again."
+
 const radiusInvalid = "Invalid settings: at most 3 servers, host or host:port, without repeats; a shared secret of 16 to 128 characters; " +
 	"a NAS-Identifier of 1 to 64 characters; a timeout of 1 to 30 seconds. Turning on needs a server and a shared secret."
 
@@ -99,6 +101,8 @@ func (s *Server) SetRadiusSettings(ctx context.Context, req apigen.SetRadiusSett
 	switch {
 	case errors.Is(err, radius.ErrInvalidSettings):
 		return apigen.SetRadiusSettings400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse: badRequest(radiusInvalid)}, nil
+	case errors.Is(err, radius.ErrSecretRequired):
+		return apigen.SetRadiusSettings400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse: badRequest(radiusSecretAgain)}, nil
 	case errors.Is(err, radius.ErrUnavailable):
 		s.Log.Warn("radius secret cannot be sealed", "error", err.Error())
 		return apigen.SetRadiusSettings503ApplicationProblemPlusJSONResponse{UnavailableApplicationProblemPlusJSONResponse: apigen.UnavailableApplicationProblemPlusJSONResponse(

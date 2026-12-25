@@ -240,7 +240,15 @@ const Name = "controlplane"
 //   - BASTION_USAGE_REPORT (default: BASTION_UPDATE_CHECK): with an
 //     Enterprise license, the license and three counts sent once a day to
 //     BASTION_CONTROL_CENTER_URL (https://, default
-//     usagereport.DefaultControlCenter) (ADR-0133).
+//     usagereport.DefaultControlCenter) (ADR-0133). A connected license
+//     needs it: without a signed answer for 14 days, the Enterprise
+//     functions close (ADR-0162). An isolated license sends nothing,
+//     whatever the setting.
+//   - BASTION_OUTBOUND_PROXY (http:// or https://, credentials allowed) and
+//     BASTION_OUTBOUND_CA_FILE (PEM, added to the system's roots, for a
+//     proxy that inspects TLS): how the two calls above and the download of
+//     the Enterprise archive leave a network without direct Internet
+//     access. No other call uses them. Unset: HTTPS_PROXY and NO_PROXY.
 //   - BASTION_CONNECTION_LOST_AFTER (default 16m, 0 turns it off): an open
 //     connection no gateway has reported for that long is ended as
 //     gateway_lost (ADR-0039). Keep it above the gateways' control-plane
@@ -334,11 +342,13 @@ func setup(a *app.App, x ext.Extensions) error {
 	}
 	// A newer release, for the administrators (ADR-0107): read by the
 	// control plane in the background; off without Internet access.
+	vendor := outboundTransport(a.Config)
 	updateURL := a.Config.String("LATEST_URL", updates.DefaultURL)
 	if err := updates.CheckURL(updateURL); err != nil {
 		a.Config.Fail("BASTION_LATEST_URL: %s", err.Error())
 	}
 	srv.Updates = updates.New(srv.Version, updateURL, a.Config.Bool("UPDATE_CHECK", true))
+	srv.Updates.Client.Transport = vendor
 	srv.Updates.Log = a.Logger
 	a.Go(srv.Updates.Run)
 	// The usage report of an Enterprise installation (ADR-0133): once a
@@ -353,8 +363,19 @@ func setup(a *app.App, x ext.Extensions) error {
 		if srv.License == nil {
 			return nil, nil
 		}
-		return srv.License.UsageReport(ctx, srv.Version)
+		return srv.License.DailyReport(ctx, srv.Version)
 	})
+	usage.Record = func(ctx context.Context, rep *usagereport.Report, a usagereport.Answer) error {
+		return srv.License.RecordContact(ctx, rep, a)
+	}
+	usage.Due = func(ctx context.Context) string {
+		if srv.License == nil {
+			return ""
+		}
+		return srv.License.FirstContactDue(ctx)
+	}
+	usage.Client.Transport = vendor
+	srv.LicenseImported, srv.DailyContactOff = usage.Wake, !usage.Enabled()
 	usage.Log = a.Logger
 	authCfg := auth.LoadConfig(a.Config)
 	var db *store.DB
@@ -406,6 +427,7 @@ func setup(a *app.App, x ext.Extensions) error {
 		svc.Rules = srv.SignIn
 		signIn := srv.SignIn
 		a.Go(func(ctx context.Context) { signIn.ExpireDueEvery(ctx, a.Logger.WarnContext) })
+		a.Go(func(ctx context.Context) { signIn.BindGroups(ctx, a.Logger.WarnContext) })
 		srv.CommandPolicies = commandpolicy.New(db)
 		srv.MaskingPolicies = maskpolicy.New(db)
 		srv.ClipboardPolicies = clippolicy.New(db)

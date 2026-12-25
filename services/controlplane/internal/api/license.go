@@ -30,7 +30,7 @@ func (s *Server) GetLicense(ctx context.Context, _ apigen.GetLicenseRequestObjec
 	if err != nil {
 		return nil, err
 	}
-	return apigen.GetLicense200JSONResponse(toAPILicense(st)), nil
+	return apigen.GetLicense200JSONResponse(s.toAPILicense(st)), nil
 }
 
 // ImportLicense implements PUT /system/license.
@@ -58,7 +58,10 @@ func (s *Server) ImportLicense(ctx context.Context, req apigen.ImportLicenseRequ
 	if err != nil {
 		return nil, err
 	}
-	return apigen.ImportLicense200JSONResponse(toAPILicense(st)), nil
+	if s.LicenseImported != nil {
+		s.LicenseImported()
+	}
+	return apigen.ImportLicense200JSONResponse(s.toAPILicense(st)), nil
 }
 
 // RemoveLicense implements DELETE /system/license.
@@ -77,7 +80,7 @@ func (s *Server) RemoveLicense(ctx context.Context, _ apigen.RemoveLicenseReques
 	if err != nil {
 		return nil, err
 	}
-	return apigen.RemoveLicense200JSONResponse(toAPILicense(st)), nil
+	return apigen.RemoveLicense200JSONResponse(s.toAPILicense(st)), nil
 }
 
 func (s *Server) licenseCaller(ctx context.Context) (caller, error) {
@@ -101,6 +104,8 @@ var refusalDetail = map[string]string{
 	licensing.ReasonNoRegistry:      "No trust registry is stored: import one with the license.",
 	licensing.ReasonInvalidRegistry: "The trust registry is not valid.",
 	licensing.ReasonIssuedInFuture:  "The license was issued after this server's time: check the clock.",
+	licensing.ReasonExtension:       "The grace extension is not for the stored license.",
+	licensing.ReasonReplaced:        "A newer license imported here replaces this one.",
 }
 
 func apiFeatures(fs []license.Feature) []apigen.EditionFeature {
@@ -111,7 +116,7 @@ func apiFeatures(fs []license.Feature) []apigen.EditionFeature {
 	return out
 }
 
-func toAPILicense(st licensing.State) apigen.LicenseState {
+func (s *Server) toAPILicense(st licensing.State) apigen.LicenseState {
 	var ceiling *int
 	if st.Assets.Ceiling > 0 {
 		c := st.Assets.Ceiling
@@ -143,6 +148,11 @@ func toAPILicense(st licensing.State) apigen.LicenseState {
 	if st.Limited != "" {
 		l := apigen.LicenseStateLimited(st.Limited)
 		out.Limited = &l
+	}
+	if c := st.Contact; c.Mode != license.ConnectionUnset {
+		out.Contact = &apigen.LicenseContact{Mode: apigen.LicenseContactMode(c.Mode), LastAt: c.LastAt, ClosesAt: c.ClosesAt,
+			ExtendedUntil: c.ExtendedUntil, ReplacedAt: c.ReplacedAt, Overdue: c.Overdue,
+			ReportingOff: c.Mode == license.ConnectionConnected && s.DailyContactOff}
 	}
 	if l := st.License; l != nil {
 		d := apigen.LicenseDetails{

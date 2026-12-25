@@ -35,6 +35,16 @@ Next to other bastions, the rules of BastionOS 1.6.1 lacked a few forms:
      nodes) matches when one value does; `not_equals` when none does.
    - A filter, when set, replaces the named users (or targets) of the
      rule. For a deny, the user's disabled groups count too, as before.
+   - In sign-in rules, which cover the whole installation, a condition on
+     `group` also names its organizations (1 to 100): only their groups
+     count (2026-12-24). A rule stored earlier with the name alone is bound
+     once to the organizations that have such a group: what it decides does
+     not change. When several, none, or a pattern fits, the rule is marked
+     `to_confirm`, in the console and in the log at the start, until an
+     administrator saves it. While no organization is known, a namesake
+     can only narrow what the rule lets through. No migration: the stored
+     condition gains two fields that earlier versions ignore; the rules
+     are not to be edited while machines of both versions run.
 2. **Address ranges** `a.b.c.d-e.f.g.h` next to the networks, in sign-in
    rules and access policies (same family, start not after end).
 3. **Access policies** gain `all_users`, `all_assets`, `account_names`

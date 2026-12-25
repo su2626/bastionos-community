@@ -70,11 +70,20 @@ function ChannelEditor({
   const list = parseRecipients(recipients);
   const port = Number(smtpPort);
   const hasSecret = channel?.has_secret ?? false;
+  // The stored secret serves only the destination and the user it was typed for.
+  const moved =
+    kind === 'webhook'
+      ? url !== (cfg.url ?? '')
+      : kind === 'email' &&
+        username !== '' &&
+        (smtpHost.trim() !== (cfg.smtp_host ?? '') || port !== (cfg.smtp_port ?? 587) || security !== (cfg.smtp_security ?? 'starttls') || username !== (cfg.smtp_username ?? ''));
+  const again = hasSecret && moved && secret === '' && !clearSecret;
   const secretOK = isHook ? (secret === '' ? hasSecret : validWebhook(secret)) : kind === 'webhook' ? secret === '' || secret.length >= 16 : true;
   const ready =
     name.trim() !== '' &&
     events.length > 0 &&
     secretOK &&
+    !again &&
     (kind !== 'webhook' || validWebhook(url)) &&
     (kind !== 'email' ||
       (smtpHost.trim() !== '' &&
@@ -166,11 +175,12 @@ function ChannelEditor({
           type="password"
           autoComplete="new-password"
           maxLength={2048}
-          placeholder={hasSecret ? t('anot.secretKept') : isHook ? 'https://' : ''}
+          placeholder={hasSecret && !again ? t('anot.secretKept') : isHook ? 'https://' : ''}
           value={secret}
           aria-invalid={secret !== '' && !secretOK}
           onChange={(e) => { setSecret(e.target.value.trim()); setClearSecret(false); }}
         />
+        {again && <span className="bad"> {t('common.secretAgain')}</span>}
         {hasSecret && !isHook && (
           <label>
             {' '}

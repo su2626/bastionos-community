@@ -79,6 +79,11 @@ function server({ dirs = [] as ReturnType<typeof dir>[], runs = [] as ReturnType
       list = [dir({ has_bind_secret: false })];
       return { status: 201, body: list[0] };
     }),
+    on('PATCH', `${base}/directories/d-corp`, (c) => {
+      const body = c.body as { url: string };
+      list = [dir({ ...body, has_bind_secret: body.url === list[0]?.url })];
+      return { status: 200, body: list[0] };
+    }),
     on('PUT', `${base}/directories/d-corp/bind-secret`, () => {
       list = [dir()];
       return { status: 204 };
@@ -232,6 +237,23 @@ describe('directories', () => {
     await waitFor(() => {
       expect(calls.find((c) => c.method === 'PUT' && c.path.endsWith('/groups/dg-1'))?.body).toEqual({});
     });
+  });
+
+  it('asks for the read account password again when the server changes, not for another setting', async () => {
+    server({ dirs: [dir({ last_run_at: at })] });
+    const u = userEvent.setup();
+    renderApp('/admin/directories?d=d-corp&tab=settings');
+    await u.click(await screen.findByRole('button', { name: 'Modifier' }));
+    await u.type(screen.getByLabelText('Nom'), ' 2');
+    await u.click(screen.getByRole('button', { name: /enregistrer/ }));
+    expect(await screen.findByRole('button', { name: 'Modifier' })).toBeInTheDocument();
+    expect(screen.queryByText('La destination change : ressaisissez le secret.')).not.toBeInTheDocument();
+    await u.click(screen.getByRole('button', { name: 'Modifier' }));
+    await u.clear(screen.getByLabelText('Adresse'));
+    await u.type(screen.getByLabelText('Adresse'), 'ldaps://dc9.corp.example');
+    await u.click(screen.getByRole('button', { name: /enregistrer/ }));
+    expect(await screen.findByText('La destination change : ressaisissez le secret.')).toBeInTheDocument();
+    expect(screen.getByLabelText(/Mot de passe/)).toHaveValue('');
   });
 
   it('shows an auditor the directory without any action', async () => {

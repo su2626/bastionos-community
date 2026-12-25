@@ -21,7 +21,7 @@ asset afterwards.
 | `all_users`, `users`, `groups` | Every user, or named users and groups (of any organization). A disabled group still carries denies and reviews, never allows. |
 | `clients` | `console`, `ssh`; empty for both. |
 | `source_cidrs`, `source_ranges` | Source networks, and ranges `a.b.c.d-e.f.g.h` (ADR-0160); empty for any address. |
-| `user_filter` | Users chosen by attributes (`username`, `display_name`, `email`, `group`), up to 10 conditions that must all hold (ADR-0160); replaces `all_users`, `users` and `groups`. |
+| `user_filter` | Users chosen by attributes (`username`, `display_name`, `email`, `group`), up to 10 conditions that must all hold (ADR-0160); a condition on `group` names its `organizations`, whose groups alone count. Replaces `all_users`, `users` and `groups`. |
 | `time_zone`, `schedule` | Weekly windows (up to 84, drawn on a grid in the console) in an IANA zone; empty for any time. |
 | `action` | `allow`, `deny`, `review` or `notify`. |
 | `reviewers`, `review_minutes` | For `review`: 1 to 50 users, and the longest wait (1 to 30 minutes, default 5). For `notify`: the users told. |

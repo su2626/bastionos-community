@@ -145,6 +145,9 @@ type Payload struct {
 	InstanceBinding         string     `json:"instance_binding,omitempty"`
 	IssuedAt                time.Time  `json:"issued_at"`
 	Supersedes              []string   `json:"supersedes,omitempty"`
+	// Connection is the license's mode towards the Control Center
+	// (ADR-0162); absent from the licenses issued before it existed.
+	Connection Connection `json:"connection,omitempty"`
 }
 
 var idPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
@@ -195,6 +198,15 @@ func (p *Payload) Validate() error {
 		}
 	default:
 		return invalid("edition %q", p.Edition)
+	}
+	switch p.Connection {
+	case ConnectionUnset:
+	case ConnectionConnected, ConnectionIsolated:
+		if p.Edition != EditionBasic && p.Edition != EditionStandard && p.Edition != EditionUltimate {
+			return invalid("connection on %s", p.Edition)
+		}
+	default:
+		return invalid("connection %q", p.Connection)
 	}
 	seen := map[string]bool{}
 	for _, m := range p.Modules {

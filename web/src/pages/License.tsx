@@ -90,6 +90,22 @@ function Status({ st }: { st: LicenseState }) {
           </div>
         </>
       )}
+      {st.contact && (
+        <div className="set">
+          <span className="d">{t('license.contact')}</span>
+          <span className={st.contact.overdue ? 'bad' : ''}>
+            {st.contact.mode === 'isolated' ? (
+              t('license.contactIsolated')
+            ) : (
+              <>
+                {st.contact.last_at ? t('license.contactLast', { at: fmt.dateTime(st.contact.last_at) }) : t('license.contactNever')}
+                {st.contact.closes_at && <> · {t(st.contact.replaced_at ? 'license.contactReplaced' : 'license.contactCloses', { at: fmt.dateTime(st.contact.closes_at) })}</>}
+              </>
+            )}
+          </span>
+        </div>
+      )}
+      {st.contact?.reporting_off && <p className="bad">{t('license.contactOff')}</p>}
       <div className="set">
         <span className="d">{t('license.seats')}</span>
         <span className={st.seats.overage_since ? 'bad' : ''}>

@@ -160,3 +160,44 @@ func TestSecretBoundToItsUse(t *testing.T) {
 		t.Fatalf("foreign ciphertext: %v", err)
 	}
 }
+
+// The shared secret serves only the servers it was typed for: another
+// server asks for it again, any other setting keeps it.
+func TestSecretStaysWithItsServers(t *testing.T) {
+	db := storetest.Migrated(t)
+	ctx := t.Context()
+	s := New(db, &fakeSeal{})
+	admin, err := iam.New(db).CreateMember(ctx, store.SystemOrgID, iam.UserCreate{Username: "admin", DisplayName: "Admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Set(ctx, update("r1.corp", "r2.corp"), admin); err != nil {
+		t.Fatal(err)
+	}
+	keep := func(servers ...string) Update {
+		u := update(servers...)
+		u.Secret = nil
+		return u
+	}
+	for _, servers := range [][]string{{"other.corp"}, {"r1.corp", "r2.corp", "r3.corp"}, {"r1.corp:1645"}} {
+		if _, err := s.Set(ctx, keep(servers...), admin); !errors.Is(err, ErrSecretRequired) {
+			t.Errorf("%v without the secret: %v", servers, err)
+		}
+	}
+	off := keep("other.corp")
+	off.Enabled = false
+	if _, err := s.Set(ctx, off, admin); !errors.Is(err, ErrSecretRequired) {
+		t.Errorf("turned off with another server: %v", err)
+	}
+	u := keep("r2.corp:1812", "r1.corp")
+	u.TimeoutSeconds, u.NASIdentifier = 3, "other"
+	if st, err := s.Set(ctx, u, admin); err != nil || !st.HasSecret {
+		t.Fatalf("same servers: %+v %v", st, err)
+	}
+	if st, err := s.Set(ctx, keep("r1.corp"), admin); err != nil || !st.HasSecret {
+		t.Fatalf("one server less: %+v %v", st, err)
+	}
+	if st, err := s.Set(ctx, update("other.corp"), admin); err != nil || st.Servers[0] != "other.corp:1812" {
+		t.Fatalf("typed again: %+v %v", st, err)
+	}
+}

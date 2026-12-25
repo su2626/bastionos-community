@@ -3,6 +3,8 @@
 - Status: Accepted (asked for by the product owner, 2026-12-16; the design
   left to the team)
 - Date: 2026-12-16
+- Amended by: [ADR-0162](0162-daily-contact-and-automatic-revocation.md)
+  (the answer to a connected license is signed and has effects)
 - Related: [ADR-0098](0098-community-core-and-enterprise-build.md)
   (editions, asset caps, the license as the credential towards the
   Control Center), [ADR-0107](0107-newer-release-in-the-console.md)

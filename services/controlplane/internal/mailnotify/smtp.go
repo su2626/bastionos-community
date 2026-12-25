@@ -56,6 +56,9 @@ var (
 	// ErrInvalidSettings is a value out of bounds, or settings that cannot
 	// be turned on.
 	ErrInvalidSettings = errors.New("mailnotify: invalid settings")
+	// ErrPasswordRequired: the relay or its user changes, and the stored
+	// password was typed for the previous one.
+	ErrPasswordRequired = errors.New("mailnotify: the password must be typed again")
 	// ErrUnavailable: the password cannot be sealed or opened.
 	ErrUnavailable = errors.New("mailnotify: the secret sealer is unavailable")
 	// ErrNotConfigured: no relay is set up.
@@ -91,7 +94,9 @@ type Settings struct {
 }
 
 // Update is a change of the settings. A nil Password keeps the stored
-// one; an empty one removes it.
+// one, which serves only the relay and the user it was typed for: with
+// another host, port, security or user name it must be given again. An
+// empty one removes it, and so does an empty Username.
 type Update struct {
 	Enabled     bool
 	Host        string
@@ -210,6 +215,12 @@ func settingsTx(ctx context.Context, tx pgx.Tx, lock bool) (Settings, error) {
 	return out, nil
 }
 
+// sameRelay reports whether u signs in to the relay of st as the same
+// user.
+func (st Settings) sameRelay(u Update) bool {
+	return st.Host == u.Host && st.Port == u.Port && st.Security == u.Security && st.Username == u.Username
+}
+
 // SetSettings changes the settings; by is the administrator. The change is
 // audited with the names of the fields changed, never the password.
 func (s *Service) SetSettings(ctx context.Context, u Update, by iam.User) (Settings, error) {
@@ -217,7 +228,7 @@ func (s *Service) SetSettings(ctx context.Context, u Update, by iam.User) (Setti
 		return Settings{}, err
 	}
 	var sealed *string
-	if u.Password != nil && *u.Password != "" {
+	if u.Username != "" && u.Password != nil && *u.Password != "" {
 		if s.seal == nil {
 			return Settings{}, ErrUnavailable
 		}
@@ -233,16 +244,16 @@ func (s *Service) SetSettings(ctx context.Context, u Update, by iam.User) (Setti
 		if err != nil {
 			return err
 		}
-		ct := &prev.ciphertext
-		if !prev.HasPassword {
-			ct = nil
-		}
+		var ct *string
 		switch {
-		case u.Password == nil:
-		case *u.Password == "":
-			ct = nil
-		default:
+		case u.Username == "":
+			// No sign-in to the relay: no password to keep.
+		case u.Password != nil:
 			ct = sealed
+		case prev.HasPassword && !prev.sameRelay(u):
+			return ErrPasswordRequired
+		case prev.HasPassword:
+			ct = &prev.ciphertext
 		}
 		if u.Username != "" && ct == nil {
 			return ErrInvalidSettings // a user name needs its password
@@ -258,7 +269,7 @@ func (s *Service) SetSettings(ctx context.Context, u Update, by iam.User) (Setti
 		add("port", prev.Port != u.Port)
 		add("security", prev.Security != u.Security)
 		add("username", prev.Username != u.Username)
-		add("password", u.Password != nil && (*u.Password != "" || prev.HasPassword))
+		add("password", sealed != nil || prev.HasPassword != (ct != nil))
 		add("from_address", prev.FromAddress != u.FromAddress)
 		add("from_name", prev.FromName != u.FromName)
 		add("language", prev.Language != u.Language)

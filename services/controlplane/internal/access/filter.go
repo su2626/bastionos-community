@@ -146,7 +146,7 @@ func (f Filter) Uses(attr string) bool {
 // always matches.
 func (f Filter) Match(a Attrs) bool {
 	for _, c := range f {
-		if !c.match(a[c.Attr]) {
+		if !c.Match(a[c.Attr]) {
 			return false
 		}
 	}
@@ -167,7 +167,8 @@ func compiled(p string) *regexp.Regexp {
 	return r
 }
 
-func (c Condition) match(have []string) bool {
+// Match reports whether the values of the attribute meet c.
+func (c Condition) Match(have []string) bool {
 	if c.Op == OpNotEquals {
 		return !slices.ContainsFunc(have, func(h string) bool {
 			return slices.ContainsFunc(c.Values, func(v string) bool { return strings.EqualFold(h, v) })

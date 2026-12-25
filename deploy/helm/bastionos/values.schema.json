@@ -473,6 +473,14 @@
             "controlCenter": {"type": "string", "pattern": "^(https://[^\\s]+)?$"}
           }
         },
+        "outbound": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "proxy": {"type": "string", "pattern": "^(https?://[^\\s/?#@]+/?)?$"},
+            "caConfigMap": {"type": "string"}
+          }
+        },
         "trustedProxies": {
           "type": "array",
           "items": {

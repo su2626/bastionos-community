@@ -152,11 +152,15 @@ func (s *Store) stateWith(r row, used, assets int, now time.Time) State {
 		} else {
 			st.Status, st.Edition = string(v.Status), v.Payload.Edition
 			st.License = inspection(reg, v)
+			st.Contact = r.contact(reg, v, now)
 		}
 	}
 	st.Seats, st.Modules, st.Limited = evaluate(v, used, r.overageSince, now)
 	if st.Status == StatusInvalid {
 		st.Limited = LimitInvalid
+	}
+	if st.Limited == "" && st.Contact.Limit != "" {
+		st.Modules, st.Limited = []string{}, st.Contact.Limit
 	}
 	if r.clockSeenAt != nil && now.Before(r.clockSeenAt.Add(-ClockTolerance)) {
 		st.ClockBehind = true
@@ -213,6 +217,7 @@ func inspection(reg *license.TrustRegistry, v *license.Verified) *license.Inspec
 		NotAfter:             p.NotAfter,
 		GraceUntil:           p.NotAfter.Add(time.Duration(p.GraceDays) * 24 * time.Hour),
 		InstanceBinding:      p.InstanceBinding,
+		Connection:           p.Connection,
 	}
 }
 
@@ -220,11 +225,13 @@ func inspection(reg *license.TrustRegistry, v *license.Verified) *license.Inspec
 // makes it the installation's license. A seat overage under way keeps its
 // start: the next State ends it only if the seats now suffice. An expired license, one bound to
 // another installation, or an older registry than one already accepted is
-// refused with a *RefusedError. The import is audited.
+// refused with a *RefusedError; with a license in place, a newer registry
+// that came with it is kept all the same. The import is audited.
 //
 // licenseDoc may be the file a license is delivered in, which carries a
 // registry too (control center ADR-0011): its registry is used unless
-// registryDoc is given. Both are verified as if imported apart.
+// registryDoc is given. Both are verified as if imported apart. It may also
+// be a grace extension for the stored license (ADR-0162).
 func (s *Store) Import(ctx context.Context, by uuid.UUID, licenseDoc, registryDoc []byte) (State, error) {
 	if lic, reg, ok := license.SplitBundle(licenseDoc); ok {
 		licenseDoc = lic
@@ -232,39 +239,79 @@ func (s *Store) Import(ctx context.Context, by uuid.UUID, licenseDoc, registryDo
 			registryDoc = reg
 		}
 	}
+	if license.IsExtension(licenseDoc) {
+		err := s.importExtension(ctx, licenseDoc, registryDoc)
+		s.forget()
+		if err != nil {
+			return State{}, err
+		}
+		return s.State(ctx)
+	}
 	now := s.now()
+	var refusal *RefusedError
 	err := s.db.InOrg(ctx, store.SystemOrgID, func(tx pgx.Tx) error {
 		r, err := scanRow(tx.QueryRow(ctx, `SELECT `+rowColumns+` FROM installation_license WHERE id = 1 FOR UPDATE`))
 		if err != nil {
 			return err
 		}
+		stored := r
+		_, current, _ := s.verify(r, now)
 		if registryDoc != nil {
 			r.registry = registryDoc
 		}
 		r.license = licenseDoc
 		reg, v, why := s.verify(r, now)
+		refuse := func(why string) error {
+			refusal = &RefusedError{Reason: why}
+			return s.keepRegistry(ctx, tx, stored, registryDoc, reg, current, now)
+		}
 		if v == nil {
-			return &RefusedError{Reason: why}
+			return refuse(why)
+		}
+		// The stored license may have been imported by a release that did
+		// not record what it replaces.
+		if current != nil {
+			if err := markReplaced(ctx, tx, current.Payload); err != nil {
+				return err
+			}
+		}
+		// What is known of the license from an earlier import, a
+		// revocation maybe.
+		r.answer, r.extension = nil, nil
+		var replaced *time.Time
+		if err := tx.QueryRow(ctx, `SELECT answer, extension, replaced_at FROM license_contacts WHERE license_id = $1`,
+			v.Payload.LicenseID).Scan(&r.answer, &r.extension, &replaced); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		reg, v, why = s.verify(r, now)
+		if v == nil {
+			return refuse(why)
 		}
 		if v.Status == license.StatusExpired {
-			return &RefusedError{Reason: ReasonExpired}
+			return refuse(ReasonExpired)
+		}
+		if replaced != nil && !now.Before(*replaced) {
+			return refuse(ReasonReplaced)
 		}
 		if v.Payload.IssuedAt.After(now.Add(ClockTolerance)) {
-			return &RefusedError{Reason: ReasonIssuedInFuture}
+			return refuse(ReasonIssuedInFuture)
 		}
 		version := max(int64(min(reg.Version, uint64(1<<62))), r.registryVersion) //nolint:gosec // bounded above
 		if _, err := tx.Exec(ctx, `UPDATE installation_license SET license = $1, registry = $2, registry_version = $3,
-				imported_at = $4, imported_by = $5, updated_at = $4 WHERE id = 1`,
-			r.license, r.registry, version, now, importer(by)); err != nil {
+				imported_at = $4, imported_by = $5, updated_at = $4, license_id = $6 WHERE id = 1`,
+			r.license, r.registry, version, now, importer(by), v.Payload.LicenseID); err != nil {
 			return err
 		}
 		p := v.Payload
+		if err := markReplaced(ctx, tx, p); err != nil {
+			return err
+		}
 		return audit.Append(ctx, tx, audit.Event{
 			Schema: audit.AdminChange, Org: store.SystemOrgID, Outcome: audit.Success,
 			Target: map[string]string{"license_id": p.LicenseID},
 			Data: audit.Change("license", "import", p.LicenseID, map[string]any{
 				"edition": string(p.Edition), "max_assets": p.MaxAssets, "modules": p.Modules, "total_privileged_users": p.TotalPrivilegedUsers,
-				"not_after": p.NotAfter.UTC().Format(time.RFC3339), "registry_version": reg.Version, "kid": v.Kid,
+				"not_after": p.NotAfter.UTC().Format(time.RFC3339), "registry_version": reg.Version, "kid": v.Kid, "connection": string(p.Connection),
 			}),
 		})
 	})
@@ -272,7 +319,37 @@ func (s *Store) Import(ctx context.Context, by uuid.UUID, licenseDoc, registryDo
 	if err != nil {
 		return State{}, err
 	}
+	if refusal != nil {
+		return State{}, refusal
+	}
 	return s.State(ctx)
+}
+
+// keepRegistry stores the registry that came with a refused license when a
+// license is in place and it is newer than the stored one: it is signed by the root on its own, and may
+// revoke the license in place, whose revocation is then audited.
+func (s *Store) keepRegistry(ctx context.Context, tx pgx.Tx, stored row, doc []byte, reg *license.TrustRegistry, current *license.Verified, now time.Time) error {
+	version := int64(0)
+	if reg != nil {
+		version = int64(min(reg.Version, uint64(1<<62))) //nolint:gosec // bounded
+	}
+	if doc == nil || current == nil || version <= stored.registryVersion {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `UPDATE installation_license SET registry = $1, registry_version = $2, updated_at = $3 WHERE id = 1`,
+		doc, version, now); err != nil {
+		return err
+	}
+	stored.registry, stored.registryVersion = doc, version
+	if _, _, why := s.verify(stored, now); why != ReasonRevoked {
+		return nil
+	}
+	id := current.Payload.LicenseID
+	return audit.Append(ctx, tx, audit.Event{
+		Schema: audit.AdminChange, Org: store.SystemOrgID, Outcome: audit.Success,
+		Target: map[string]string{"license_id": id},
+		Data:   audit.Change("license", "revoke", id, map[string]any{"registry_version": version}),
+	})
 }
 
 // importer is the user who imported, NULL for "license import" on the
@@ -301,8 +378,11 @@ func (s *Store) Remove(ctx context.Context) (State, error) {
 		id := "unknown"
 		if _, v, _ := s.verify(r, s.now()); v != nil {
 			id = v.Payload.LicenseID
+			if err := markReplaced(ctx, tx, v.Payload); err != nil {
+				return err
+			}
 		}
-		if _, err := tx.Exec(ctx, `UPDATE installation_license SET license = NULL, imported_at = NULL, imported_by = NULL,
+		if _, err := tx.Exec(ctx, `UPDATE installation_license SET license = NULL, license_id = NULL, imported_at = NULL, imported_by = NULL,
 				updated_at = now() WHERE id = 1`); err != nil {
 			return err
 		}

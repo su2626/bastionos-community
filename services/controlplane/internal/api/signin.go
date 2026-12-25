@@ -24,6 +24,7 @@ import (
 // list of what to review and of one's own sign-ins need no permission.
 
 const invalidSignInRule = "A rule needs a name, an action, every user or at least one user or group (at most 100 each), " +
+	"the organizations of a group named in a filter, " +
 	"known clients, valid networks, an IANA time zone, schedule windows with start before end, a priority of 1 to 1000; " +
 	"a review rule names 1 to 50 reviewers and waits 1 to 30 minutes, the others name none."
 
@@ -85,7 +86,7 @@ func toAPISchedule(ws []access.Window) []apigen.ScheduleWindow {
 func fromAPISignInRule(b apigen.SignInRuleInput) (signin.Input, bool) {
 	in := signin.Input{Name: b.Name, Description: deref(b.Description), Priority: deref(b.Priority), AllUsers: deref(b.AllUsers),
 		Users: ids(b.Users), Groups: ids(b.Groups), SourceCIDRs: deref(b.SourceCidrs), TimeZone: deref(b.TimeZone),
-		UserFilter: fromAPIFilter(b.UserFilter), SourceRanges: deref(b.SourceRanges),
+		UserFilter: fromAPISignInFilter(b.UserFilter), SourceRanges: deref(b.SourceRanges),
 		Action: string(b.Action), Reviewers: ids(b.Reviewers), ReviewMinutes: deref(b.ReviewMinutes)}
 	if b.Status != nil {
 		in.Status = string(*b.Status)
@@ -100,8 +101,31 @@ func fromAPISignInRule(b apigen.SignInRuleInput) (signin.Input, bool) {
 	return in, true
 }
 
-// signInNames resolves the users and groups of rules for display.
+func fromAPISignInFilter(f *apigen.SignInFilter) signin.Filter {
+	out := signin.Filter{}
+	for _, c := range deref(f) {
+		out = append(out, signin.Condition{Condition: access.Condition{Attr: string(c.Attr), Op: string(c.Op), Values: c.Values},
+			Organizations: ids(c.Organizations)})
+	}
+	return out
+}
+
+func toAPISignInFilter(f signin.Filter) apigen.SignInFilter {
+	out := make(apigen.SignInFilter, 0, len(f))
+	for _, c := range f {
+		item := apigen.SignInCondition{Attr: apigen.SignInConditionAttr(c.Attr), Op: apigen.SignInConditionOp(c.Op), Values: c.Values}
+		if c.Attr == access.AttrGroup {
+			item.Organizations = &c.Organizations
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+// signInNames resolves the users, groups and organizations of rules for
+// display.
 type signInNames struct {
+	orgs   map[uuid.UUID]string
 	users  map[uuid.UUID]iam.User
 	groups map[uuid.UUID]signin.GroupName
 }
@@ -109,7 +133,9 @@ type signInNames struct {
 func (s *Server) signInNames(ctx context.Context, rules []signin.Rule) (signInNames, error) {
 	out := signInNames{users: map[uuid.UUID]iam.User{}}
 	var groups []uuid.UUID
+	filtered := false
 	for _, r := range rules {
+		filtered = filtered || len(r.UserFilter.Organizations()) > 0
 		for _, id := range append(append([]uuid.UUID{}, r.Users...), r.Reviewers...) {
 			if _, ok := out.users[id]; ok {
 				continue
@@ -125,6 +151,11 @@ func (s *Server) signInNames(ctx context.Context, rules []signin.Rule) (signInNa
 		groups = append(groups, r.Groups...)
 	}
 	var err error
+	if filtered {
+		if out.orgs, err = s.SignIn.OrganizationNames(ctx); err != nil {
+			return out, err
+		}
+	}
 	out.groups, err = s.SignIn.GroupNames(ctx, groups)
 	return out, err
 }
@@ -144,7 +175,11 @@ func toAPISignInRule(r signin.Rule, n signInNames) apigen.SignInRule {
 		Clients: []apigen.SignInClient{}, SourceCidrs: cidrStrings(r.SourceCIDRs), TimeZone: r.TimeZone, Schedule: toAPISchedule(r.Schedule),
 		Action: apigen.SignInRuleAction(r.Action), Reviewers: []apigen.SignInRuleUser{}, ReviewMinutes: r.ReviewMinutes,
 		Version: r.Version, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
-		UserFilter: toAPIFilter(r.UserFilter), SourceRanges: access.RangeStrings(r.SourceRanges)}
+		UserFilter: toAPISignInFilter(r.UserFilter), FilterOrganizations: []apigen.SignInFilterOrganization{}, ToConfirm: r.UserFilter.ToConfirm(),
+		SourceRanges: access.RangeStrings(r.SourceRanges)}
+	for _, id := range r.UserFilter.Organizations() {
+		out.FilterOrganizations = append(out.FilterOrganizations, apigen.SignInFilterOrganization{Id: id, Name: n.orgs[id]})
+	}
 	for _, id := range r.Users {
 		out.Users = append(out.Users, n.user(id))
 	}

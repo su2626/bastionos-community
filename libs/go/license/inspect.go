@@ -34,6 +34,9 @@ type Inspection struct {
 	NotAfter             time.Time `json:"not_after"`
 	GraceUntil           time.Time `json:"grace_until"`
 	InstanceBinding      string    `json:"instance_binding,omitempty"`
+	// Connection is connected or isolated, absent from an older license
+	// (ADR-0162).
+	Connection Connection `json:"connection,omitempty"`
 }
 
 // Inspect verifies a trust registry, then a license against it, at time
@@ -70,6 +73,7 @@ func Inspect(registryDoc, licenseDoc []byte, root ed25519.PublicKey, minVersion 
 		NotAfter:             p.NotAfter,
 		GraceUntil:           p.NotAfter.Add(time.Duration(p.GraceDays) * 24 * time.Hour),
 		InstanceBinding:      p.InstanceBinding,
+		Connection:           p.Connection,
 	}
 	if out.Modules == nil {
 		out.Modules = []string{}

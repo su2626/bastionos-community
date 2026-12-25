@@ -212,7 +212,8 @@ paths:
         issued by the control center, as text. The license is refused with
         `422 LICENSE_REFUSED` (the `reason` says why) when it does not
         verify, has expired, is bound to another installation, or comes with
-        a trust registry older than one already accepted. Audited.
+        a trust registry older than one already accepted. `license` may also
+        be a grace extension for the stored license (ADR-0162). Audited.
       x-bastionos-status: implemented
       requestBody:
         required: true
@@ -1268,7 +1269,9 @@ paths:
       description: |
         Needs `installation:audit-export:write`. Delivery goes on from the
         same events, wherever it now sends them. Disabled, a destination
-        receives nothing and keeps its place.
+        receives nothing and keeps its place. Another kind, endpoint,
+        authentication or user name removes the secret: the events wait
+        until it is stored again.
       x-bastionos-status: implemented
       requestBody:
         required: true
@@ -1436,7 +1439,9 @@ paths:
       description: |
         Needs `installation:alerts:write`. Fields left out keep their value;
         `recipients` replaces the whole list (a recipient without `id` is
-        new). Changing the provider's kind destroys its secret. Only events
+        new). Changing the provider's kind, account, address,
+        authentication or user name destroys its secret, to store again.
+        Only events
         recorded after the alerts were first switched on are ever sent.
         Audited. Setting `status: disabled` alone is allowed whatever the
         license.
@@ -3077,6 +3082,7 @@ paths:
         Enterprise Basic: while the license does not open RADIUS, turning
         it on is refused (`403 EDITION_REQUIRED`) and turning it off is
         the only change made; the second factor stays asked until then.
+        Naming a server that was not listed needs `secret` again (`400`).
       x-bastionos-status: implemented
       requestBody:
         required: true
@@ -3191,8 +3197,10 @@ paths:
         always encrypted: STARTTLS required (`starttls`, usually port 587)
         or TLS from the start (`tls`, usually 465), and the relay's
         certificate checked. `password` left out keeps the stored one, an
-        empty one removes it; it is sealed like the second factors. A user
-        name needs a password. Audited
+        empty one removes it, and so does an empty user name; it is sealed
+        like the second factors. A user name needs a password, given again
+        when the host, the port, the security or the user name changes.
+        Audited
         (`bastionos.audit.installation.smtp_changed/v1`).
       x-bastionos-status: implemented
       requestBody:
@@ -7533,7 +7541,9 @@ paths:
       description: |
         Needs `directories:write`, or `installation:organizations:write`. A
         disabled directory is not synchronized; its users and groups stay as
-        they are.
+        they are. Another server, StartTLS or read account removes the bind
+        password (`has_bind_secret` turns false): nothing is read until it
+        is stored again. Any other change keeps it.
       x-bastionos-status: implemented
       requestBody:
         required: true
@@ -7841,6 +7851,7 @@ paths:
       summary: Change, disable or re-enable an identity provider
       description: |
         Needs `identity_providers:write`, or `installation:organizations:write`. A disabled provider lets no one in.
+        Another issuer or client ID removes the client secret, to store again.
       x-bastionos-status: implemented
       requestBody:
         required: true
@@ -8613,8 +8624,9 @@ paths:
       summary: Replace a notification channel
       description: |
         Needs `access_requests:configure`. Without `secret` the stored one
-        is kept; an empty `secret` removes an optional one. The kind never
-        changes.
+        is kept; an empty `secret` removes an optional one. Another webhook
+        address, or another SMTP server, port, security or user, needs it
+        again (`400`). The kind never changes.
       x-bastionos-status: implemented
       requestBody:
         required: true
@@ -10862,7 +10874,7 @@ components:
           properties:
             reason:
               type: string
-              enum: [malformed, bad_signature, untrusted_root, registry_rollback, unknown_key, key_window, revoked, invalid_payload, expired, instance_mismatch, no_registry, invalid_registry, issued_in_future]
+              enum: [malformed, bad_signature, untrusted_root, registry_rollback, unknown_key, key_window, revoked, invalid_payload, expired, instance_mismatch, no_registry, invalid_registry, issued_in_future, extension_mismatch, replaced]
     LicenseState:
       type: object
       required: [installation_id, status, edition, tier, features, registry_version, modules, seats, assets, clock_behind]
@@ -10907,10 +10919,43 @@ components:
           description: Premium modules entitled now; empty when `limited`.
         limited:
           type: string
-          enum: [no_license, invalid, not_yet_valid, expired, seat_overage, clock_rollback]
+          enum: [no_license, invalid, not_yet_valid, expired, seat_overage, clock_rollback, no_contact, replaced]
           description: Why premium modules are refused now; absent when they are not. Core features never are.
         seats:
           $ref: "#/components/schemas/LicenseSeats"
+        contact:
+          $ref: "#/components/schemas/LicenseContact"
+    LicenseContact:
+      type: object
+      description: The license's mode towards the Control Center (ADR-0162); absent for a license issued before it existed.
+      required: [mode, overdue, reporting_off]
+      properties:
+        mode:
+          type: string
+          enum: [connected, isolated]
+          description: "`connected`: daily contact, the Enterprise functions close after 14 days without one; `isolated`: no contact, nothing closes for it."
+        last_at:
+          type: string
+          format: date-time
+          description: Last signed answer of the Control Center.
+        closes_at:
+          type: string
+          format: date-time
+          description: When the Enterprise functions close without another contact.
+        extended_until:
+          type: string
+          format: date-time
+          description: End of the grace extension imported.
+        replaced_at:
+          type: string
+          format: date-time
+          description: Start of the newer license that replaces this one; the Enterprise functions close 14 days after it unless the new license is imported.
+        overdue:
+          type: boolean
+          description: No contact for two days or more.
+        reporting_off:
+          type: boolean
+          description: The daily contact is turned off by the configuration (`BASTION_USAGE_REPORT` or `BASTION_UPDATE_CHECK`) although the license needs it.
     LicenseDetails:
       type: object
       required: [license_id, customer_id, edition, tier, max_assets, features, kid, modules, total_privileged_users, not_before, not_after, grace_until]
@@ -11415,7 +11460,10 @@ components:
           type: string
           maxLength: 512
           writeOnly: true
-          description: Left out, the stored one is kept; empty, it is removed.
+          description: |
+            Left out, the stored one is kept, unless the host, the port, the
+            security or the user name changes: it must then be given again.
+            Empty, it is removed.
         from_address: {type: string, maxLength: 254}
         from_name: {type: string, maxLength: 64}
         language: {type: string, enum: [fr, en]}
@@ -11538,7 +11586,7 @@ components:
           minLength: 16
           maxLength: 128
           writeOnly: true
-          description: The shared secret; left out, the stored one is kept.
+          description: The shared secret; left out, the stored one is kept, with its servers only.
         nas_identifier: {type: string, minLength: 1, maxLength: 64}
         timeout_seconds: {type: integer, minimum: 1, maximum: 30}
         user_attribute: {$ref: "#/components/schemas/RadiusUserAttribute"}
@@ -17694,6 +17742,45 @@ components:
       enum: [console, ssh]
       description: "`console`: the web console and single sign-on; `ssh`: an SSH client through the gateway."
 
+    SignInCondition:
+      type: object
+      additionalProperties: false
+      required: [attr, op, values]
+      properties:
+        attr:
+          type: string
+          enum: [username, display_name, email, group]
+          description: "`group`: the name of one of the user's groups, in `organizations`."
+        op:
+          type: string
+          enum: [equals, not_equals, contains, starts_with, ends_with, regex]
+        values:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items: {type: string, minLength: 1, maxLength: 256}
+        organizations:
+          type: array
+          description: |
+            For `group`, 1 to 100 organizations: only their groups count, as
+            a name may exist in several. None for the other attributes.
+          maxItems: 100
+          uniqueItems: true
+          items: {$ref: "#/components/schemas/UUID"}
+
+    SignInFilter:
+      type: array
+      description: Conditions on the user that must all hold; empty or absent for none.
+      maxItems: 10
+      items: {$ref: "#/components/schemas/SignInCondition"}
+
+    SignInFilterOrganization:
+      type: object
+      required: [id, name]
+      properties:
+        id: {$ref: "#/components/schemas/UUID"}
+        name: {type: string}
+
     SignInRuleInput:
       type: object
       additionalProperties: false
@@ -17710,7 +17797,7 @@ components:
         all_users:
           type: boolean
           description: Every user; `users`, `groups` and `user_filter` must then be empty.
-        user_filter: {$ref: "#/components/schemas/AttributeFilter"}
+        user_filter: {$ref: "#/components/schemas/SignInFilter"}
         users:
           type: array
           maxItems: 100
@@ -17778,7 +17865,7 @@ components:
 
     SignInRule:
       type: object
-      required: [id, name, description, status, priority, all_users, user_filter, users, groups, clients, source_cidrs, source_ranges,
+      required: [id, name, description, status, priority, all_users, user_filter, filter_organizations, to_confirm, users, groups, clients, source_cidrs, source_ranges,
         time_zone, schedule, action, reviewers, review_minutes, version, created_at, updated_at]
       properties:
         id: {$ref: "#/components/schemas/UUID"}
@@ -17787,7 +17874,17 @@ components:
         status: {$ref: "#/components/schemas/OrganizationStatus"}
         priority: {type: integer}
         all_users: {type: boolean}
-        user_filter: {$ref: "#/components/schemas/AttributeFilter"}
+        user_filter: {$ref: "#/components/schemas/SignInFilter"}
+        filter_organizations:
+          type: array
+          description: The organizations named in `user_filter`, for display.
+          items: {$ref: "#/components/schemas/SignInFilterOrganization"}
+        to_confirm:
+          type: boolean
+          description: |
+            The rule comes from a version where a condition on a group had
+            no organization, and more than one, none, or a pattern fits.
+            It decides as before; saving it settles the organizations.
         users:
           type: array
           items: {$ref: "#/components/schemas/SignInRuleUser"}

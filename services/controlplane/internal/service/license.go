@@ -282,6 +282,15 @@ func runLicenseImport(ctx context.Context, env app.CommandEnv, stdin io.Reader, 
 		env.Logger.Error("license import", "error", err.Error())
 		return 1
 	}
+	if license.IsExtension([]byte(shown)) {
+		// A grace extension (ADR-0162): show the license it extends.
+		doc, err := licensing.New(db).Document(ctx)
+		if err != nil {
+			env.Logger.Error("license", "error", err.Error())
+			return 1
+		}
+		shown = string(doc)
+	}
 	return writeJSON(env.Stdout, licenseShown{InstallationID: st.InstallationID.String(), Status: st.Status, Tier: string(st.Tier),
 		Modules: shownModules(st), License: shown})
 }

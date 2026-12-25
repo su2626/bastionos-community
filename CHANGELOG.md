@@ -10,6 +10,77 @@ How to cut a version: [docs/deployment/RELEASING.md](docs/deployment/RELEASING.m
 
 ## [Unreleased]
 
+## [1.6.5] - 2026-12-25
+
+Connected and isolated licenses, internal certificates that last, and
+corrections of sign-in rules and stored secrets. Upgrade with `sudo
+bastionos upgrade 1.6.5` (database migrations 0110 and 0111, applied by the
+upgrade).
+
+After the upgrade:
+
+- **Internal certificates.** They now last ten years, and the upgrade renews
+  those of earlier versions, which lasted one year: nothing to do on a
+  single host. In high availability with everything included, copy them once
+  from the first host to the two others
+  ([HA-TWO-HOSTS.md](docs/deployment/HA-TWO-HOSTS.md#certificates)).
+- **Sign-in rules to confirm.** Open Console > Identities > Sign-in rules.
+  A rule marked "organization to confirm" chooses its users by the name of a
+  group that several organizations, or none, have. Edit it, check the
+  organizations next to the group, and save: the mark goes away. Until then
+  the rule decides as before. In high availability, change no sign-in rule
+  before every host runs 1.6.5.
+- **Scripts.** A script that changes the destination of a stored secret must
+  send the secret too, and one that writes a sign-in rule with a condition
+  on `group` must name its `organizations`.
+
+### Added
+- Connected and isolated Enterprise licenses (ADR-0162, migrations
+  0110 and 0111).
+  With a connected license, the answer to the daily report is signed by the
+  Control Center: a revocation applies at once, and after 14 days without
+  an answer the Enterprise functions close as at the end of a license,
+  until the next contact. The console warns the administrators after two
+  days and gives the date. An isolated license makes no contact and never
+  closes for it. A license that a newer one replaces stops 14 days after the
+  new one starts, and is refused once the new one is imported. A signed file
+  extends the 14 days when the Control Center
+  cannot be reached. Licenses already issued are unchanged; open sessions,
+  data, audit, the core and local administrators are never touched.
+- `BASTION_OUTBOUND_PROXY` and `BASTION_OUTBOUND_CA_FILE` (Helm:
+  `controlplane.outbound`): the daily contact, the check for a newer release
+  and the download of the Enterprise archive through an HTTP proxy.
+
+### Fixed
+- The internal certificates were made for one year and never renewed: an
+  installation would have stopped a year after it was installed. They now
+  last ten years, and `bastionos upgrade` and `bastionos apply` renew those
+  of earlier versions without a stop. High availability: see
+  [HA-TWO-HOSTS.md](docs/deployment/HA-TWO-HOSTS.md#certificates).
+- `bastionos upgrade` could end with "the stack did not become healthy" when
+  PostgreSQL was restarted before the control plane, whose instance lease
+  then lasted a minute; the same after the control plane was killed.
+- A license imported with `controlplane license import` waited for up to a
+  day for its first contact with the Control Center.
+- High availability with everything included: once the three machines were
+  upgraded, the "versions" check stayed red, the witness being shown with
+  the version it had joined with. The witness now announces its own.
+- `bastionos upgrade` warned that HTTPS did not answer while the console
+  was still starting: it now waits up to a minute.
+- Sign-in rules: a condition on a group names the organization of the
+  group. Existing rules are bound to the organizations that have a group of
+  this name and decide as before; those with several or none are marked
+  "organization to confirm" in Console > Identities > Sign-in rules. The
+  API asks for `organizations` in a condition on `group`.
+- A stored secret now belongs to the server and the account it was typed
+  for: changing them asks for it again, and nothing is sent, tested or
+  synchronized until then. Other settings keep it. This covers the SMTP
+  relay, LDAP and Active Directory, RADIUS, the audit export, the SMS
+  gateway, OpenID Connect providers and the channels of Access Workflow.
+  A script that changes a destination must send its secret too.
+- An LDAP or Active Directory server on a link-local, unspecified or
+  multicast address is refused; private addresses and the loopback stay.
+
 ## [1.6.4] - 2026-12-24
 
 Corrections of high availability with everything included. Upgrade with

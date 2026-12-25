@@ -358,7 +358,12 @@ function SettingsTab({ p, write }: { p: IdentityProvider; write: boolean }) {
           locked={update.isPending}
           submitLabel={t('common.save')}
           onCancel={() => { setEditing(false); update.reset(); }}
-          onSubmit={(f) => { update.mutate({ id: p.id, body: updateBody(f) }, { onSuccess: () => { setEditing(false); } }); }}
+          onSubmit={(f) => {
+            update.mutate({ id: p.id, body: updateBody(f) }, {
+              // Another provider or client: its secret is asked at once.
+              onSuccess: (d) => { setEditing(false); if (p.has_client_secret && !d.has_client_secret) { setSaved(false); setValue(''); } },
+            });
+          }}
         />
         {update.isError && <ErrorLine error={update.error} />}
       </div>
@@ -434,6 +439,7 @@ function SettingsTab({ p, write }: { p: IdentityProvider; write: boolean }) {
                 secret.mutate({ id: p.id, secret: value }, { onSuccess: () => { setValue(null); setSaved(true); } });
               }}
             >
+              {update.isSuccess && !p.has_client_secret && <p className="full callout">{t('common.secretAgain')}</p>}
               <label htmlFor="idp-newsecret" className="d">{t('idp.clientSecret')}</label>
               <input id="idp-newsecret" className="box" type="password" autoComplete="new-password" required autoFocus maxLength={1024} value={value} onChange={(e) => { setValue(e.target.value); }} />
               <div className="full actions">

@@ -14,8 +14,4 @@ services:
     command: ["-config.file=/etc/loki/local-config.yaml"]
     ports:
       - "127.0.0.1:${BASTION_LOKI_PORT:-3100}:3100"
-    healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3100/ready"]
-      interval: 5s
-      timeout: 3s
-      retries: 30
+    # The image has neither a shell nor wget: audit-drills.sh waits for /ready.

@@ -71,6 +71,12 @@ const (
 	// LimitClock: the clock is more than ClockTolerance behind the latest
 	// time seen; the license counts as expired until it catches up.
 	LimitClock = "clock_rollback"
+	// LimitContact: a connected license without a contact with the
+	// Control Center for license.ContactGrace (ADR-0162).
+	LimitContact = "no_contact"
+	// LimitReplaced: a connected license that a newer one has replaced for
+	// license.ReplacementGrace (ADR-0162).
+	LimitReplaced = "replaced"
 )
 
 // Refusal reasons, of an import or of a stored license that no longer
@@ -92,6 +98,11 @@ const (
 	// (with ClockTolerance): the clock is behind, or the license is not
 	// genuine.
 	ReasonIssuedInFuture = "issued_in_future"
+	// ReasonExtension: a grace extension for another license, or for a
+	// license that needs none.
+	ReasonExtension = "extension_mismatch"
+	// ReasonReplaced: a license imported here before replaces this one.
+	ReasonReplaced = "replaced"
 )
 
 // RefusedError is returned by Import when a document is refused.
@@ -148,7 +159,9 @@ type State struct {
 	Assets   Assets
 	// ClockBehind is true when the clock is more than ClockTolerance
 	// behind the latest time seen.
-	ClockBehind     bool
+	ClockBehind bool
+	// Contact is the daily contact with the Control Center (ADR-0162).
+	Contact         Contact
 	License         *license.Inspection
 	RegistryVersion uint64
 	ImportedAt      *time.Time
@@ -270,15 +283,23 @@ type row struct {
 	overageSince    *time.Time
 	assetsSince     *time.Time
 	clockSeenAt     *time.Time
+	// Of the stored license's row in license_contacts (ADR-0162).
+	answer    []byte
+	extension []byte
 }
 
 const rowColumns = `installation_id, license, registry, registry_version, imported_at, imported_by, seat_overage_since,
-	asset_overage_since, clock_seen_at`
+	asset_overage_since, clock_seen_at, ` + contactColumns
+
+// contactColumns read the stored license's row in license_contacts.
+const contactColumns = `
+	(SELECT c.answer FROM license_contacts c WHERE c.license_id = installation_license.license_id),
+	(SELECT c.extension FROM license_contacts c WHERE c.license_id = installation_license.license_id)`
 
 func scanRow(r pgx.Row) (row, error) {
 	var x row
 	err := r.Scan(&x.installationID, &x.license, &x.registry, &x.registryVersion, &x.importedAt, &x.importedBy, &x.overageSince,
-		&x.assetsSince, &x.clockSeenAt)
+		&x.assetsSince, &x.clockSeenAt, &x.answer, &x.extension)
 	return x, err
 }
 
@@ -332,6 +353,12 @@ func (s *Store) verify(r row, now time.Time) (*license.TrustRegistry, *license.V
 	}
 	if v.Payload.InstanceBinding != "" && v.Payload.InstanceBinding != r.installationID.String() {
 		return reg, nil, ReasonInstance
+	}
+	// A revocation the Control Center signed counts as one of the registry.
+	if v.Payload.Connection == license.ConnectionConnected {
+		if a := r.answerFor(reg, v.Payload); a != nil && a.Status == license.AnswerRevoked {
+			return reg, nil, ReasonRevoked
+		}
 	}
 	return reg, v, ""
 }

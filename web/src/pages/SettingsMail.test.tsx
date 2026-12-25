@@ -72,6 +72,35 @@ describe('Mail settings', () => {
     expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ to: 'ops@corp.example' });
   });
 
+  it('asks for the password again when the relay or its user changes', async () => {
+    const stored = { ...off, enabled: true, host: 'smtp.corp.example', username: 'relay', has_password: true, from_address: 'b@corp.example' };
+    const calls = server(['installation:organizations:read', 'installation:system:read', 'installation:system:write'], [
+      on('GET', '/installation/smtp', () => ({ status: 200, body: stored })),
+      on('PUT', '/installation/smtp', () => ({ status: 200, body: { ...stored, host: 'smtp2.corp.example' } })),
+    ]);
+    const user = userEvent.setup();
+    renderApp('/settings?s=mail');
+    const host = await screen.findByLabelText('Serveur');
+    const save = screen.getByRole('button', { name: 'enregistrer' });
+    const again = 'Le serveur, le port, le chiffrement ou l’utilisateur change : ressaisissez le mot de passe.';
+    expect(save).toBeEnabled();
+    for (const [label, typed] of [['Serveur', '2'], ['Port', '0'], ['Utilisateur (facultatif)', '2']] as const) {
+      await user.type(screen.getByLabelText(label), typed);
+      expect(screen.getByText(again)).toBeInTheDocument();
+      expect(save).toBeDisabled();
+      await user.type(screen.getByLabelText(label), '{Backspace}');
+      expect(screen.queryByText(again)).not.toBeInTheDocument();
+      expect(save).toBeEnabled();
+    }
+    await user.clear(host);
+    await user.type(host, 'smtp2.corp.example');
+    expect(screen.getByLabelText('Mot de passe')).toHaveAttribute('placeholder', '');
+    await user.type(screen.getByLabelText('Mot de passe'), 's3cret');
+    await user.click(save);
+    await screen.findByText('Réglage enregistré.');
+    expect(calls.find((c) => c.method === 'PUT')?.body).toMatchObject({ host: 'smtp2.corp.example', password: 's3cret' });
+  });
+
   it('is read only without the right to change the system settings, and hidden without the right to see them', async () => {
     server(['installation:organizations:read', 'installation:system:read'], [
       on('GET', '/installation/smtp', () => ({

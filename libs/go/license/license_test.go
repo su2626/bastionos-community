@@ -302,6 +302,9 @@ type vectors struct {
 	MinRegistryVer uint64          `json:"min_registry_version"`
 	Registry       json.RawMessage `json:"registry"`
 	Cases          []vectorCase    `json:"cases"`
+	// The other documents an operational key signs (contact.go).
+	Answer    json.RawMessage `json:"answer"`
+	Extension json.RawMessage `json:"extension"`
 }
 
 type vectorCase struct {
@@ -323,6 +326,19 @@ func buildVectors(t *testing.T) []byte {
 	rev := proPayload()
 	rev.LicenseID = "lic-revoked"
 	revoked, _ := signLicense(ctx, rev, "op-2026-11", signer())
+	conn := connectedPayload()
+	connected, _ := signLicense(ctx, conn, "op-2026-11", signer())
+	iso := connectedPayload()
+	iso.LicenseID, iso.Connection = "lic-isolated", ConnectionIsolated
+	isolated, _ := signLicense(ctx, iso, "op-2026-11", signer())
+	answer, err := signAnswer(ctx, testAnswer(), "op-2026-11", signer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	extension, err := signExtension(ctx, testExtension(), "op-2026-11", signer())
+	if err != nil {
+		t.Fatal(err)
+	}
 	v := vectors{
 		Comment:        "TEST ONLY keys derived from public labels in license_test.go. Never trust these keys in production.",
 		RootPublicKey:  b64.EncodeToString(rootKey.Public().(ed25519.PublicKey)),
@@ -334,7 +350,11 @@ func buildVectors(t *testing.T) []byte {
 			{Name: "pro-expired", License: pro, At: notAfter.Add(30 * 24 * time.Hour), WantStatus: StatusExpired},
 			{Name: "unknown-kid", License: rogue, At: issuedAt, WantError: "unknown_key"},
 			{Name: "revoked", License: revoked, At: issuedAt, WantError: "revoked"},
+			{Name: "connected", License: connected, At: issuedAt, WantStatus: StatusActive},
+			{Name: "isolated", License: isolated, At: issuedAt, WantStatus: StatusActive},
 		},
+		Answer:    answer,
+		Extension: extension,
 	}
 	out, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {

@@ -317,6 +317,14 @@ spec:
               value: {{ . | quote }}
             {{- end }}
             {{- end }}
+            {{- with ($v.outbound).proxy }}
+            - name: BASTION_OUTBOUND_PROXY
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if ($v.outbound).caConfigMap }}
+            - name: BASTION_OUTBOUND_CA_FILE
+              value: /etc/bastionos/outbound-ca/ca.crt
+            {{- end }}
             {{- with $v.mfa }}
             - name: BASTION_MFA_REQUIRE_ADMINS
               value: {{ .requireAdmins | quote }}
@@ -645,6 +653,11 @@ spec:
               mountPath: /etc/bastionos/db-public-ca
               readOnly: true
             {{- end }}
+            {{- if and (eq $component "controlplane") ($v.outbound).caConfigMap }}
+            - name: outbound-ca
+              mountPath: /etc/bastionos/outbound-ca
+              readOnly: true
+            {{- end }}
             {{- if and (eq $component "controlplane") $v.smtpCAConfigMap }}
             - name: smtp-ca
               mountPath: /etc/bastionos/smtp-ca
@@ -791,6 +804,13 @@ spec:
             sizeLimit: {{ $v.recording.sizeLimit }}
         {{- include "bastionos.s3Volumes" $ | nindent 8 }}
         {{- end }}
+        {{- end }}
+        {{- if and (eq $component "controlplane") ($v.outbound).caConfigMap }}
+        - name: outbound-ca
+          configMap:
+            name: {{ $v.outbound.caConfigMap }}
+            items:
+              - {key: ca.crt, path: ca.crt}
         {{- end }}
         {{- if and (eq $component "controlplane") $v.smtpCAConfigMap }}
         - name: smtp-ca

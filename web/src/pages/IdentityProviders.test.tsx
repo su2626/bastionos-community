@@ -63,6 +63,11 @@ function server({ providers = [] as ReturnType<typeof provider>[], perms = ['ass
       list = [(c.body as { protocol?: string }).protocol === 'saml' ? samlProvider() : provider({ has_client_secret: false })];
       return { status: 201, body: list[0] };
     }),
+    on('PATCH', `${base}/identity-providers/p-corp`, (c) => {
+      const body = c.body as { client_id: string };
+      list = [provider({ ...body, has_client_secret: body.client_id === list[0]?.client_id })];
+      return { status: 200, body: list[0] };
+    }),
     on('PUT', `${base}/identity-providers/p-corp/client-secret`, () => {
       list = [provider()];
       return { status: 204 };
@@ -243,6 +248,17 @@ describe('identity providers', () => {
     expect(screen.queryByRole('form', { name: 'ajouter' })).not.toBeInTheDocument();
     expect(screen.queryByRole('textbox', { name: 'Valeur reçue' })).not.toBeInTheDocument();
     expect(calls.some((c) => c.method === 'PUT')).toBe(false);
+  });
+
+  it('asks for the client secret again when the client changes', async () => {
+    server({ providers: [provider()] });
+    const u = userEvent.setup();
+    renderApp('/admin/identity-providers');
+    await u.click(await screen.findByRole('button', { name: 'Modifier' }));
+    await u.type(screen.getByLabelText('Identifiant client'), '-2');
+    await u.click(screen.getByRole('button', { name: /enregistrer/ }));
+    expect(await screen.findByText('La destination change : ressaisissez le secret.')).toBeInTheDocument();
+    expect(screen.getByLabelText('Secret client')).toHaveValue('');
   });
 
   it('shows an auditor the provider without any action', async () => {

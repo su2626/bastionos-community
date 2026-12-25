@@ -12,13 +12,18 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
 	"github.com/go-ldap/ldap/v3"
+
+	"github.com/su2626/bastionos/libs/go/platform/targetguard"
 )
 
 // Entry is a user as the directory describes it.
@@ -193,13 +198,28 @@ func DialLDAP(ctx context.Context, d Directory, password string) (Source, error)
 	return nil, last
 }
 
+// addresses refuses what no directory has: the link (cloud metadata
+// services), the unspecified address and multicast, checked on the address
+// a name resolved to. A directory may be private, or on the loopback.
+var addresses = &targetguard.Guard{AllowLoopback: true}
+
 // dialServer connects to one server of the directory and binds.
 func dialServer(ctx context.Context, d Directory, server, password string) (Source, error) {
 	cfg, err := tlsConfig(d, server)
 	if err != nil {
 		return nil, err
 	}
-	dialer := &net.Dialer{Timeout: dialTimeout}
+	var refused atomic.Bool
+	dialer := &net.Dialer{Timeout: dialTimeout, Control: func(_, address string, _ syscall.RawConn) error {
+		ap, err := netip.ParseAddrPort(address)
+		if err == nil {
+			err = addresses.CheckIP(ap.Addr())
+		}
+		if err != nil {
+			refused.Store(true)
+		}
+		return err
+	}}
 	if dl, ok := ctx.Deadline(); ok {
 		dialer.Deadline = dl
 	}
@@ -211,6 +231,9 @@ func dialServer(ctx context.Context, d Directory, server, password string) (Sour
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if refused.Load() {
+			return nil, fail("UNREACHABLE", "address refused: link-local, unspecified or multicast")
 		}
 		return nil, describe("connect", err)
 	}

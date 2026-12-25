@@ -70,6 +70,26 @@ describe('RADIUS settings', () => {
     expect(screen.getByLabelText('Secret partagé')).toHaveAttribute('placeholder', 'enregistré, laisser vide pour le garder');
   });
 
+  it('asks for the shared secret again for another server, not for the same ones', async () => {
+    server(['installation:organizations:read', 'installation:users:read', 'installation:users:write'], [
+      on('GET', '/installation/radius', () => ({
+        status: 200, body: { ...off, enabled: true, active: true, servers: ['r1.corp.example:1812', 'r2.corp.example:1812'], has_secret: true },
+      })),
+    ]);
+    const user = userEvent.setup();
+    renderApp('/settings?s=radius');
+    const servers = await screen.findByLabelText('Serveurs');
+    const save = screen.getByRole('button', { name: 'enregistrer' });
+    await user.clear(servers);
+    await user.type(servers, 'r2.corp.example{enter}r1.corp.example:1812');
+    expect(save).toBeEnabled();
+    await user.type(servers, '{enter}r3.corp.example');
+    expect(screen.getByText('La destination change : ressaisissez le secret.')).toBeInTheDocument();
+    expect(save).toBeDisabled();
+    await user.type(screen.getByLabelText('Secret partagé'), 'another-long-enough');
+    expect(save).toBeEnabled();
+  });
+
   it('is read only without the right to manage users, and says when the license closes it', async () => {
     server(['installation:organizations:read', 'installation:users:read'], [
       on('GET', '/installation/radius', () => ({ status: 200, body: { ...off, enabled: true, servers: ['radius.corp:1812'], has_secret: true } })),

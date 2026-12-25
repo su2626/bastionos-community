@@ -52,6 +52,11 @@ export BASTION_E2E_TARGET="ssh-target:2222"
 export BASTION_E2E_PG="127.0.0.1:${BASTION_PG_PORT:-15432}"
 export BASTION_E2E_PG_TARGET="pg-target:5432"
 export BASTION_E2E_LOKI="http://127.0.0.1:${BASTION_LOKI_PORT:-3100}"
+for i in $(seq 60); do
+  curl -fsS -o /dev/null --noproxy '*' "$BASTION_E2E_LOKI/ready" 2>/dev/null && break
+  [ "$i" -lt 60 ] || { echo "Loki is not ready after two minutes" >&2; exit 1; }
+  sleep 2
+done
 export BASTION_E2E_ADMIN_CMD="${compose[*]} exec -T controlplane service admin set-password"
 
 # Enterprise functions need a license (ADR-0098). A stack built with

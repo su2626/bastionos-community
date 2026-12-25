@@ -82,7 +82,8 @@ host needs around them.
   for a version: it is, by the publish job of ADR-0094.
 - The topology is the same single-host Compose stack as before: the bundled
   OpenBao still unseals itself (ADR-0051), the internal certificates still
-  come from `dev-secrets.sh` and last a year (`status` warns), TLS of the
+  come from `dev-secrets.sh` and last ten years (one year before
+  1.6.5; `apply` and `upgrade` renew them, `status` warns), TLS of the
   console is left to the customer's reverse proxy. Helm installations are
   not concerned.
 - Premium images stay private; until the Control Center grants pulls per

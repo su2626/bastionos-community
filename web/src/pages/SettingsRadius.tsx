@@ -22,6 +22,9 @@ import { useSession } from '../lib/session';
  * open it, which the error line says.
  */
 
+/** A server with the default port when it names none, as the API returns it. */
+const withPort = (s: string) => (/:\d+$/.test(s) ? s : `${s}:1812`);
+
 function Form({ settings, editable }: { settings: RadiusSettings; editable: boolean }) {
   const t = useT();
   const fmt = useDateFormat();
@@ -35,12 +38,16 @@ function Form({ settings, editable }: { settings: RadiusSettings; editable: bool
 
   const list = serverList(servers);
   const seconds = Number(timeout);
+  // The stored secret serves only the servers it was typed for.
+  const known = settings.servers.map(withPort);
+  const again = settings.has_secret && secret === '' && list.some((s) => !known.includes(withPort(s)));
   const secretOk = secret === '' || (secret.length >= RADIUS_SECRET_MIN && secret.length <= RADIUS_SECRET_MAX);
   const valid =
     list.length <= RADIUS_MAX_SERVERS &&
     Number.isInteger(seconds) && seconds >= 1 && seconds <= 30 &&
     nas.trim() !== '' &&
     secretOk &&
+    !again &&
     (!enabled || (list.length > 0 && (settings.has_secret || secret !== '')));
 
   const submit = (e: SyntheticEvent) => {
@@ -96,11 +103,12 @@ function Form({ settings, editable }: { settings: RadiusSettings; editable: bool
           autoComplete="new-password"
           maxLength={RADIUS_SECRET_MAX}
           disabled={!editable}
-          placeholder={settings.has_secret ? t('radius.secretKept') : ''}
+          placeholder={settings.has_secret && !again ? t('radius.secretKept') : ''}
           value={secret}
           onChange={(e) => { setSecret(e.target.value); }}
         />
         <span className="f">{t('radius.secretHint', { n: String(RADIUS_SECRET_MIN) })}</span>
+        {again && <span className="bad">{t('common.secretAgain')}</span>}
         {!secretOk && <span className="bad">{t('radius.secretBounds', { min: String(RADIUS_SECRET_MIN), max: String(RADIUS_SECRET_MAX) })}</span>}
       </div>
 

@@ -3,7 +3,8 @@
 # Copyright (c) 2026 Lefeuvre IT Systems
 # Generates random local secrets for Docker Compose development.
 # Files are written to deploy/compose/.secrets/ (git-ignored) and are never
-# overwritten if they already exist.
+# overwritten if they already exist, except the certificates made here, which
+# are renewed before they end.
 set -eu
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -26,72 +27,100 @@ for name in postgres_password valkey_password openbao_dev_root_token openbao_joi
   fi
 done
 
+# Certificates made here last ten years, and are made again when less than
+# two are left: `bastionos apply` and `bastionos upgrade` run this script.
+# The keys next to them never change by themselves, so a shorter life would
+# protect nothing, and an installation must not stop on a date.
+cert_days=3650
+renew_before=$((730 * 86400))
+need_openssl() {
+  command -v openssl >/dev/null 2>&1 || { echo "openssl is required to create development certificates" >&2; exit 1; }
+}
+ends_soon() { ! openssl x509 -in "$1" -noout -checkend "$renew_before" >/dev/null 2>&1; }
+subject_has() { openssl x509 -in "$1" -noout -subject 2>/dev/null | grep -q "$2"; }
+# replace NEW FILE: written in place, never renamed: Compose mounts the file
+# itself, and a running container would keep the old one.
+replace() { cat "$1" > "$2" && rm -f "$1"; }
+
 # Internal mTLS (EP-PLAT-04): a development CA and one certificate per
 # component with its SPIFFE ID. Production uses cert-manager or OpenBao PKI.
 tls="$dir/internal-tls"
-if [ ! -s "$tls/ca.pem" ] || [ ! -s "$tls/ca.key" ] || [ ! -s "$tls/entry.pem" ] || [ ! -s "$tls/access-workflow.pem" ] || [ ! -s "$tls/operations-ha.pem" ] || [ ! -s "$tls/security-intelligence.pem" ] || [ ! -s "$tls/web-browser.pem" ]; then
-  command -v openssl >/dev/null 2>&1 || { echo "openssl is required to create development certificates" >&2; exit 1; }
-  mkdir -p "$tls"
-  if [ ! -s "$tls/ca.pem" ]; then
-    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 \
-      -subj "/CN=BastionOS development internal CA" \
-      -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
-      -keyout "$tls/ca.key" -out "$tls/ca.pem" 2>/dev/null
+need_openssl
+mkdir -p "$tls"
+ca_name="BastionOS development internal CA"
+# make_ca OUT: the CA certificate of ca.key. Made again with the same key and
+# name, it accepts the certificates signed before, and a host that still has
+# the previous one accepts the new ones.
+make_ca() {
+  openssl req -x509 -key "$tls/ca.key" -days "$cert_days" -sha256 -subj "/CN=$ca_name" \
+    -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
+    -out "$1" 2>/dev/null
+}
+if [ ! -s "$tls/ca.pem" ]; then
+  (umask 077; openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$tls/ca.key" 2>/dev/null)
+  make_ca "$tls/ca.pem"
+elif [ -s "$tls/ca.key" ] && ends_soon "$tls/ca.pem" && subject_has "$tls/ca.pem" "$ca_name"; then
+  make_ca "$tls/ca.new"
+  replace "$tls/ca.new" "$tls/ca.pem"
+  echo "renewed $tls/ca.pem"
+fi
+# A component added later gets its certificate from the same CA. A host that
+# joined a high-availability installation holds no CA key (ADR-0150): its
+# certificates came made, and are renewed on the first host.
+for pair in controlplane:controlplane ssh-gateway:gateway/ssh db-gateway:gateway/db entry:entry \
+    access-workflow:module/access-workflow secrets-autopilot:module/secrets-autopilot \
+    infrastructure-discovery:module/infrastructure-discovery compliance-center:module/compliance-center \
+    operations-ha:module/operations-ha security-intelligence:module/security-intelligence \
+    web-browser:web-browser; do
+  name="${pair%%:*}"
+  id="${pair#*:}"
+  done=created
+  if [ -s "$tls/$name.pem" ]; then
+    done=renewed
+    [ -s "$tls/ca.key" ] && ends_soon "$tls/$name.pem" || continue
+    # Not one of ours: the operator renews it.
+    openssl x509 -in "$tls/$name.pem" -noout -issuer 2>/dev/null | grep -q "$ca_name" || continue
   fi
-  # A component added later gets its certificate from the same CA.
-  for pair in controlplane:controlplane ssh-gateway:gateway/ssh db-gateway:gateway/db entry:entry \
-      access-workflow:module/access-workflow secrets-autopilot:module/secrets-autopilot \
-      infrastructure-discovery:module/infrastructure-discovery compliance-center:module/compliance-center \
-      operations-ha:module/operations-ha security-intelligence:module/security-intelligence \
-      web-browser:web-browser; do
-    name="${pair%%:*}"
-    id="${pair#*:}"
-    [ -s "$tls/$name.pem" ] && continue
-    [ -s "$tls/ca.key" ] || { echo "$tls/ca.key is missing: delete $tls to make a new development CA" >&2; exit 1; }
-    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$name" \
-      -keyout "$tls/$name.key" -out "$tls/$name.csr" 2>/dev/null
-    printf 'subjectAltName=URI:spiffe://bastionos/%s,DNS:%s\nextendedKeyUsage=serverAuth,clientAuth\nkeyUsage=critical,digitalSignature\nbasicConstraints=critical,CA:FALSE\n' \
-      "$id" "$name" > "$tls/$name.ext"
-    openssl x509 -req -in "$tls/$name.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca.key" -CAcreateserial \
-      -days 365 -extfile "$tls/$name.ext" -out "$tls/$name.pem" 2>/dev/null
-    rm -f "$tls/$name.csr" "$tls/$name.ext"
-    chmod 644 "$tls/$name.pem" "$tls/$name.key" # readable by the non-root containers (development only, git-ignored)
-    echo "created $tls/$name.pem (development internal certificate, spiffe://bastionos/$id)"
-  done
-  chmod 644 "$tls/ca.pem"
-  # A host that joined a high-availability installation holds no CA key
-  # (ADR-0150): its certificates came made.
-  [ ! -f "$tls/ca.key" ] || chmod 600 "$tls/ca.key" # never mounted into a container
-fi
+  [ -s "$tls/ca.key" ] || { echo "$tls/ca.key is missing: delete $tls to make a new development CA" >&2; exit 1; }
+  # Renewed with its key: a component that reads the files meanwhile never
+  # finds a certificate and a key that do not match.
+  [ -s "$tls/$name.key" ] || openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$tls/$name.key" 2>/dev/null
+  openssl req -new -key "$tls/$name.key" -subj "/CN=$name" -out "$tls/$name.csr" 2>/dev/null
+  printf 'subjectAltName=URI:spiffe://bastionos/%s,DNS:%s\nextendedKeyUsage=serverAuth,clientAuth\nkeyUsage=critical,digitalSignature\nbasicConstraints=critical,CA:FALSE\n' \
+    "$id" "$name" > "$tls/$name.ext"
+  openssl x509 -req -in "$tls/$name.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca.key" -CAcreateserial \
+    -days "$cert_days" -extfile "$tls/$name.ext" -out "$tls/$name.new" 2>/dev/null
+  replace "$tls/$name.new" "$tls/$name.pem"
+  rm -f "$tls/$name.csr" "$tls/$name.ext"
+  chmod 644 "$tls/$name.pem" "$tls/$name.key" # readable by the non-root containers (development only, git-ignored)
+  echo "$done $tls/$name.pem (development internal certificate, spiffe://bastionos/$id)"
+done
+chmod 644 "$tls/ca.pem"
+[ ! -f "$tls/ca.key" ] || chmod 600 "$tls/ca.key" # never mounted into a container
 
-# Development certificate of the public name users reach through an
-# access relay (ADR-0043), held by the relay entry: self-signed.
-rtls="$dir/relay-web-tls"
-if [ ! -s "$rtls/cert.pem" ]; then
-  command -v openssl >/dev/null 2>&1 || { echo "openssl is required to create development certificates" >&2; exit 1; }
-  mkdir -p "$rtls"
-  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 \
-    -subj "/CN=BastionOS access relay (development)" \
-    -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" \
-    -keyout "$rtls/key.pem" -out "$rtls/cert.pem" 2>/dev/null
-  chmod 644 "$rtls"/*.pem
-  echo "created $rtls (development certificate of the relay's public name)"
-fi
+# self_signed DIR NAME SAN: DIR/cert.pem and DIR/key.pem, made when missing,
+# and again with the same key when they end soon and are still ours.
+self_signed() {
+  if [ -s "$1/cert.pem" ]; then
+    [ -s "$tls/ca.key" ] && [ -s "$1/key.pem" ] && ends_soon "$1/cert.pem" && subject_has "$1/cert.pem" "$2" || return 0
+  fi
+  mkdir -p "$1"
+  [ -s "$1/key.pem" ] || openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$1/key.pem" 2>/dev/null
+  openssl req -x509 -key "$1/key.pem" -days "$cert_days" -sha256 -subj "/CN=$2" \
+    -addext "subjectAltName=$3" -out "$1/cert.new" 2>/dev/null
+  replace "$1/cert.new" "$1/cert.pem"
+  chmod 644 "$1/cert.pem" "$1/key.pem" # read by the non-root containers (development only, git-ignored)
+  echo "created $1 ($2)"
+}
 
-# Certificate of the database gateway for PostgreSQL clients (ADR-0032),
-# self-signed: clients use sslmode=require, or verify-full once a real
-# certificate replaces it.
-dbtls="$dir/db-listener-tls"
-if [ ! -s "$dbtls/cert.pem" ]; then
-  command -v openssl >/dev/null 2>&1 || { echo "openssl is required to create development certificates" >&2; exit 1; }
-  mkdir -p "$dbtls"
-  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 \
-    -subj "/CN=BastionOS database gateway (development)" \
-    -addext "subjectAltName=DNS:localhost,IP:127.0.0.1,DNS:db-gateway" \
-    -keyout "$dbtls/key.pem" -out "$dbtls/cert.pem" 2>/dev/null
-  chmod 644 "$dbtls"/*.pem # read by the non-root gateway container (development only, git-ignored)
-  echo "created $dbtls (development certificate for database clients)"
-fi
+# Certificate of the public name users reach through an access relay
+# (ADR-0043), held by the relay entry.
+self_signed "$dir/relay-web-tls" "BastionOS access relay (development)" "DNS:localhost,IP:127.0.0.1"
+
+# Certificate of the database gateway for PostgreSQL clients (ADR-0032):
+# clients use sslmode=require, or verify-full once a real certificate
+# replaces it.
+self_signed "$dir/db-listener-tls" "BastionOS database gateway (development)" "DNS:localhost,IP:127.0.0.1,DNS:db-gateway"
 
 # SSH host key of the gateway (EP-SSH-01): users pin it on first connection,
 # so it must survive restarts. Ed25519, PKCS#8 PEM.
