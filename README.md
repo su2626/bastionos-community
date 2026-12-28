@@ -13,6 +13,7 @@ their own tools.**
 · [Website](https://bastion-os.com)
 · [Documentation](https://docs.bastion-os.com)
 · [Install](#install)
+· Listed on [Open Source Alternative](https://opensourcealternative.dev/)
 
 BastionOS sits between your people and your infrastructure. Users connect
 with OpenSSH, `psql`, `mysql`, `kubectl` or an RDP client, or from the web
