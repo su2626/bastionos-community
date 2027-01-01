@@ -134,12 +134,14 @@ SQL\*Plus.
 Click **Bureau RDP** (or **Bureau VNC**) on the machine's row in **Mes accès**, with the account
 chosen on that row, or double-click the machine in the terminal space's
 tree. RDP (Windows) and VNC sessions open in a tab of the terminal space,
-beside the shells and the workbenches. Copy and paste, and file transfers, depend on what the
-access rule allows.
+beside the shells and the workbenches. Copy and paste (text only) depends on what the
+access rule allows. Files go through the exchange drive of a native RDP
+client, not through the browser.
 
 ## 4 bis. Your own programs, in one click
 
-With the [BastionOS client](DESKTOP-CLIENT.md) installed, *My access*
+The BastionOS client has no published installer yet, up to 1.6.6. With
+the [BastionOS client](DESKTOP-CLIENT.md) installed, *My access*
 opens an account in PuTTY, your terminal, WinSCP, mstsc, DBeaver or psql,
 already connected through the bastion: no password to type, the same
 rules, audit and recording as in the browser.
