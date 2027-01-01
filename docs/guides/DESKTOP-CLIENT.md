@@ -17,9 +17,10 @@ otherwise).
 
 ## Install it
 
-Download the installer of your system from the release of your version
-(`bastionos-community` on GitHub, *Releases*), and check it against the
-`SHA256SUMS` file published next to it:
+No release up to 1.6.6 publishes an installer yet. Once one does, download
+the installer of your system from that release (`bastionos-community` on
+GitHub, *Releases*), and check it against the `SHA256SUMS` file published
+next to it:
 
 - Windows: `BastionOS_<version>_x64-setup.exe` (installs for you only) or
   the `.msi` (for deployment tools).
@@ -27,7 +28,7 @@ Download the installer of your system from the release of your version
 - Linux: `.deb`, `.rpm` or `.AppImage`. It needs WebKitGTK 4.1.
 
 The Windows and macOS installers are published once they are signed: a
-release that does not list them has none yet.
+release that does not list an installer has none yet.
 
 The installer registers the `bastionos://` links: a button of the console
 opened in your browser reaches the client.
