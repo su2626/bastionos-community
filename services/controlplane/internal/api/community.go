@@ -145,6 +145,7 @@ func (noSSO) Finish(context.Context, string, string, string, *sso.Relay) (sso.Re
 	return sso.Result{}, &sso.Refusal{Reason: sso.RefusedUnavailable}
 }
 func (noSSO) Owns(context.Context, uuid.UUID) (bool, error) { return false, nil }
+func (noSSO) Check(context.Context, uuid.UUID) error        { return nil }
 
 // noSCIM is SCIM in the Community build: no token.
 type noSCIM struct{}

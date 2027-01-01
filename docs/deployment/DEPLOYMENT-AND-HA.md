@@ -157,42 +157,53 @@ plane to the gateways.
   ends every session (ADR-0039).
 
 **Sealing OpenBao.** With "Allow sealing OpenBao during a full freeze"
-on, the full freeze offers two choices after the click: "Freeze
-BastionOS", and "Freeze BastionOS and OpenBao", which also seals OpenBao
-(`sys/seal`). Sealing is defence in depth: a frozen control plane already
-refuses every secret; a sealed OpenBao refuses them even to a compromised
-control plane.
+on, the full freeze can cover "BastionOS" or "BastionOS and OpenBao",
+which also seals OpenBao (`sys/seal`). The second choice always shows,
+greyed with the reason when it is unavailable. Sealing is defence in depth:
+a frozen control plane already refuses every secret; a sealed OpenBao
+refuses them even to a compromised control plane.
 
-- Turn it on only for an OpenBao **dedicated to BastionOS**. Sealing cuts
-  off everyone who uses that OpenBao. For a shared, customer-owned OpenBao
-  leave it off; its administrators can cut the bastion off by hand
+- Sealing cuts off everyone who uses that OpenBao. The bundled one serves
+  BastionOS alone. For a shared, customer-owned OpenBao leave the setting
+  off; its administrators can cut the bastion off by hand
   during an incident: destroy the secret IDs of the BastionOS roles
   (`auth/approle/role/<role>/secret-id-accessor/destroy`) and revoke
   their tokens, then issue new secret IDs afterwards. BastionOS does not
   do it itself: it could not undo it.
-- Add `sys/seal` to the control plane's policy:
-  `controlplane openbao policy --allow-seal`. `sys/seal` is not available
-  inside a namespace: the dedicated OpenBao is used without
-  `BASTION_OPENBAO_NAMESPACE`. The settings page says when the token
-  lacks the right. A token with `sys/seal` can deny every secret: this is
-  why it is not in the default policy.
-- **Keep OpenBao's unseal keys at hand.** They are not the BastionOS lift
-  keys. After the lift, nothing that needs a secret works until OpenBao is
-  unsealed: connections with a stored credential, replays, signed audit
+- **Every node is sealed**, on one host or three. The page says "sealed" only
+  once all are, and "partly sealed" while one is open or does not answer.
+  While the freeze lasts, a node that opens (its host restarted, or was out
+  of reach) is sealed again within seconds.
+- After the lift, nothing that needs a secret works until OpenBao is open
+  again: connections with a stored credential, replays, signed audit
   checkpoints (verification reports `stale` meanwhile). The console,
   sign-in and the lift keep working.
-- Unsealing: the panic page (State tab) shows "OpenBao is sealed" with a
-  form that takes the unseal keys one at a time, for holders of
-  `installation:panic:read` and key holders. Keys go straight to OpenBao
-  and are neither stored nor logged; each attempt is audited
-  (`bastionos.audit.panic.openbao_unseal/v1`). OpenBao can also be
-  unsealed on its servers (`bao operator unseal`) as usual.
-- **Clusters.** Sealing the active node lets a standby take over; the
-  control plane seals each node that takes over, for a few seconds. The
-  form sends each key to whichever node the OpenBao address reaches, and
-  progress is per node: unseal a cluster on its nodes, or use the form
-  with a single-node OpenBao. With auto-unseal (KMS), a sealed node stays
-  sealed until it is unsealed or restarted.
+  Once it is open, connections come back by themselves, up to about 30
+  seconds later: the services sign in to OpenBao again.
+- **Opening the bundled OpenBao again.** Lift the freeze, then run
+  `sudo bastionos unseal` on every host, the witness included. No key is
+  asked: it restarts OpenBao, which opens with the key of the installation.
+  Until then, `bastionos apply` and `upgrade` stop and say so.
+- **Opening an external OpenBao again** takes its own unseal keys, which are
+  not the BastionOS lift keys: keep them at hand. The panic page (State tab)
+  takes them one at a time, for holders of `installation:panic:read` and key
+  holders, and sends each to every sealed node. Keys are neither stored nor
+  logged; each attempt is audited
+  (`bastionos.audit.panic.openbao_unseal/v1`). `bao operator unseal` on its
+  servers works as usual. With auto-unseal (KMS), a restart opens it.
+- **The right to seal.** The bundled OpenBao gives it at each start. On an
+  external one, add `sys/seal` and `sys/ha-status` to the control plane's
+  policy: `controlplane openbao policy --allow-seal`. A policy rendered before
+  1.6.6 lacks `sys/ha-status`: render and apply it again. `sys/seal` is not
+  available inside a namespace: such an OpenBao is used without
+  `BASTION_OPENBAO_NAMESPACE`. The settings page says when the token lacks
+  the right.
+- **The nodes of an external cluster** are those OpenBao lists (`api_addr`).
+  If the control plane cannot reach those addresses, or does not trust their
+  certificate, give others in `BASTION_OPENBAO_NODES`, separated by commas.
+  Give them too when `BASTION_OPENBAO_ADDR` is a load balancer: a control
+  plane that restarts during the freeze cannot ask a sealed OpenBao for its
+  list, and would say "partly sealed".
 - Sealing is refused with `BASTION_MFA_SEAL=openbao`, and while any
   authenticator app set up under it remains (its user sets the app up
   again): those second factors would stop working, and nobody could sign
@@ -200,6 +211,11 @@ control plane.
 - A seal that fails (missing right, OpenBao unreachable) never undoes the
   freeze: the page and the `panic.freeze_applied` event say so.
 - The break-glass command `controlplane admin panic freeze` never seals.
+- The container images install every service from one binary at
+  `/usr/local/bin/service`, so inside a deployment the break-glass commands
+  run as `docker exec <control-plane container> /usr/local/bin/service admin
+  panic …` (for example `… panic lift --id … --reason …`). The command prints
+  its own usage under the name it was invoked with.
 
 ## Using an existing OpenBao
 

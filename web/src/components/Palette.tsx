@@ -4,16 +4,18 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { useT } from '../lib/i18n';
-import { SETTINGS, useNav } from '../lib/nav';
+import { pagesOf, SETTINGS, useNav } from '../lib/nav';
 import { useSession } from '../lib/session';
 import { defaultAccount, useMyTargets } from '../lib/targets';
 import { parseTarget } from '../lib/terminal';
+import { Icon } from './Icon';
+import type { IconId } from './icons';
 
 interface Entry {
   key: string;
   /** What Enter does, in a word: open a page, connect to a target. */
   kind: 'page' | 'connect';
-  code: string;
+  icon: IconId;
   label: string;
   hint: string;
   to: string;
@@ -80,9 +82,9 @@ export function Palette() {
     const out: Entry[] = [];
     for (const s of spaces)
       for (const sec of s.sections)
-        for (const i of sec.items)
-          out.push({ key: `p${i.to}`, kind: 'page', code: i.code, label: t(i.title), hint: t(s.title), to: i.to, ...(i.newTab ? { newTab: true } : {}) });
-    out.push({ key: `p${SETTINGS.to}`, kind: 'page', code: SETTINGS.code, label: t(SETTINGS.title), hint: '', to: SETTINGS.to });
+        for (const i of sec.items.flatMap(pagesOf))
+          out.push({ key: `p${i.to}`, kind: 'page', icon: i.icon, label: t(i.title), hint: t(s.title), to: i.to, ...(i.newTab ? { newTab: true } : {}) });
+    out.push({ key: `p${SETTINGS.to}`, kind: 'page', icon: SETTINGS.icon, label: t(SETTINGS.title), hint: '', to: SETTINGS.to });
     return out;
   }, [spaces, t]);
 
@@ -92,9 +94,9 @@ export function Palette() {
     const typed = q.includes('@') ? parseTarget(q.trim()) : null;
     if (typed) {
       const target = `${typed.account}@${typed.asset}`;
-      out.push({ key: `t${target}`, kind: 'connect', code: 'SSH', label: target, hint: t('pal.typed'), to: `/connect/${encodeURIComponent(target)}` });
+      out.push({ key: `t${target}`, kind: 'connect', icon: 'term', label: target, hint: t('pal.typed'), to: `/connect/${encodeURIComponent(target)}` });
     }
-    out.push(...pages.filter((p) => !needle || fold(p.label).includes(needle) || fold(p.code) === needle || fold(p.hint).includes(needle)));
+    out.push(...pages.filter((p) => !needle || fold(p.label).includes(needle) || fold(p.hint).includes(needle)));
     if (needle && !typed) {
       let n = 0;
       for (const a of targets.data?.assets ?? []) {
@@ -103,7 +105,7 @@ export function Palette() {
         const account = defaultAccount(a, 'ssh');
         if (!account) continue;
         const target = `${account.username}@${a.name}`;
-        out.push({ key: `a${a.id}`, kind: 'connect', code: 'SSH', label: target, hint: a.address, to: `/connect/${encodeURIComponent(target)}` });
+        out.push({ key: `a${a.id}`, kind: 'connect', icon: 'term', label: target, hint: a.address, to: `/connect/${encodeURIComponent(target)}` });
         n++;
       }
     }
@@ -139,9 +141,7 @@ export function Palette() {
     >
       <div className="dialog pal" role="dialog" aria-modal="true" aria-label={t('pal.title')}>
         <label className="pal-in">
-          <span className="hi b" aria-hidden="true">
-            ▸
-          </span>
+          <Icon id="inspect" />
           <input
             ref={input}
             autoFocus
@@ -195,7 +195,7 @@ export function Palette() {
                 run(e);
               }}
             >
-              <b>{e.code}</b>
+              <Icon id={e.icon} />
               <span className="pal-l">{e.label}</span>
               <span className="pal-h">{e.hint}</span>
               <span className="pal-k">{t(e.kind === 'connect' ? 'pal.connect' : 'pal.open')}</span>
@@ -209,19 +209,21 @@ export function Palette() {
   );
 }
 
-/** The button of the top bars that opens the palette; shows its key. */
-export function PaletteButton({ className }: { className?: string }) {
+/** The button of the top bar that opens the palette; shows its key. */
+export function PaletteButton() {
   const t = useT();
   return (
     <button
       type="button"
-      className={className}
+      className="tq"
       title={t('pal.title')}
+      aria-label={t('pal.title')}
       onClick={() => {
         window.dispatchEvent(new Event('bastionos:palette'));
       }}
     >
-      {t('pal.button')} <kbd>ctrl k</kbd>
+      <Icon id="inspect" size={15} />
+      <kbd>ctrl k</kbd>
     </button>
   );
 }

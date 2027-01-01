@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { fitScale } from '../lib/desktop';
 import { useT } from '../lib/i18n';
-import type { Cast } from '../lib/recordings';
+import { desktopStream, type Cast } from '../lib/recordings';
 import GuacamoleLib, { type Guacamole } from '../vendor/guacamole/guacamole-common';
 import { Watermark } from './Watermark';
 
@@ -31,8 +31,7 @@ export function DesktopPlayer({ cast, label }: { cast: Cast; label: string }) {
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
-    const text = cast.events.filter((e) => e.kind === 'o').map((e) => e.data).join('');
-    const rec = new GuacamoleLib.SessionRecording(new Blob([text], { type: 'text/plain' }));
+    const rec = new GuacamoleLib.SessionRecording(new Blob([desktopStream(cast)], { type: 'text/plain' }));
     recRef.current = rec;
     const display = rec.getDisplay();
     const el = display.getElement();

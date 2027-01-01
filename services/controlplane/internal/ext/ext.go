@@ -19,6 +19,7 @@ import (
 	"github.com/su2626/bastionos/libs/go/platform/app"
 	"github.com/su2626/bastionos/services/controlplane/internal/api"
 	"github.com/su2626/bastionos/services/controlplane/internal/leases"
+	"github.com/su2626/bastionos/services/controlplane/internal/mfa"
 	"github.com/su2626/bastionos/services/controlplane/internal/store"
 	"github.com/su2626/bastionos/services/controlplane/internal/vault"
 )
@@ -69,6 +70,9 @@ type Host struct {
 	// KV is OpenBao's key-value store of the control plane; nil without
 	// OpenBao.
 	KV *vault.KV
+	// Seal encrypts what the build keeps in the database, as the second
+	// factors are; nil when they are unavailable.
+	Seal mfa.Sealer
 	// PublicURL is the address users reach the console at
 	// (BASTION_PUBLIC_URL), without a trailing slash; "" when unset.
 	PublicURL string

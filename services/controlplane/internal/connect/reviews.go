@@ -114,8 +114,8 @@ const reviewColumns = `r.id, r.org_id, r.connection_id, r.channel, r.source, r.c
 
 const reviewFrom = ` FROM command_reviews r
 	JOIN connections c ON c.org_id = r.org_id AND c.id = r.connection_id
-	JOIN assets a ON a.org_id = c.org_id AND a.id = c.asset_id
-	JOIN accounts ac ON ac.org_id = c.org_id AND ac.id = c.account_id
+	JOIN history_assets a ON a.org_id = c.org_id AND a.id = c.asset_id
+	JOIN history_accounts ac ON ac.org_id = c.org_id AND ac.id = c.account_id
 	LEFT JOIN users u ON u.id = r.user_id
 	LEFT JOIN users d ON d.id = r.decided_by`
 

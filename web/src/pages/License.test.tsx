@@ -100,7 +100,6 @@ describe('license', () => {
 
     await user.clear(file);
     await user.type(file, '{{"format":"bastionos-license"}');
-    await user.type(screen.getByLabelText('registre de confiance'), '{{"format":"bastionos-trust-registry"}');
     await user.click(screen.getByRole('button', { name: 'importer' }));
     expect(await screen.findByText(/active · édition Enterprise Basic/)).toBeInTheDocument();
     expect(screen.getByText(/lic-0001/)).toBeInTheDocument();
@@ -108,10 +107,11 @@ describe('license', () => {
     expect(screen.getByText('60 sur 50')).toBeInTheDocument();
     expect(screen.getByText(/les ajouts d’assets seront refusés/)).toBeInTheDocument();
     const put = calls.filter((c) => c.method === 'PUT').at(-1);
-    expect(put?.body).toEqual({ license: '{"format":"bastionos-license"}', registry: '{"format":"bastionos-trust-registry"}' });
+    expect(put?.body).toEqual({ license: '{"format":"bastionos-license"}' });
+    expect(screen.queryByText(/registre de confiance/)).not.toBeInTheDocument();
   });
 
-  it('splits a bundle of both documents, as license dev prints it, into its two fields', async () => {
+  it('takes the license file with its registry, or a registry alone, in the one field', async () => {
     const calls = server(admin, [
       on('GET', '/system/license', () => ({ status: 200, body: none })),
       on('PUT', '/system/license', () => ({ status: 200, body: active })),
@@ -121,14 +121,19 @@ describe('license', () => {
     const file = await screen.findByLabelText('fichier de licence');
     await user.click(file);
     await user.paste(JSON.stringify({ license: '{"format":"bastionos-license"}', registry: '{"format":"bastionos-trust-registry"}' }));
-    expect(file).toHaveValue('{"format":"bastionos-license"}');
-    expect(screen.getByLabelText('registre de confiance')).toHaveValue('{"format":"bastionos-trust-registry"}');
     await user.click(screen.getByRole('button', { name: 'importer' }));
     await waitFor(() => {
       expect(calls.filter((c) => c.method === 'PUT').at(-1)?.body).toEqual({
         license: '{"format":"bastionos-license"}',
         registry: '{"format":"bastionos-trust-registry"}',
       });
+    });
+    await waitFor(() => { expect(file).toHaveValue(''); });
+    await user.click(file);
+    await user.paste('{"format":"bastionos-trust-registry"}');
+    await user.click(screen.getByRole('button', { name: 'importer' }));
+    await waitFor(() => {
+      expect(calls.filter((c) => c.method === 'PUT').at(-1)?.body).toEqual({ license: '{"format":"bastionos-trust-registry"}' });
     });
   });
 

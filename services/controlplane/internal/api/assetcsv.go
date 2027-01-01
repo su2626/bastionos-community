@@ -31,7 +31,7 @@ func (s *Server) ExportAssetsCSV(ctx context.Context, req apigen.ExportAssetsCSV
 		return apigen.ExportAssetsCSV403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: forbidden()}, nil
 	}
 	p := req.Params
-	f := inventory.AssetFilter{Node: idOrNil(p.NodeId), Status: statusFilter(p.Status),
+	f := inventory.AssetFilter{Node: idOrNil(p.NodeId), Unfiled: isNilID(p.NodeId), Status: statusFilter(p.Status),
 		Platform: deref(p.Platform), Search: deref(p.Q), Tags: deref(p.Tag), Zone: idOrNil(p.ZoneId)}
 	// A byte order mark: spreadsheets read the file as UTF-8. The
 	// inventory of an organization fits in memory, and a failure is then
@@ -88,7 +88,7 @@ func importCode(err error) string {
 
 // ImportAssetsCSV implements POST /orgs/{orgId}/asset-csv.
 func (s *Server) ImportAssetsCSV(ctx context.Context, req apigen.ImportAssetsCSVRequestObject) (apigen.ImportAssetsCSVResponseObject, error) {
-	_, visible, allowed, err := s.inventoryCaller(ctx, req.OrgId, authz.AssetsWrite, true)
+	c, visible, allowed, err := s.inventoryCaller(ctx, req.OrgId, authz.AssetsWrite, true)
 	switch {
 	case err != nil:
 		return nil, err
@@ -121,7 +121,8 @@ func (s *Server) ImportAssetsCSV(ctx context.Context, req apigen.ImportAssetsCSV
 		return p.Code, nil
 	}
 	dryRun := deref(b.DryRun)
-	plan, err := s.Inventory.PlanAssetImport(ctx, req.OrgId, rows, deref(b.UpdateExisting), closed)
+	plan, err := s.Inventory.PlanAssetImport(ctx, req.OrgId, rows, deref(b.UpdateExisting),
+		c.may(authz.AssetsDisable, authz.InstallOrgsWrite), closed)
 	if err != nil {
 		return nil, err
 	}

@@ -41,7 +41,7 @@ const account = (id: string, username: string, has_secret: boolean) => ({
   updated_at: '2026-11-17T10:00:00Z',
 });
 const inUse = (code: string) => ({ status: 409, body: { type: 'about:blank', title: 'Conflict', status: 409, code } });
-const all = ['assets:read', 'assets:write', 'accounts:read', 'accounts:write', 'secrets:write'];
+const all = ['assets:read', 'assets:write', 'assets:disable', 'accounts:read', 'accounts:write', 'secrets:write'];
 
 function server(extra: Parameters<typeof fakeServer>[0], permissions = all) {
   return fakeServer([
@@ -254,7 +254,7 @@ describe('asset page', () => {
     await user.clear(port);
     await user.type(port, '2222');
     await user.click(within(form).getByLabelText('sftp'));
-    await user.selectOptions(within(form).getByLabelText('nœud'), 'aucun nœud');
+    await user.selectOptions(within(form).getByLabelText('dossier'), 'aucun dossier');
     await user.click(within(form).getByRole('button', { name: /enregistrer/ }));
     expect(await screen.findByRole('heading', { name: 'prd-web-02' })).toBeInTheDocument();
     expect(calls.filter((c) => c.method === 'PATCH').map((c) => c.body)).toEqual([
@@ -281,24 +281,132 @@ describe('asset page', () => {
     expect(calls.filter((c) => c.method === 'PATCH')).toHaveLength(1);
   });
 
-  it('deletes a never-used asset after a confirmation, and explains why a used one stays', async () => {
-    let used = true;
-    const calls = server([
-      on('GET', `${base}/assets/${asset.id}`, () => ({ status: 200, body: asset })),
-      on('GET', `${base}/assets/${asset.id}/accounts?limit=500`, () => ({ status: 200, body: { items: [] } })),
-      on('DELETE', `${base}/assets/${asset.id}`, () => (used ? inUse('ASSET_IN_USE') : { status: 204 })),
-    ]);
+  const preview = {
+    sessions: 12, open_sessions: 0, recordings: 10, recording_bytes: 2048, commands: 230, file_transfers: 4,
+    rules_changed: 1, rules_deleted: 2, jump_zones: [] as string[], may_erase_history: false,
+  };
+  const waiting = { id: 'dr-1', requested_by_username: 'bob', requested_at: '2026-12-31T08:00:00Z', history: 'keep', mine: false };
+  const request = {
+    id: 'dr-1', asset_id: asset.id, asset_name: asset.name, asset_status: 'disabled', requested_by: 'u-bob', requested_by_username: 'bob', reason: 'remplacé',
+    history: 'keep', status: 'pending', created_at: '2026-12-31T08:00:00Z', self_approved: false, may_decide: true, may_erase_history: false,
+  };
+  /** The asset page, with a deletion asked for when pending is set. */
+  const deleting = (o: { pending?: object; request?: object; preview?: object; permissions?: string[] } = {}) => {
+    let pending: object | undefined = o.pending;
+    return server(
+      [
+        on('GET', `${base}/assets/${asset.id}`, () => ({ status: 200, body: { ...asset, ...(pending ? { pending_deletion: pending } : {}) } })),
+        on('GET', `${base}/assets/${asset.id}/accounts?limit=500`, () => ({ status: 200, body: { items: [] } })),
+        on('GET', `${base}/assets/${asset.id}/deletion`, () => ({ status: 200, body: { ...preview, ...o.preview } })),
+        on('GET', /\/asset-deletion-requests\?/, () => ({ status: 200, body: { items: pending ? [{ ...request, ...o.request }] : [] } })),
+        on('POST', `${base}/assets/${asset.id}/deletion-requests`, () => {
+          pending = { ...waiting, mine: true };
+          return { status: 201, body: request };
+        }),
+        on('POST', /\/asset-deletion-requests\/dr-1\//, () => {
+          pending = undefined;
+          return { status: 200, body: request };
+        }),
+      ],
+      o.permissions ?? ['assets:read'],
+    );
+  };
+  const posts = (calls: ReturnType<typeof server>) => calls.filter((c) => c.method === 'POST').map((c) => [c.path.replace(base, ''), c.body]);
+
+  it('lets whoever sees the asset ask for its deletion, with a reason, then withdraw it', async () => {
+    const calls = deleting();
     const user = userEvent.setup();
     renderApp(`/admin/assets/${asset.id}`);
-    await user.click(await screen.findByRole('button', { name: 'supprimer' }));
-    expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(0);
-    await user.click(screen.getByRole('button', { name: 'confirmer la suppression' }));
-    expect(await screen.findByText(/Cet asset a déjà servi/)).toBeInTheDocument();
-    used = false;
-    await user.click(screen.getByRole('button', { name: 'supprimer' }));
-    await user.click(screen.getByRole('button', { name: 'confirmer la suppression' }));
+    const ask = await screen.findByRole('button', { name: 'demander la suppression' });
+    expect(screen.queryByRole('button', { name: 'désactiver' })).not.toBeInTheDocument();
+    await user.click(ask);
+    const dialog = screen.getByRole('dialog', { name: 'Demander la suppression de prd-web-01' });
+    expect(within(dialog).getByLabelText('garder l’historique')).toBeChecked();
+    expect(within(dialog).getByRole('button', { name: 'envoyer la demande' })).toBeDisabled();
+    await user.type(within(dialog).getByLabelText('pourquoi ?'), 'remplacé');
+    await user.click(within(dialog).getByLabelText('effacer l’historique'));
+    expect(within(dialog).getByText(/^Effacement définitif/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'envoyer la demande' }));
+    expect(await screen.findByText(/^Vous avez demandé la suppression/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'demander la suppression' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'retirer la demande' }));
+    expect(await screen.findByRole('button', { name: 'demander la suppression' })).toBeInTheDocument();
+    expect(posts(calls)).toEqual([
+      [`/assets/${asset.id}/deletion-requests`, { reason: 'remplacé', history: 'erase' }],
+      ['/asset-deletion-requests/dr-1/cancel', undefined],
+    ]);
+  });
+
+  it('tells the others that the deletion is asked for, and lets them ask nothing more', async () => {
+    deleting({ pending: waiting });
+    renderApp(`/admin/assets/${asset.id}`);
+    expect(await screen.findByText(/^Suppression demandée par bob le .* En attente d’approbation\.$/)).toBeInTheDocument();
+    for (const name of ['demander la suppression', 'examiner', 'retirer la demande']) expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
+  });
+
+  it('shows an approver what goes before they approve', async () => {
+    const calls = deleting({ pending: waiting, permissions: ['assets:read', 'assets:delete'] });
+    const user = userEvent.setup();
+    renderApp(`/admin/assets/${asset.id}`);
+    await user.click(await screen.findByRole('button', { name: 'examiner' }));
+    const dialog = screen.getByRole('dialog', { name: 'Supprimer prd-web-01' });
+    expect(await within(dialog).findByText('10 (2.0 Kio)')).toBeInTheDocument();
+    expect(within(dialog).getByText('remplacé')).toBeInTheDocument();
+    expect(posts(calls)).toEqual([]);
+    await user.click(within(dialog).getByRole('button', { name: 'approuver et supprimer' }));
     expect(await screen.findByRole('heading', { name: 'Assets' })).toBeInTheDocument();
-    expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(2);
+    expect(posts(calls)).toEqual([['/asset-deletion-requests/dr-1/approve', {}]]);
+  });
+
+  it('lets an approver approve as soon as they have disabled the asset', async () => {
+    let status = 'active';
+    server(
+      [
+        on('GET', `${base}/assets/${asset.id}`, () => ({ status: 200, body: { ...asset, status, pending_deletion: waiting } })),
+        on('PATCH', `${base}/assets/${asset.id}`, () => {
+          status = 'disabled';
+          return { status: 200, body: { ...asset, status } };
+        }),
+        on('GET', `${base}/assets/${asset.id}/accounts?limit=500`, () => ({ status: 200, body: { items: [] } })),
+        on('GET', `${base}/assets/${asset.id}/deletion`, () => ({ status: 200, body: preview })),
+        on('GET', /\/asset-deletion-requests\?/, () => ({ status: 200, body: { items: [{ ...request, asset_status: status }] } })),
+      ],
+      ['assets:read', 'assets:write', 'assets:disable', 'assets:delete'],
+    );
+    const user = userEvent.setup();
+    renderApp(`/admin/assets/${asset.id}`);
+    await screen.findByRole('button', { name: 'examiner' });
+    await user.click(screen.getByRole('button', { name: 'désactiver' }));
+    await screen.findByRole('button', { name: 'réactiver' });
+    await user.click(screen.getByRole('button', { name: 'examiner' }));
+    const dialog = screen.getByRole('dialog', { name: 'Supprimer prd-web-01' });
+    await waitFor(() => { expect(within(dialog).getByRole('button', { name: 'approuver et supprimer' })).toBeEnabled(); });
+  });
+
+  it('refuses with a comment, and says what stands in the way of an approval', async () => {
+    const calls = deleting({
+      pending: waiting,
+      request: { asset_status: 'active', history: 'erase' },
+      preview: { open_sessions: 2, jump_zones: ['dmz'] },
+      permissions: ['assets:read', 'assets:delete'],
+    });
+    const user = userEvent.setup();
+    renderApp(`/admin/assets/${asset.id}`);
+    await user.click(await screen.findByRole('button', { name: 'examiner' }));
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'examiner' }));
+    const dialog = screen.getByRole('dialog');
+    expect(await within(dialog).findByText('Sessions ouvertes : 2. Coupez-les d’abord.')).toBeInTheDocument();
+    expect(within(dialog).getByText(/^Machine de rebond de : dmz/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/il faut le désactiver d’abord/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/^Effacer l’historique demande un droit/)).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'approuver, supprimer et effacer' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: 'refuser' })).toBeDisabled();
+    await user.type(within(dialog).getByLabelText('commentaire'), 'encore utilisé');
+    await user.click(within(dialog).getByRole('button', { name: 'refuser' }));
+    expect(await screen.findByRole('button', { name: 'demander la suppression' })).toBeInTheDocument();
+    expect(posts(calls)).toEqual([['/asset-deletion-requests/dr-1/deny', { comment: 'encore utilisé' }]]);
   });
 
   it('shows what the gateways trusted and forgets it after a confirmation', async () => {
@@ -647,7 +755,7 @@ describe('asset page', () => {
     ]);
     const user = userEvent.setup();
     renderApp('/admin/assets');
-    await user.click(await screen.findByRole('button', { name: '+ nouvel asset' }));
+    await user.click(await screen.findByRole('button', { name: 'nouvel asset' }));
     const form = screen.getByRole('form', { name: 'nouvel asset' });
     await user.type(within(form).getByLabelText('nom'), 'prd-web-01');
     await user.type(within(form).getByLabelText('adresse'), '10.0.0.11');
@@ -684,7 +792,7 @@ describe('asset page', () => {
     ]);
     const user = userEvent.setup();
     renderApp('/admin/assets');
-    await user.click(await screen.findByRole('button', { name: '+ nouvel asset' }));
+    await user.click(await screen.findByRole('button', { name: 'nouvel asset' }));
     const form = screen.getByRole('form', { name: 'nouvel asset' });
     await user.type(within(form).getByLabelText('nom'), 'prd-web-01');
     await user.type(within(form).getByLabelText('adresse'), '10.0.0.11');
@@ -728,33 +836,32 @@ describe('nodes', () => {
     ]);
     const user = userEvent.setup();
     renderApp('/admin/assets');
-    await user.click(await screen.findByRole('button', { name: /^plus/ }));
-    await user.click(screen.getByRole('menuitem', { name: 'gérer les nœuds' }));
-    const panel = screen.getByRole('region', { name: 'nœuds' });
-    const create = within(panel).getByRole('form', { name: 'nouveau nœud' });
-    await user.type(within(create).getByLabelText('nouveau nœud'), 'bases');
-    await user.selectOptions(within(create).getByLabelText('dans'), 'production');
-    await user.click(within(create).getByRole('button', { name: /créer/ }));
+    const tree = await screen.findByRole('navigation', { name: 'dossiers' });
+    const act = async (name: string, item: string) => {
+      await user.click(await within(tree).findByRole('button', { name: `actions du dossier ${name}` }));
+      await user.click(screen.getByRole('menuitem', { name: item }));
+    };
+    await act('production', 'nouveau sous-dossier');
+    await user.type(within(tree).getByRole('textbox', { name: 'nom du dossier' }), 'bases{Enter}');
     await waitFor(() => {
       expect(calls.filter((c) => c.method === 'POST').map((c) => c.body)).toEqual([{ name: 'bases', parent_id: nodes[0]?.id }]);
     });
 
     // production/web moves to the top; it cannot go below itself.
-    const row = (text: string) => within(panel).getAllByText(text).find((e) => e.tagName === 'TD')?.closest('tr') as HTMLElement;
-    const web = row('production/web');
-    await user.click(within(web).getByRole('button', { name: 'renommer / déplacer' }));
-    const edit = within(panel).getByRole('form', { name: 'modifier le nœud web' });
-    const parent = within(edit).getByLabelText('dans');
-    expect(within(parent).queryByRole('option', { name: 'production/web' })).not.toBeInTheDocument();
-    await user.selectOptions(parent, '(racine)');
-    await user.click(within(edit).getByRole('button', { name: /enregistrer/ }));
+    await act('web', 'déplacer dans…');
+    const pick = screen.getByRole('group', { name: 'déplacer dans…' });
+    expect(within(pick).queryByRole('button', { name: 'production / web' })).not.toBeInTheDocument();
+    await user.click(within(pick).getByRole('button', { name: '(racine)' }));
     await waitFor(() => {
       expect(calls.filter((c) => c.method === 'PATCH').map((c) => c.body)).toEqual([{ parent_id: '00000000-0000-0000-0000-000000000000' }]);
     });
 
-    const prod = row('production');
-    await user.click(within(prod).getByRole('button', { name: 'supprimer' }));
-    await user.click(within(prod).getByRole('button', { name: 'supprimer production ?' }));
-    expect(await within(panel).findByText(/Ce nœud contient encore/)).toBeInTheDocument();
+    // An empty name changes nothing; a folder that is not empty stays.
+    await act('web', 'renommer');
+    await user.clear(within(tree).getByRole('textbox', { name: 'nom du dossier' }));
+    await user.keyboard('{Enter}');
+    expect(calls.filter((c) => c.method === 'PATCH')).toHaveLength(1);
+    await act('production', 'supprimer');
+    expect(await within(tree).findByText(/Ce dossier contient encore/)).toBeInTheDocument();
   });
 });

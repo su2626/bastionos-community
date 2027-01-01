@@ -14,7 +14,6 @@ import { App } from '../App';
 import { createQueryClient } from '../lib/queryClient';
 import '../theme.css';
 import '../app.css';
-import '../skin-classic.css';
 
 /**
  * Links the console writes as plain anchors or window.open (the SQL

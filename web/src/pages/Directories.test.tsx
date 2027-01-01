@@ -166,7 +166,7 @@ describe('directories', () => {
     expect(within(form).getByLabelText('Filtre des utilisateurs')).toHaveAttribute('placeholder', '(&(objectCategory=person)(objectClass=user))');
     await u.type(within(form).getByLabelText('Nom'), 'Corp');
     await u.type(within(form).getByLabelText('Adresse'), 'ldaps://dc1.corp.example');
-    await u.type(within(form).getByLabelText('Compte de lecture (DN)'), 'cn=sync,dc=corp');
+    await u.type(within(form).getByLabelText('Compte de lecture'), 'cn=sync,dc=corp');
     await u.type(within(form).getByLabelText('Mot de passe'), 'bind password');
     await u.type(within(form).getByLabelText('Base des utilisateurs'), 'dc=corp');
     await u.click(within(form).getByRole('button', { name: /créer/ }));

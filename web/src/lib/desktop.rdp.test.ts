@@ -22,6 +22,13 @@ describe('native RDP files', () => {
     expect(f.some((l) => l.startsWith('password'))).toBe(false);
   });
 
+  it('opens in full screen, scaled when put back in a window', () => {
+    const f = rdpFile('abc', 'h', 3389).split('\r\n');
+    expect(f).toContain('screen mode id:i:2');
+    expect(f).toContain('smart sizing:i:1');
+    expect(f).toContain('dynamic resolution:i:0');
+  });
+
   it('names the file after the asset, safely', () => {
     expect(rdpFileName('srv-win-rdp')).toBe('srv-win-rdp.rdp');
     expect(rdpFileName('../a b/c')).toBe('_a_b_c.rdp');

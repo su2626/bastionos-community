@@ -45,8 +45,8 @@ describe('assets CSV import', () => {
     ]);
     const user = userEvent.setup();
     renderApp('/admin/assets');
-    await user.click(await screen.findByRole('button', { name: /^plus/ }));
-    await user.click(screen.getByRole('menuitem', { name: 'importer CSV' }));
+    await user.click(await screen.findByRole('button', { name: /importer CSV/ }));
+    await user.click(screen.getByRole('button', { name: 'importer CSV' }));
     await user.click(screen.getByLabelText('mettre à jour avec les valeurs du fichier'));
     const csv = 'name,address,platform\nweb-01,10.0.0.1,linux\n';
     await user.upload(screen.getByLabelText('fichier'), new File([csv], 'assets.csv', { type: 'text/csv' }));
@@ -66,8 +66,8 @@ describe('assets CSV import', () => {
     server(['assets:read']);
     const user = userEvent.setup();
     renderApp('/admin/assets');
-    await user.click(await screen.findByRole('button', { name: /^plus/ }));
-    expect(screen.getByRole('menuitem', { name: 'exporter CSV' })).toBeInTheDocument();
-    expect(screen.queryByRole('menuitem', { name: 'importer CSV' })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: /importer CSV/ }));
+    expect(screen.getByRole('button', { name: 'exporter CSV' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'importer CSV' })).not.toBeInTheDocument();
   });
 });

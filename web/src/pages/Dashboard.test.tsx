@@ -22,7 +22,7 @@ const activity = {
 
 function server(permissions: string[], noAccount = 0) {
   return fakeServer([
-    on('GET', '/auth/session', () => ({ status: 200, body: sessionInfo({ preferences: { ui_theme: 'classic', terminal_theme: 'bastion', locale: 'fr', terminal_suggestions: true } }) })),
+    on('GET', '/auth/session', () => ({ status: 200, body: sessionInfo({ preferences: { ui_theme: 'amber', terminal_theme: 'bastion', locale: 'fr', terminal_suggestions: true } }) })),
     on('GET', /^\/orgs\?/, () => ({ status: 200, body: { items: [ORG] } })),
     on('GET', `${base}/permissions`, () => ({ status: 200, body: { permissions } })),
     on('GET', `${base}/inventory/summary`, () => ({
@@ -69,8 +69,8 @@ afterEach(() => {
   localStorage.clear();
 });
 
-describe('classic dashboard', () => {
-  it('shows the figures, the connections per day, the sessions online and the most used assets', async () => {
+describe('dashboard', () => {
+  it('shows the figures, the connections per day and the sessions online', async () => {
     const calls = server(['assets:read', 'sessions:read']);
     renderApp('/admin');
     expect(await screen.findByRole('heading', { name: 'Tableau de bord' })).toBeInTheDocument();
@@ -80,8 +80,6 @@ describe('classic dashboard', () => {
     expect(today).toHaveTextContent('9 hier');
     const live = screen.getByRole('heading', { name: 'Sessions en ligne' }).closest('section');
     expect(await within(live as HTMLElement).findByRole('link', { name: 'web-01' })).toHaveAttribute('href', '/admin/sessions/c1/recordings');
-    const top = screen.getByRole('heading', { name: 'Assets les plus utilisés' }).closest('section');
-    expect(within(top as HTMLElement).getByText('db-01')).toBeInTheDocument();
     // The browser's time zone sets the day boundaries.
     expect(calls.some((c) => c.path.includes('/connection-activity?days=7&tz='))).toBe(true);
   });
@@ -99,8 +97,8 @@ describe('classic dashboard', () => {
     server(['assets:read', 'sessions:read'], 2);
     renderApp('/admin');
     const todo = await screen.findByRole('region', { name: 'À traiter' });
-    expect(await within(todo).findByRole('link', { name: /1 session\(s\) en cours/ })).toHaveAttribute('href', '/admin/sessions');
-    expect(within(todo).getByRole('link', { name: /2 asset\(s\) sans compte/ })).toHaveAttribute('href', '/admin/assets');
+    expect(await within(todo).findByRole('link', { name: /session\(s\) en cours 1/ })).toHaveAttribute('href', '/admin/sessions');
+    expect(within(todo).getByRole('link', { name: /asset\(s\) sans compte.* 2$/ })).toHaveAttribute('href', '/admin/assets');
     expect(within(todo).queryByText(/sans secret/)).not.toBeInTheDocument();
   });
 });

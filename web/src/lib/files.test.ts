@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Lefeuvre IT Systems
 
-import { CHUNK, FileChannel, FileOpError, humanSize, join, parentOf, parseAnswer, validName } from './files';
+import { CHUNK, FileChannel, FileOpError, join, parentOf, parseAnswer, validName } from './files';
 
 function channel() {
   const texts: Record<string, unknown>[] = [];
@@ -51,15 +51,59 @@ describe('file channel', () => {
   it('downloads the binary messages between the size and the result', async () => {
     const { ch, texts, answer } = channel();
     const seen: [number, number][] = [];
-    const got = ch.get('/f', (d, t) => seen.push([d, t]));
+    const parts: ArrayBuffer[] = [];
+    const got = ch.get('/f', (b) => { parts.push(b); }, { progress: (d, t) => { seen.push([d, t]); } });
     await tick();
     expect(texts).toEqual([{ type: 'get', id: 1, path: '/f' }]);
     answer({ type: 'file', id: 1, size: 6 });
     ch.binary(new TextEncoder().encode('abc').buffer);
     ch.binary(new TextEncoder().encode('def').buffer);
     answer({ type: 'result', id: 1, ok: true });
-    expect(await (await got).text()).toBe('abcdef');
+    await got;
+    expect(await new Blob(parts).text()).toBe('abcdef');
     expect(seen).toEqual([[0, 6], [3, 6], [6, 6]]);
+  });
+
+  it('reads folders during a transfer, one transfer at a time', async () => {
+    const { ch, texts, answer } = channel();
+    const parts: ArrayBuffer[] = [];
+    const got = ch.get('/big', (b) => { parts.push(b); });
+    const next = ch.get('/next', () => undefined);
+    await tick();
+    const list = ch.list('/');
+    await tick();
+    expect(texts.map((m) => [m.type, m.id])).toEqual([['get', 1], ['list', 2]]);
+    answer({ type: 'file', id: 1, size: 1 });
+    answer({ type: 'result', id: 2, ok: true, path: '/', entries: [] });
+    await expect(list).resolves.toMatchObject({ path: '/' });
+    ch.binary(new TextEncoder().encode('x').buffer);
+    answer({ type: 'result', id: 1, ok: true });
+    await got;
+    expect(parts).toHaveLength(1);
+    await tick();
+    expect(texts[2]).toMatchObject({ type: 'get', id: 3, path: '/next' });
+    ch.close();
+    await expect(next).rejects.toEqual(new FileOpError('closed'));
+  });
+
+  it('stops a transfer: the gateway is told, nothing more is sent, the answer ends it', async () => {
+    const { ch, texts, binaries, answer, setBuffered } = channel();
+    const stop = new AbortController();
+    const up = ch.put('/up', new Blob([new Uint8Array(3 * CHUNK)]), { signal: stop.signal });
+    await tick();
+    setBuffered(64 * 1024 * 1024);
+    answer({ type: 'accept', id: 1 });
+    await tick();
+    stop.abort();
+    expect(texts.at(-1)).toEqual({ type: 'cancel', id: 1 });
+    setBuffered(0);
+    await new Promise((r) => setTimeout(r, 60));
+    expect(binaries).toHaveLength(0);
+    answer({ type: 'result', id: 1, ok: false, error: 'canceled' });
+    await expect(up).rejects.toEqual(new FileOpError('canceled'));
+    // One stopped before its turn is never asked for.
+    await expect(ch.put('/later', new Blob(['a']), { signal: stop.signal })).rejects.toEqual(new FileOpError('canceled'));
+    expect(texts).toHaveLength(2);
   });
 
   it('uploads in chunks once accepted, waiting while the socket is full', async () => {
@@ -105,9 +149,6 @@ describe('paths', () => {
     expect(join('/home', 'a')).toBe('/home/a');
     expect(['a', 'a b', '.env'].every(validName)).toBe(true);
     expect(['', '.', '..', 'a/b', 'a\0'].some(validName)).toBe(false);
-    expect(humanSize(512)).toBe('512 B');
-    expect(humanSize(2048)).toBe('2.0 KiB');
-    expect(humanSize(5 * 1024 * 1024 * 1024)).toBe('5.0 GiB');
     expect(parseAnswer('{"type":"result"}')).toBeNull();
     expect(parseAnswer('nope')).toBeNull();
   });

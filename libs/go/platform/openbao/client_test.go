@@ -295,6 +295,80 @@ func TestLogsInAgainWhenTheTokenIsRefused(t *testing.T) {
 	}
 }
 
+// waitLogins waits for the n-th login, with a token held.
+func waitLogins(t *testing.T, f *fakeBao, c *Client, n int) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		f.mu.Lock()
+		logins := f.logins
+		f.mu.Unlock()
+		if logins == n && c.Authenticated() {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("logins %d, want %d with a valid token", logins, n)
+		}
+	}
+}
+
+// expire makes the token c holds as old as one obtained a lifetime ago.
+func (f *fakeBao) expire(c *Client) {
+	f.mu.Lock()
+	f.wiped = true
+	f.mu.Unlock()
+	c.mu.Lock()
+	c.loggedIn = c.loggedIn.Add(-2 * time.Hour)
+	c.expiresAt = c.expiresAt.Add(-2 * time.Hour)
+	c.mu.Unlock()
+}
+
+// A gateway logs in at start, then waits on standby, where nothing renews
+// its token (ADR-0143). When it takes over after the token's lifetime, it
+// logs in again at once and does not serve without OpenBao for an hour.
+func TestLogsInAgainAfterALongStandby(t *testing.T) {
+	f := &fakeBao{kvType: "kv", kvVersion: "2"}
+	c := testClient(t, f, "ssh-gateway")
+	if err := c.Login(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.expire(c)
+	go c.Run(t.Context())
+	waitLogins(t, f, c, 2)
+	if err := c.HealthCheck(t.Context()); err != nil {
+		t.Fatalf("after the new login: %v", err)
+	}
+}
+
+// A token still good when the wait ends is renewed, not replaced.
+func TestKeepsAValidTokenAfterAStandby(t *testing.T) {
+	f := &fakeBao{kvType: "kv", kvVersion: "2"}
+	c := testClient(t, f, "ssh-gateway")
+	if err := c.Login(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	c.expiresAt = c.expiresAt.Add(-30 * time.Minute)
+	go c.Run(t.Context())
+	time.Sleep(200 * time.Millisecond)
+	waitLogins(t, f, c, 1)
+}
+
+// The token expires while the service serves (renewals lost, machine
+// suspended): the readiness check has the client log in again.
+func TestLogsInAgainWhenTheTokenExpired(t *testing.T) {
+	f := &fakeBao{kvType: "kv", kvVersion: "2"}
+	c := testClient(t, f, "ssh-gateway")
+	if err := c.Login(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	go c.Run(t.Context())
+	time.Sleep(200 * time.Millisecond) // the watcher runs
+	f.expire(c)
+	if err := c.HealthCheck(t.Context()); err == nil {
+		t.Fatal("health check passed with an expired token")
+	}
+	waitLogins(t, f, c, 2)
+}
+
 // A token just obtained is kept even if it is refused, so that a policy
 // without lookup-self cannot turn the readiness check into a login loop.
 func TestFreshTokenIsKeptWhenRefused(t *testing.T) {

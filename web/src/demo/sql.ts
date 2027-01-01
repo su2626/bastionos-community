@@ -10,6 +10,8 @@ export interface Result {
   rows: (string | null)[][];
   row_count: number;
   tag?: string;
+  /** The columns the masking policies of the demo cover. */
+  masked?: number[];
 }
 
 interface Table {
@@ -46,7 +48,10 @@ const TABLES: Record<string, Record<string, Table>> = {
 const DATABASES = ['orders', 'postgres'];
 
 function result(columns: string[], rows: (string | null)[][]): Result {
-  return { columns, rows, row_count: rows.length, tag: `SELECT ${String(rows.length)}` };
+  // The "email-addresses" policy of the demo, as the gateway applies it.
+  const masked = columns.flatMap((c, i) => (/^(.*_)?email$/i.test(c) ? [i] : []));
+  const shown = masked.length === 0 ? rows : rows.map((r) => r.map((v, i) => (v && masked.includes(i) ? v.replace(/^(.)[^@]*/, '$1***') : v)));
+  return { columns, rows: shown, row_count: rows.length, tag: `SELECT ${String(rows.length)}`, ...(masked.length > 0 && { masked }) };
 }
 
 /** The value compared to a column in the WHERE clause (n.nspname = 'public'). */

@@ -142,7 +142,7 @@ func Command(component string) app.Command {
 			comp := fs.String("component", component, "component whose role and policy to use")
 			allowSeal := false
 			if args[0] == "policy" {
-				fs.BoolVar(&allowSeal, "allow-seal", false, "let the control plane seal an OpenBao dedicated to BastionOS during a full freeze")
+				fs.BoolVar(&allowSeal, "allow-seal", false, "let the control plane seal OpenBao during a full freeze; never for an OpenBao other applications use")
 			}
 			if err := fs.Parse(args[1:]); err != nil {
 				return 2

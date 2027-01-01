@@ -23,7 +23,7 @@ import (
 // be reset (admin reset-mfa).
 func runResealMFA(ctx context.Context, env app.CommandEnv, args []string) int {
 	if len(args) != 0 {
-		fmt.Fprintln(env.Stderr, adminUsage)
+		fmt.Fprintln(env.Stderr, adminUsage())
 		return 2
 	}
 	raw := env.Config.Secret("MFA_SEED_KEY")

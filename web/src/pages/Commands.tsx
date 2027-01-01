@@ -3,7 +3,7 @@
 
 import { useState } from 'react';
 import { Link, useParams } from 'react-router';
-import { ErrorLine, Loading } from '../components/ui';
+import { ErrorLine, Loading, Pager } from '../components/ui';
 import { decisionOf, useCommands, type Command } from '../lib/commands';
 import { useConnection } from '../lib/connections';
 import { useDateFormat, useT } from '../lib/i18n';
@@ -101,18 +101,7 @@ export function CommandsPage() {
           </table>
         </div>
       )}
-      <div className="keys">
-        <span>{t('cmd.note')}</span>
-        <span className="r">
-          {t('keys.page', { n: cursors.length + 1 })}
-          <button type="button" className="btn" disabled={cursors.length === 0} onClick={() => { setCursors(cursors.slice(0, -1)); }}>
-            [ {t('keys.prev')}
-          </button>
-          <button type="button" className="btn" disabled={!next} onClick={() => { if (next) setCursors([...cursors, next]); }}>
-            {t('keys.next')} ]
-          </button>
-        </span>
-      </div>
+      <Pager page={cursors.length + 1} note={t('cmd.note')} onPrev={cursors.length > 0 ? () => { setCursors(cursors.slice(0, -1)); } : undefined} onNext={next ? () => { setCursors([...cursors, next]); } : undefined} />
     </>
   );
 }

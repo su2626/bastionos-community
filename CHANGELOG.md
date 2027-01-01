@@ -8,7 +8,208 @@ bundle `installer:X.Y.Z`, and the signed Enterprise archive
 tag whose version has no section here or differs from the Helm chart's.
 How to cut a version: [docs/deployment/RELEASING.md](docs/deployment/RELEASING.md).
 
-## [Unreleased]
+## [1.6.6] - 2027-01-01
+
+One console, dark or light; assets in folders, deleted on approval; a
+two-sided SFTP client; recordings in your own S3 bucket; and Active
+Directory and single sign-on that follow the accounts closed elsewhere.
+Upgrade with `sudo bastionos upgrade 1.6.6` (database migrations 0112 to
+0118, applied by the upgrade).
+
+After the upgrade:
+
+- **Database clients that pinned the certificate.** The certificate of the
+  database gateway now names the bastion, with the same key. A client that
+  was given the previous certificate file must be given the new one
+  (`deploy/compose/.secrets/db-listener-tls/cert.pem`). Kubeconfigs already
+  downloaded keep working.
+- **Single sign-on with OpenID Connect.** Add `offline_access` to the scopes
+  of the providers you already have, so that an account disabled there loses
+  its access here.
+- **Active Directory.** Expired accounts are disabled, and users renamed in
+  the directory renamed here, at the first synchronization: run a preview
+  first. A sign-in name claimed by the directories of two organizations
+  opens no session any more: remove it from one of them.
+- **Scripts.** Deleting an asset through the API is now a deletion request,
+  and the storage of the recordings is changed from the console only, no
+  longer with an API token.
+- **High availability, witness already in place.** It received, when it
+  joined, shared secrets that it does not use. Once it runs 1.6.6, delete
+  them ([HA-TWO-HOSTS.md](docs/deployment/HA-TWO-HOSTS.md#a-witness-that-joined-before-166)),
+  and renew those that someone else may have read there.
+
+### Added
+
+- **Folders in plain sight, and assets filed by a drop** (Community). The
+  Assets page shows its folders with the number of assets in each, and what
+  is filed nowhere under *No folder*. Drag one or several ticked assets onto
+  a folder, or pick the folder from a list, to file them; each move can be
+  undone. Folders are created, renamed, moved and deleted in place. What the
+  console called nodes is now called folders everywhere, in the six
+  languages; the API keeps `nodes`. In the asset list and its CSV export,
+  `node_id` set to the nil UUID keeps the assets in no node, and the list of
+  nodes counts the `assets` of each
+  ([INVENTORY.md](docs/features/INVENTORY.md)).
+- **Three machines with your own OpenBao** (Enterprise). `bastionos ha init`
+  no longer refuses an installation that uses an external OpenBao:
+  BastionOS replicates PostgreSQL and the storage on the two hosts and the
+  witness, and OpenBao stays yours, at one address. The witness then runs
+  etcd and a small health service instead of an OpenBao node
+  ([HA-TWO-HOSTS.md](docs/deployment/HA-TWO-HOSTS.md#with-your-own-openbao),
+  ADR-0146 amended).
+- **Session recordings in your own S3 bucket, with Compose** (Community).
+  `sudo bastionos recordings storage s3` tests the bucket, copies the
+  recordings already made and switches to it; they no longer stay on the
+  host's disk. `bastionos recordings storage local` goes back. Nothing
+  changes for an installation that does not run it
+  ([RECORDING-STORAGE.md](docs/deployment/RECORDING-STORAGE.md), ADR-0163).
+- **The bucket of the recordings, chosen in the console** (Community).
+  *Settings > Recordings* sends the session recordings to an S3 bucket:
+  the bucket is tried before it is saved, the change needs no restart and
+  cuts no session, and it holds for every host. The recordings already made
+  stay readable where they are, or are moved with one button
+  ([RECORDING-STORAGE.md](docs/deployment/RECORDING-STORAGE.md), ADR-0166,
+  migration 0117).
+- **Files from one asset to another** (Community). The left side of the SFTP
+  tab shows this computer or another asset: files and folders go straight
+  from one to the other through BastionOS, never through the computer. Each
+  asset keeps its own rights and its own trace: a download on one, an upload
+  on the other, tied together in the audit. A copy that does not come whole
+  replaces nothing
+  ([SSH-WEB-TERMINAL.md](docs/features/SSH-WEB-TERMINAL.md)).
+- **An approver adjusts an access request** (Access Workflow). Before
+  accepting, they may change the duration, up to the workflow's longest, and
+  the start; the reason is then required, shown to the requester and kept in
+  the audit, as is the comment of every approval. The change is refused when
+  the workflow would ask for other approvals with it. *My access*, when
+  empty, offers to ask for an access to those a workflow lets.
+- **Old assets can be deleted**, even once used or named by a rule, and
+  free their place in the license. The request says whether to keep the
+  history of the asset (sessions, recordings, commands, file transfers) or
+  to erase it. Erasing needs the right `history:erase` (administrators only,
+  unless a custom role gives it). The audit log always stays
+  ([INVENTORY.md](docs/features/INVENTORY.md#deleting-an-asset), ADR-0164).
+- **The deletion of an asset is asked for, then approved.** Whoever sees an
+  asset can ask, with a reason; the asset then shows who asked, and nobody
+  can ask twice. A supervisor or an administrator other than the requester
+  approves, once the asset is disabled. `assets:delete` is now the right to
+  approve: operators no longer hold it. Disabling an asset is a right of its
+  own, `assets:disable` (administrators, operators, and the custom roles and
+  API tokens that could edit an asset before). `DELETE
+  /orgs/{orgId}/assets/{assetId}` is replaced by deletion requests
+  (ADR-0165).
+
+- **Active Directory as Windows writes it** (Community). Users sign in as
+  `bob@corp.example` or `CORP\bob`, in the console and through the SSH
+  gateway; accented names lose their accents instead of being left out;
+  a user renamed in the directory is renamed here. `BASTION_DIRECTORY_HOSTS`
+  gives the address of domain controllers that the DNS does not know
+  (ADR-0029, ADR-0030, migration 0113).
+- **Single sign-on follows the provider** (Enterprise). A user that the
+  OpenID Connect provider no longer accepts loses their sessions, tokens and
+  connections within about a minute. `BASTION_SSO_CA_FILE` (Helm:
+  `controlplane.ssoCAConfigMap`) trusts a provider whose certificate is
+  private, and the sign-in page says why a sign-in is refused (ADR-0031).
+
+### Changed
+- The console has one look, dark or light, calmer and better organised
+  (ADR-0015). The *Console* and *Classic* layouts are merged: a neutral top
+  bar, a menu of 22 entries whose related pages are tabs, symbols for
+  recurring actions, folders that fold, and amber kept for the open tab, the
+  main action and what waits for someone. A theme chosen before becomes dark
+  or light, whichever it was closest to.
+- The web terminal keeps the room for the sessions: one bar on top, one tree
+  with the favourites first, the recent connections in the new tab, the
+  layouts and the terminal's theme behind one symbol, and the actions of the
+  session in the status line.
+- The SFTP tab is a two-sided client: this computer on the left, the server
+  on the right, the transfers below. Files and whole folders go by drag and
+  drop, double click or the arrows; a transfer can be stopped, and folders
+  browsed meanwhile. Chrome and Edge can open a folder of the computer;
+  elsewhere files are dropped or chosen, and folders download as a ZIP
+  archive. A file being replaced stays as it was until the new one is whole.
+- The dashboard says what waits for someone first. The recent events, the
+  most used assets and the breakdown by platform left it: the audit overview
+  and the asset list have them.
+- A row of the asset list opens its sheet beside the list; two dots count
+  and filter the active and the disabled assets.
+- The panic mode page tells the targeted freeze from the full one, shows from
+  the start whether OpenBao can be frozen too and why not, and warns when no
+  key holder could lift a full freeze.
+- The License page has one import field: the license file already carries its
+  trust registry. A registry alone, to revoke an isolated license, goes in the
+  same field, and `controlplane license import` takes it too.
+- "Freeze BastionOS and OpenBao" works with the bundled OpenBao, on one host
+  or three: every node is sealed, and stays so while the freeze lasts. After
+  the lift, `sudo bastionos unseal` on each host opens it again; no key is
+  asked. The page says "sealed" only once every node is.
+- An external OpenBao cluster is sealed whole too, and the page sends each
+  unseal key to all its nodes. If you allowed sealing, render the policy again
+  (`controlplane openbao policy --allow-seal`): it now reads `sys/ha-status`.
+- The panel beside a list (users, groups, organizations, roles, zones, site
+  gateways, external access portals, supervision, reusable accounts, audit
+  export) has clear parts, and its boxes line up with their names. Forms with
+  boxes or choices follow the same layout. Explanations moved behind a small
+  « i ».
+- E-mail notifications are one grid: a column per recipient, other addresses
+  added on demand, and a single save for every change.
+- The settings of an access workflow no longer ask for an asset twice: one
+  field takes assets with all their accounts, the other finds a single
+  account, as `root@web-01`.
+- The `.rdp` file of a desktop opens in full screen instead of a small
+  window. Back in a window, the picture is scaled to fit it.
+
+### Security
+
+- Active Directory: an expired, locked or removed account no longer signs in,
+  by password or SSH key, and its sessions, tokens and connections end within
+  a minute. A wrong password given to BastionOS can no longer lock the
+  Windows account: the last attempts of the domain's policy are kept for its
+  user (ADR-0029, ADR-0030, migration 0112).
+- High availability: a new witness receives its own certificate and the files
+  it runs with, no longer the other secrets of the cluster.
+
+### Fixed
+
+- **`kubectl` accepts the bastion's certificate.** The certificate Kubernetes
+  and database clients see was made for `localhost` only, so that `kubectl`
+  on another computer refused it. It now names the address of the bastion
+  (`BASTION_DB_PUBLIC_HOST`), DNS name or IP address. An existing
+  installation gets it with the upgrade, with the same key: kubeconfigs
+  already downloaded keep working. A certificate of your own is never
+  replaced. A database client that pinned the previous certificate file
+  must be given the new one.
+- File and recording sizes are written in the unit of the language: *KiB*,
+  and *Kio* in French only.
+- *My access* no longer cuts the notes under an address, such as a requested
+  deletion or the end of an access.
+- High availability with everything included: PostgreSQL of the first host
+  no longer hangs at its first restart. Its data was taken for a single
+  host's and started outside the cluster, where it waited for a standby
+  that could not reach it. A host already stuck comes back with the upgrade.
+- High availability: the first connections after a restart are no longer
+  refused ("target address refused") when the site's DNS answers only part
+  of the gateways' questions. They waited for the address of `postgres`,
+  a name that does not exist on these hosts.
+- High availability behind your own reverse proxy: the console follows the
+  host that serves, instead of answering 503 after a failover (ADR-0147).
+- High availability: after a failover, the gateways of the host that takes
+  over have their access to OpenBao at once. A remote desktop opens again
+  after the SSH gateway restarts.
+- High availability with a Standard license: no more false critical alert
+  "control plane unreachable" after a failover.
+- Remote desktops: Windows' own client (`mstsc`) connects; a desktop that
+  refuses the account says so, and the audit records a failure; the
+  recordings show the mouse where it was, and play back desktops with
+  accented characters.
+- With an external OpenBao, sessions are recorded again: the gateways had
+  lost the volume of their recordings, and refused the session.
+- Compliance Center: video exports and monthly reports accept every time
+  zone.
+- The sign-in page no longer says *community* on an Enterprise installation.
+- On a phone, no page of the console is wider than the screen any more: the
+  audit dashboard, compliance, identity providers, ad hoc commands and the
+  access rule editor were.
 
 ## [1.6.5] - 2026-12-25
 

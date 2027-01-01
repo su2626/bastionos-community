@@ -6,38 +6,21 @@ import type { Schemas } from './http';
 export type UITheme = Schemas['UITheme'];
 export type TerminalTheme = Schemas['TerminalTheme'];
 
-/** Swatch colours of an interface theme, for the picker preview only. */
-export interface UIThemeInfo {
-  id: UITheme;
-  bg: string;
-  fg: string;
-  dim: string;
-  hi: string;
-  bad: string;
-}
-
-// The colours themselves live in theme.css; these copies only draw the
-// previews of the picker.
-export const UI_THEMES: readonly UIThemeInfo[] = [
-  { id: 'amber', bg: '#0c0c0b', fg: '#dcd8cc', dim: '#8f8a7d', hi: '#e8a53a', bad: '#ec5a45' },
-  { id: 'slate', bg: '#0f1216', fg: '#d5dbe3', dim: '#8a95a4', hi: '#7fb2ff', bad: '#f06a5a' },
-  { id: 'phosphor', bg: '#070b08', fg: '#bfe9c7', dim: '#73a07d', hi: '#5fe08a', bad: '#ff7a5c' },
-  { id: 'paper', bg: '#f4f1e8', fg: '#1d1c18', dim: '#5c574b', hi: '#1d1c18', bad: '#b3301c' },
-  { id: 'high-contrast', bg: '#000000', fg: '#ffffff', dim: '#cfcfcf', hi: '#38e1ff', bad: '#ff6b57' },
-  { id: 'classic', bg: '#f1eee6', fg: '#1d1c18', dim: '#57524a', hi: '#e8a53a', bad: '#b3301c' },
-  { id: 'classic-dark', bg: '#0c0c0b', fg: '#dcd8cc', dim: '#a29d90', hi: '#e8a53a', bad: '#ec5a45' },
-];
-
 /**
- * The layout a theme goes with: the console's own ("Mix 1": status bar,
- * rail, monospace) or the classic one (top bar, side menu, proportional
- * type). One application, two layouts (ADR-0015).
+ * The interface has one look, dark or light (ADR-0015). The server still
+ * knows the older theme names: each reads as the mode it was closest to,
+ * so that a preference saved before keeps its meaning.
  */
-export type Skin = 'console' | 'classic';
+export type UIMode = 'dark' | 'light';
 
-export function skinOf(theme: UITheme): Skin {
-  return theme === 'classic' || theme === 'classic-dark' ? 'classic' : 'console';
+export const UI_MODES: readonly UIMode[] = ['dark', 'light'];
+
+export function modeOf(theme: UITheme): UIMode {
+  return theme === 'paper' || theme === 'classic' ? 'light' : 'dark';
 }
+
+/** The name a mode is saved under. */
+export const THEME_OF_MODE: Record<UIMode, UITheme> = { dark: 'amber', light: 'paper' };
 
 /**
  * A web terminal colour scheme: background, text, the colours of the
@@ -83,8 +66,7 @@ export const TERMINAL_THEMES: readonly TerminalThemeInfo[] = [
     ansi: ['#000000', '#ff4040', '#00ff66', '#ffee00', '#5cb8ff', '#ff66ff', '#00ffff', '#ffffff', '#bbbbbb', '#ff7070', '#66ff99', '#ffff66', '#99d6ff', '#ff99ff', '#99ffff', '#ffffff'] },
 ];
 
-/** Applies an interface theme to the whole document. */
+/** Applies the mode of an interface theme to the whole document. */
 export function applyUITheme(theme: UITheme) {
-  document.documentElement.dataset.theme = theme;
-  document.documentElement.dataset.skin = skinOf(theme);
+  document.documentElement.dataset.theme = modeOf(theme);
 }

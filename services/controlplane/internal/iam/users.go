@@ -124,9 +124,13 @@ func (s *Store) GetUser(ctx context.Context, id uuid.UUID) (User, error) {
 	return s.oneUser(ctx, "u.id = $1", id)
 }
 
-// GetUserByUsername returns the user with username (case-insensitive).
+// GetUserByUsername returns the user who signs in as username, whatever its
+// case, its accents or its Windows form (CanonicalUsername).
 func (s *Store) GetUserByUsername(ctx context.Context, username string) (User, error) {
-	username = normalizeUsername(username)
+	username, err := s.CanonicalUsername(ctx, username)
+	if err != nil {
+		return User{}, err
+	}
 	if !usernameRE.MatchString(username) {
 		return User{}, ErrNotFound
 	}

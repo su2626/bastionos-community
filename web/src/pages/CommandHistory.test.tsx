@@ -165,7 +165,7 @@ describe('command history', () => {
   it('is offered to those who read the connection history only', async () => {
     server(['assets:read', 'audit:read']);
     renderApp('/admin/audit');
-    expect(await screen.findByRole('link', { name: /journal/ })).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: /journal/i })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /commandes/ })).not.toBeInTheDocument();
   });
 });

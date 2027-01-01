@@ -106,7 +106,8 @@ export interface paths {
          *     `422 LICENSE_REFUSED` (the `reason` says why) when it does not
          *     verify, has expired, is bound to another installation, or comes with
          *     a trust registry older than one already accepted. `license` may also
-         *     be a grace extension for the stored license (ADR-0162). Audited.
+         *     be a grace extension for the stored license (ADR-0162), or a trust
+         *     registry alone, which leaves the stored license in place. Audited.
          */
         put: operations["importLicense"];
         post?: never;
@@ -136,7 +137,9 @@ export interface paths {
          *     response sets the session cookie and returns the CSRF token to send
          *     in `X-CSRF-Token` on every state-changing request. Every failure
          *     (unknown user, wrong password, locked or disabled account) answers
-         *     the same `401 INVALID_CREDENTIALS`.
+         *     the same `401 INVALID_CREDENTIALS`, except the right password of a
+         *     directory user who has to change it there first:
+         *     `401 PASSWORD_EXPIRED`.
          */
         post: operations["login"];
         delete?: never;
@@ -285,7 +288,10 @@ export interface paths {
          *     to the console (a redirect would keep the provider's site as the
          *     origin of the navigation, and the SameSite=Strict session cookie
          *     would not be sent). On failure, redirects to
-         *     `/login?sso_error=SSO_FAILED`; the audit event
+         *     `/login?sso_error=CODE`: `SSO_USERNAME_INVALID`,
+         *     `SSO_USERNAME_TAKEN`, `SSO_NOT_PROVISIONED` or
+         *     `SSO_USER_DISABLED` for a user the provider signed in and BastionOS
+         *     refuses, `SSO_FAILED` otherwise; the audit event
          *     `auth.login.failed` (method `oidc`) carries the reason. ADR-0031.
          *     A SAML login comes back here from the assertion consumer service,
          *     with its state and no code: its parked response is verified then
@@ -2352,6 +2358,90 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/installation/recording-storage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Where session recordings are stored
+         * @description Needs `installation:system:read` (ADR-0166). `kind` is
+         *     `installation` for the installation's own storage, `s3` for a
+         *     bucket chosen here. The secret key is never returned. `elsewhere`
+         *     counts the stored recordings that are not there yet.
+         */
+        get: operations["getRecordingStorage"];
+        /**
+         * Choose where session recordings are stored
+         * @description Needs `installation:system:write` (ADR-0166). The bucket is tried
+         *     first: an object is written, read back and deleted; it is not
+         *     chosen when that fails (`409 STORAGE_REFUSED`, its answer in
+         *     `detail`). New recordings go there from then on, without a
+         *     restart; the others stay where they are until they are moved.
+         *     `secret_key` left out keeps the stored one, for the same endpoint
+         *     and access key only. Audited
+         *     (`bastionos.audit.installation.recording_storage_changed/v1`).
+         */
+        put: operations["setRecordingStorage"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/installation/recording-storage/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Try a bucket for session recordings
+         * @description Needs `installation:system:write` (ADR-0166). Writes an object to
+         *     the bucket, reads it back and deletes it, without choosing the
+         *     bucket, and answers with its error if it refused.
+         */
+        post: operations["testRecordingStorage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/installation/recording-storage/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Move the recordings kept elsewhere to the chosen storage
+         * @description Needs `installation:system:write` (ADR-0166). In the background:
+         *     each recording is copied, checked against its SHA-256, then deleted
+         *     from where it was. `409` when a move is running or there is nothing
+         *     to move. Audited (`bastionos.audit.installation.recording_move/v1`).
+         */
+        post: operations["moveRecordings"];
+        /**
+         * Stop moving recordings
+         * @description Needs `installation:system:write` (ADR-0166). What was moved stays
+         *     where it is. Audited.
+         */
+        delete: operations["stopMovingRecordings"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/installation/sign-in-rules": {
         parameters: {
             query?: never;
@@ -3034,7 +3124,9 @@ export interface paths {
          *     by its name, regardless of case: a name no asset carries creates
          *     one; an existing asset takes the row's values with
          *     `update_existing` (an empty cell keeps what it has), or is
-         *     skipped. A node path that does not exist is created; a zone must
+         *     skipped. A row that disables or re-enables an existing asset
+         *     needs `assets:disable` as well (`STATUS_NOT_ALLOWED` on the row).
+         *     A node path that does not exist is created; a zone must
          *     exist. With `dry_run`, nothing is changed and each row says what
          *     the import would do. Otherwise each row is imported in its own
          *     transaction and audited (`source` `csv`): a row refused does not
@@ -3110,26 +3202,193 @@ export interface paths {
         get: operations["getAsset"];
         put?: never;
         post?: never;
-        /**
-         * Delete an asset nothing refers to
-         * @description Needs `assets:write`, `accounts:write` and `secrets:write`, or
-         *     `installation:organizations:write`. Deletes the asset with its
-         *     accounts and their stored secrets. An asset that a connection or an
-         *     access policy refers to, directly or through one of its accounts,
-         *     answers `409 ASSET_IN_USE`: it keeps its history and can only be
-         *     disabled. `503 SECRETS_UNAVAILABLE` when an account has a secret
-         *     and the secret store is not configured or failed.
-         */
-        delete: operations["deleteAsset"];
+        delete?: never;
         options?: never;
         head?: never;
         /**
          * Change, disable or re-enable an asset
-         * @description Needs `assets:write`, or `installation:organizations:write`.
-         *     `protocols` replaces the whole list; after the change, the platform
-         *     must accept every protocol.
+         * @description Needs `assets:write`, or `installation:organizations:write`;
+         *     `status` needs `assets:disable` instead, or
+         *     `installation:organizations:write` (ADR-0165): a change of both
+         *     needs both. `protocols` replaces the whole list; after the change,
+         *     the platform must accept every protocol.
          */
         patch: operations["updateAsset"];
+        trace?: never;
+    };
+    "/orgs/{orgId}/assets/{assetId}/deletion": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                assetId: components["parameters"]["AssetId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * What deleting an asset would take
+         * @description Needs `assets:delete`, or `installation:organizations:write`. Changes nothing.
+         */
+        get: operations["getAssetDeletion"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/assets/{assetId}/deletion-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                assetId: components["parameters"]["AssetId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask for the deletion of an asset
+         * @description For whoever sees the asset (ADR-0165): `assets:read`,
+         *     `installation:organizations:read`, or, outside an API token, an
+         *     access rule that lets the caller open it; `404` for others. The
+         *     asset is deleted once somebody else approves the request.
+         *     `409 DELETION_ALREADY_REQUESTED` while another request for it is
+         *     pending. `history: erase` is not for API tokens (`403`). Writes an
+         *     audit event.
+         */
+        post: operations["requestAssetDeletion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/asset-deletion-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Requests to delete an asset
+         * @description Newest first. `view=mine` lists the caller's own, for every member.
+         *     `to_review` (the default) lists the pending ones the caller may
+         *     decide: none without `assets:delete` or
+         *     `installation:organizations:write`. `all` needs `assets:read`, or
+         *     `installation:organizations:read`.
+         */
+        get: operations["listAssetDeletionRequests"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/asset-deletion-requests/{requestId}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                requestId: components["parameters"]["DeletionRequestId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve a deletion request, which deletes the asset
+         * @description Needs `assets:delete`, or `installation:organizations:write`, and
+         *     never by who asked, unless nobody else could approve it: the audit
+         *     log then says so (`self_approved`). `403` otherwise.
+         *
+         *     Deletes the asset with its accounts and their stored secrets, and
+         *     frees its place in the license. The rules that name it, or one of
+         *     its accounts, stop naming it; a rule that names nothing else is
+         *     deleted.
+         *
+         *     With `history: keep`, its sessions, recordings, commands and file
+         *     transfers stay, under its name. With `erase`, they are erased in
+         *     the background, recordings included, and cannot be brought back:
+         *     who asked or who approves must hold `history:erase` in the
+         *     organization (`403 HISTORY_ERASE_REQUIRED`). The audit log keeps
+         *     its events either way. The older versions a bucket keeps of a
+         *     recording are deleted too. A recording under a retention lock is
+         *     kept, with its session, until the lock ends.
+         *
+         *     `409 ASSET_NOT_DISABLED` until the asset is disabled,
+         *     `409 ASSET_HAS_OPEN_SESSIONS` while a session to it, or through it,
+         *     is open, `409 ASSET_IS_JUMP_HOST` while a zone goes through one of
+         *     its accounts, `409 ROTATION_IN_PROGRESS` while a password of one is
+         *     being rotated, `503 SECRETS_UNAVAILABLE` when an account has a
+         *     secret and the secret store is not configured or failed: the
+         *     request stays pending. `409 REQUEST_DECIDED` once it no longer is.
+         */
+        post: operations["approveAssetDeletion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/asset-deletion-requests/{requestId}/deny": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                requestId: components["parameters"]["DeletionRequestId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refuse a deletion request
+         * @description Needs `assets:delete`, or `installation:organizations:write`, and
+         *     never by who asked (`403`). A comment is required. The asset stays.
+         *     `409 REQUEST_DECIDED` once the request is no longer pending. Writes
+         *     an audit event.
+         */
+        post: operations["denyAssetDeletion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{orgId}/asset-deletion-requests/{requestId}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                requestId: components["parameters"]["DeletionRequestId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Take back one's own deletion request
+         * @description By who asked (`404` for others). `409 REQUEST_DECIDED` once the
+         *     request is no longer pending. Writes an audit event.
+         */
+        post: operations["cancelAssetDeletion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/orgs/{orgId}/ssh-ca": {
@@ -5796,6 +6055,16 @@ export interface paths {
          *     has not decided this request already. The last approval needed
          *     grants the access. A request no longer pending answers
          *     `409 REQUEST_DECIDED`.
+         *
+         *     The approver may change the duration, up to the request's
+         *     `max_duration_minutes`, and the start; the comment is then
+         *     required. When the workflow's conditions ask for other approvals
+         *     with the new values, the change is refused with
+         *     `409 ADJUSTMENT_CHANGES_PATH`.
+         *
+         *     An approval covers what its author saw: when another approver has
+         *     changed the duration or the start since, it answers
+         *     `409 REQUEST_CHANGED` and approves nothing.
          */
         post: operations["approveAccessRequest"];
         delete?: never;
@@ -7419,6 +7688,7 @@ export interface components {
              * @example PAYLOAD_TOO_LARGE
              * @example UNAUTHENTICATED
              * @example INVALID_CREDENTIALS
+             * @example PASSWORD_EXPIRED
              * @example CSRF_FAILED
              * @example RATE_LIMITED
              * @example FORBIDDEN
@@ -7433,7 +7703,8 @@ export interface components {
              * @example NODE_NAME_TAKEN
              * @example NODE_NOT_EMPTY
              * @example ASSET_NAME_TAKEN
-             * @example ASSET_IN_USE
+             * @example ASSET_HAS_OPEN_SESSIONS
+             * @example ASSET_IS_JUMP_HOST
              * @example ACCOUNT_TAKEN
              * @example ACCOUNT_IN_USE
              * @example NOT_IMPLEMENTED
@@ -7508,7 +7779,7 @@ export interface components {
              * @description The task (ADR-0128).
              * @enum {string}
              */
-            name: "audit_checkpoints" | "directory_sync" | "lost_connections" | "unreported_rotations" | "account_scan_sweep" | "command_review_expiry" | "sign_in_review_expiry" | "connection_review_expiry" | "recording_text_index" | "access_end_notice" | "module_grant_purge" | "update_check" | "usage_report" | "audit_retention" | "recording_retention";
+            name: "audit_checkpoints" | "directory_sync" | "lost_connections" | "unreported_rotations" | "account_scan_sweep" | "command_review_expiry" | "sign_in_review_expiry" | "connection_review_expiry" | "recording_text_index" | "access_end_notice" | "module_grant_purge" | "update_check" | "usage_report" | "audit_retention" | "recording_retention" | "asset_history_erasure";
             /** @description How often it runs. */
             every_seconds: number;
             /** @description Whether a run was ever recorded. */
@@ -8052,6 +8323,87 @@ export interface components {
             /** @description The relay's answer when it refused. */
             error?: string;
         };
+        RecordingBucket: {
+            /** @description https:// base URL; empty for AWS S3. */
+            endpoint: string;
+            region: string;
+            bucket: string;
+            /** @description A folder in the bucket. */
+            prefix: string;
+            /** @description The bucket in the path rather than in the host name; false for AWS S3. */
+            path_style: boolean;
+            /** @description Certificates of a private authority, PEM. */
+            ca_pem: string;
+            access_key: string;
+        };
+        RecordingBucketInput: {
+            /** @description https:// base URL; empty for AWS S3. */
+            endpoint: string;
+            region: string;
+            bucket: string;
+            /** @description A folder in the bucket. */
+            prefix: string;
+            /** @description The bucket in the path rather than in the host name; false for AWS S3. */
+            path_style: boolean;
+            /** @description Certificates of a private authority, PEM. */
+            ca_pem: string;
+            access_key: string;
+            /**
+             * @description Left out, the one kept for the same endpoint and access key is
+             *     used; with another endpoint or access key it must be given.
+             */
+            secret_key?: string;
+        };
+        /** @enum {string} */
+        RecordingStorageKind: "installation" | "s3";
+        RecordingStorageUpdate: {
+            kind: components["schemas"]["RecordingStorageKind"];
+            s3?: components["schemas"]["RecordingBucketInput"];
+        };
+        RecordingStorage: {
+            /** @description False when this installation records nothing: it has no object storage or no OpenBao. */
+            enabled: boolean;
+            kind: components["schemas"]["RecordingStorageKind"];
+            s3?: components["schemas"]["RecordingBucket"];
+            /** @description False when the bucket refused to delete the test object: retention cannot purge its recordings. */
+            can_delete: boolean;
+            /** Format: date-time */
+            updated_at?: string;
+            updated_by?: string;
+            /**
+             * Format: int64
+             * @description Stored recordings that are in another storage.
+             */
+            elsewhere: number;
+            /** Format: int64 */
+            elsewhere_bytes: number;
+            /**
+             * Format: int64
+             * @description Moved recordings whose former copy could not be deleted.
+             */
+            former_copies: number;
+            move: components["schemas"]["RecordingMove"];
+        };
+        RecordingMove: {
+            /** @enum {string} */
+            state: "idle" | "running" | "done" | "stopped" | "failed";
+            /** Format: date-time */
+            started_at?: string;
+            /** Format: date-time */
+            ended_at?: string;
+            /** Format: int64 */
+            moved: number;
+            /** Format: int64 */
+            failed: number;
+            /** @description The last failure. */
+            error?: string;
+        };
+        RecordingStorageTestResult: {
+            ok: boolean;
+            can_delete: boolean;
+            /** @description The bucket's answer when it refused. */
+            error?: string;
+        };
         /** @enum {string} */
         NotificationEvent: "command_denied" | "command_alert" | "session_terminated" | "login_failures" | "panic" | "audit_export_failing" | "command_review_pending" | "connection_review_pending" | "access_request_created" | "review_decided" | "access_granted" | "access_denied" | "access_ending" | "access_expired";
         NotificationRuleInput: {
@@ -8496,6 +8848,8 @@ export interface components {
             /** @description Absent at the top of the tree. */
             parent_id?: components["schemas"]["UUID"];
             name: components["schemas"]["NodeName"];
+            /** @description Assets directly in the node, whatever their status, those of its sub-nodes left out. In the list only. */
+            assets?: number;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -8550,6 +8904,7 @@ export interface components {
             protocols: components["schemas"]["Protocol"][];
             /** @description Number of active accounts of the asset; an asset without one cannot be connected to. */
             readonly active_accounts?: number;
+            pending_deletion?: components["schemas"]["PendingAssetDeletion"];
             tags: components["schemas"]["AssetTag"][];
             /** @description The zone whose jump host the gateways reach the asset through (ADR-0040); absent when they reach it directly. */
             zone_id?: components["schemas"]["UUID"];
@@ -8589,6 +8944,92 @@ export interface components {
             zone_id?: components["schemas"]["UUID"];
             /** @description How the web interface is opened (ADR-0125), for an asset offering the protocol `web`; the defaults (`https`, `/`, `form`) when absent. Refused for an asset without it. */
             web?: components["schemas"]["WebSettings"];
+        };
+        AssetDeletion: {
+            /**
+             * Format: int64
+             * @description Sessions of the asset in the history.
+             */
+            sessions: number;
+            /**
+             * Format: int64
+             * @description Sessions open to the asset or through it: they must end first.
+             */
+            open_sessions: number;
+            /** Format: date-time */
+            last_session_at?: string;
+            /**
+             * Format: int64
+             * @description Recordings still stored.
+             */
+            recordings: number;
+            /** Format: int64 */
+            recording_bytes: number;
+            /** Format: int64 */
+            commands: number;
+            /** Format: int64 */
+            file_transfers: number;
+            /** @description Rules that would stop naming the asset. */
+            rules_changed: number;
+            /** @description Rules that name nothing else and would be deleted. */
+            rules_deleted: number;
+            /** @description Zones that go through the asset: they must stop first. */
+            jump_zones: string[];
+            /** @description The caller holds `history:erase`. */
+            may_erase_history: boolean;
+        };
+        /** @enum {string} */
+        AssetDeletionRequestStatus: "pending" | "approved" | "denied" | "cancelled";
+        /**
+         * @description What becomes of the sessions, recordings, commands and file transfers of a deleted asset.
+         * @enum {string}
+         */
+        AssetHistoryChoice: "keep" | "erase";
+        AssetDeletionRequestInput: {
+            reason: string;
+            /** @description Kept when absent. */
+            history?: components["schemas"]["AssetHistoryChoice"];
+        };
+        AssetDeletionRequest: {
+            id: components["schemas"]["UUID"];
+            asset_id: components["schemas"]["UUID"];
+            /** @description Its name when the request was made. */
+            asset_name: string;
+            /** @description The asset's status now; absent once it is deleted. */
+            asset_status?: components["schemas"]["OrganizationStatus"];
+            requested_by: components["schemas"]["UUID"];
+            requested_by_username: string;
+            reason: string;
+            history: components["schemas"]["AssetHistoryChoice"];
+            status: components["schemas"]["AssetDeletionRequestStatus"];
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            decided_at?: string;
+            decided_by?: components["schemas"]["UUID"];
+            decided_by_username?: string;
+            comment?: string;
+            /** @description Approved by who asked, nobody else being able to. */
+            self_approved: boolean;
+            /** @description The caller may approve it. */
+            may_decide: boolean;
+            /** @description Who asked, or the caller, holds `history:erase`: an approval may erase the history. */
+            may_erase_history: boolean;
+        };
+        AssetDeletionRequestPage: {
+            items: components["schemas"]["AssetDeletionRequest"][];
+            next_cursor?: string;
+        };
+        /** @description The deletion of the asset is asked for and waits for an approval (ADR-0165); no other request can be made. */
+        PendingAssetDeletion: {
+            id: components["schemas"]["UUID"];
+            /** @description Absent for an external member. */
+            requested_by_username?: string;
+            /** Format: date-time */
+            requested_at: string;
+            history: components["schemas"]["AssetHistoryChoice"];
+            /** @description The caller asked for it. */
+            mine: boolean;
         };
         AssetUpdate: {
             name?: components["schemas"]["AssetName"];
@@ -9230,6 +9671,7 @@ export interface components {
             fallback_urls?: components["schemas"]["DirectoryFallbackURLs"];
             start_tls?: boolean;
             ca_pem?: string;
+            /** @description The bind account: a DN, or user@domain or DOMAIN\user with Active Directory. */
             bind_dn: string;
             user_base_dn: string;
             user_filter?: string;
@@ -9250,6 +9692,7 @@ export interface components {
             fallback_urls?: components["schemas"]["DirectoryFallbackURLs"];
             start_tls?: boolean;
             ca_pem?: string;
+            /** @description The bind account: a DN, or user@domain or DOMAIN\user with Active Directory. */
             bind_dn?: string;
             user_base_dn?: string;
             user_filter?: string;
@@ -9420,7 +9863,8 @@ export interface components {
             /**
              * @description MISSING_ID, DUPLICATE_ID, INVALID_USERNAME, DUPLICATE_USERNAME,
              *     USERNAME_TAKEN (a user of that name exists and is never linked
-             *     by name), USERNAME_CHANGED, INVALID_GROUP_NAME,
+             *     by name), USERNAME_CHANGED (renamed in the directory to a name
+             *     taken here), INVALID_GROUP_NAME,
              *     GROUP_NAME_TAKEN (map the group by hand), LAST_ADMIN.
              */
             code: string;
@@ -9928,6 +10372,24 @@ export interface components {
              */
             starts_at?: string;
         };
+        AccessRequestApprove: {
+            /** @description Required when the duration or the start changes. */
+            comment?: string;
+            /** @description Another duration than the one that applies, at most `max_duration_minutes`. */
+            duration_minutes?: number;
+            /**
+             * Format: date-time
+             * @description Another start, now or within 30 days.
+             */
+            starts_at?: string;
+            /** @description The duration the approver was shown. Absent, the duration and the start asked. */
+            seen_duration_minutes?: number;
+            /**
+             * Format: date-time
+             * @description The start the approver was shown, absent when there was none.
+             */
+            seen_starts_at?: string;
+        };
         AccessRequestDecision: {
             comment?: string;
         };
@@ -9942,6 +10404,13 @@ export interface components {
             comment?: string;
             /** Format: date-time */
             at: string;
+            /** @description The duration this approver set, absent when unchanged. */
+            duration_minutes?: number;
+            /**
+             * Format: date-time
+             * @description The start this approver set, absent when unchanged.
+             */
+            starts_at?: string;
         };
         AccessRequestStage: {
             name: string;
@@ -9965,9 +10434,19 @@ export interface components {
             account: components["schemas"]["RequestableAccount"];
             actions: components["schemas"]["PolicyAction"][];
             reason: string;
+            /** @description The duration asked. */
             duration_minutes: number;
             /** Format: date-time */
             starts_at?: string;
+            /** @description The longest duration an approver may give: the workflow's when the request was made. */
+            max_duration_minutes?: number;
+            /** @description The duration approvers settled on, absent when it is the one asked. */
+            adjusted_duration_minutes?: number;
+            /**
+             * Format: date-time
+             * @description The start approvers settled on, absent when it is the one asked.
+             */
+            adjusted_starts_at?: string;
             workflow: components["schemas"]["PartyRef"];
             /** @description The published version of the workflow the request followed. */
             workflow_version?: number;
@@ -10645,7 +11124,8 @@ export interface components {
                  *     UNKNOWN_PLATFORM, INVALID_PROTOCOLS, INVALID_NODE,
                  *     UNKNOWN_ZONE, INVALID_TAGS, INVALID_DESCRIPTION,
                  *     INVALID_STATUS, DUPLICATE_NAME (twice in the file),
-                 *     ZONE_NOT_ALLOWED (a zone's jump host), EDITION_REQUIRED,
+                 *     ZONE_NOT_ALLOWED (a zone's jump host), STATUS_NOT_ALLOWED
+                 *     (without `assets:disable`), EDITION_REQUIRED,
                  *     ASSET_NAME_TAKEN, ASSET_LIMIT_REACHED, NOT_TRIED,
                  *     VALIDATION_FAILED, NOT_FOUND.
                  */
@@ -11829,6 +12309,7 @@ export interface components {
             tags: components["schemas"]["AssetTags"];
             /** @description Absent when the asset is in no node. */
             node_id?: components["schemas"]["UUID"];
+            pending_deletion?: components["schemas"]["PendingAssetDeletion"];
             /** @description The protocols the caller may open the asset by, by name. */
             access: components["schemas"]["MyAccessProtocol"][];
         };
@@ -12714,7 +13195,19 @@ export interface components {
             seal_allowed: boolean;
             /** @description OpenBao answered the seal status request. */
             reachable?: boolean;
+            /** @description Every node of OpenBao is sealed. */
             sealed?: boolean;
+            /**
+             * @description The node that answered is sealed, but another one is open or could
+             *     not be checked: secrets may still be read. `sealed` is false then.
+             */
+            partly_sealed?: boolean;
+            /**
+             * @description OpenBao opens by itself at each start with a key kept on its own
+             *     machine, as the bundled one does: it is opened again by a restart
+             *     (`sudo bastionos unseal`), not with unseal keys.
+             */
+            self_unsealing?: boolean;
             /** @description Unseal keys given so far. */
             progress?: number;
             /** @description Unseal keys needed. */
@@ -12776,6 +13269,11 @@ export interface components {
             openbao_seal_permitted?: boolean;
             /** @description Why this installation cannot allow sealing, when it cannot. */
             openbao_seal_refusal?: string;
+            /**
+             * @description OpenBao opens by itself at each start with a key kept on its own
+             *     machine, as the bundled one does.
+             */
+            openbao_self_unsealing?: boolean;
             /** Format: date-time */
             updated_at?: string;
             updated_by_username?: string;
@@ -13086,6 +13584,7 @@ export interface components {
         RotationId: components["schemas"]["UUID"];
         RunId: components["schemas"]["UUID"];
         RuleId: components["schemas"]["UUID"];
+        DeletionRequestId: components["schemas"]["UUID"];
         ReviewId: components["schemas"]["UUID"];
         PolicyId: components["schemas"]["UUID"];
         JoinId: components["schemas"]["UUID"];
@@ -16359,6 +16858,132 @@ export interface operations {
             403: components["responses"]["Forbidden"];
         };
     };
+    getRecordingStorage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The storage. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingStorage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    setRecordingStorage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecordingStorageUpdate"];
+            };
+        };
+        responses: {
+            /** @description The storage. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingStorage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    testRecordingStorage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecordingBucketInput"];
+            };
+        };
+        responses: {
+            /** @description The outcome. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingStorageTestResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    moveRecordings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The storage. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingStorage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    stopMovingRecordings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The storage. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingStorage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
     listSignInRules: {
         parameters: {
             query?: never;
@@ -17462,7 +18087,7 @@ export interface operations {
                 limit?: components["parameters"]["Limit"];
                 /** @description Opaque cursor from a previous page's `next_cursor`. */
                 cursor?: components["parameters"]["Cursor"];
-                /** @description Only assets in this node or one of its sub-nodes. */
+                /** @description Only assets in this node or one of its sub-nodes; the nil UUID keeps those in no node. */
                 node_id?: components["schemas"]["UUID"];
                 status?: components["schemas"]["OrganizationStatus"];
                 platform?: components["schemas"]["PlatformId"];
@@ -17536,7 +18161,7 @@ export interface operations {
     exportAssetsCSV: {
         parameters: {
             query?: {
-                /** @description Only assets in this node or one of its sub-nodes. */
+                /** @description Only assets in this node or one of its sub-nodes; the nil UUID keeps those in no node. */
                 node_id?: components["schemas"]["UUID"];
                 status?: components["schemas"]["OrganizationStatus"];
                 platform?: components["schemas"]["PlatformId"];
@@ -17666,33 +18291,6 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
-    deleteAsset: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                orgId: components["parameters"]["OrgId"];
-                assetId: components["parameters"]["AssetId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Deleted. */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
-            503: components["responses"]["Unavailable"];
-        };
-    };
     updateAsset: {
         parameters: {
             query?: never;
@@ -17724,6 +18322,191 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    getAssetDeletion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                assetId: components["parameters"]["AssetId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What the deletion would take, and what stands in its way. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssetDeletion"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    requestAssetDeletion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                assetId: components["parameters"]["AssetId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssetDeletionRequestInput"];
+            };
+        };
+        responses: {
+            /** @description Asked for. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssetDeletionRequest"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    listAssetDeletionRequests: {
+        parameters: {
+            query?: {
+                view?: "to_review" | "mine" | "all";
+                status?: components["schemas"]["AssetDeletionRequestStatus"];
+                /** @description Page size. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Opaque cursor from a previous page's `next_cursor`. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of requests. */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["NoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssetDeletionRequestPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    approveAssetDeletion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                requestId: components["parameters"]["DeletionRequestId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["CommandReviewDecision"];
+            };
+        };
+        responses: {
+            /** @description The request as decided. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssetDeletionRequest"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    denyAssetDeletion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                requestId: components["parameters"]["DeletionRequestId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CommandReviewDecision"];
+            };
+        };
+        responses: {
+            /** @description The request as decided. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssetDeletionRequest"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    cancelAssetDeletion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["OrgId"];
+                requestId: components["parameters"]["DeletionRequestId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The request as decided. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssetDeletionRequest"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
         };
     };
     getSSHCertificateAuthority: {
@@ -21553,7 +22336,7 @@ export interface operations {
         };
         requestBody?: {
             content: {
-                "application/json": components["schemas"]["AccessRequestDecision"];
+                "application/json": components["schemas"]["AccessRequestApprove"];
             };
         };
         responses: {

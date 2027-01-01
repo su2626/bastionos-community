@@ -41,7 +41,7 @@ import {
   type RecordingExport,
   type ReportSettingsInput,
 } from '../lib/compliance';
-import { duration, size } from '../lib/connections';
+import { duration } from '../lib/connections';
 import { useDebounced } from '../lib/debounce';
 import { useDateFormat, useT } from '../lib/i18n';
 import type { Key } from '../lib/messages';
@@ -197,7 +197,7 @@ function CampaignEditor({ org, onDone }: { org: string; onDone: (c: Campaign) =>
       </label>
       <textarea id="cc-desc" className="box" rows={2} maxLength={1000} value={description} onChange={(e) => { setDescription(e.target.value); }} />
       <span className="d">{t('cc.kinds')}</span>
-      <span className="actions">
+      <span className="checks">
         {KINDS.map((k) => (
           <label key={k} className="check">
             <input type="checkbox" checked={kinds.has(k)} onChange={() => { toggleKind(k); }} />
@@ -350,12 +350,6 @@ function PackState({ pack }: { pack: EvidencePack }) {
   return <span className={`st ${tone}`}>{t(`cc.pack.${pack.status}` as Key)}</span>;
 }
 
-function sizeText(n: number): string {
-  if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MiB`;
-  if (n >= 1 << 10) return `${(n / (1 << 10)).toFixed(0)} KiB`;
-  return `${String(n)} B`;
-}
-
 function Evidence({ org, manages, stops }: { org: string; manages: boolean; stops: boolean }) {
   const t = useT();
   const fmt = useDateFormat();
@@ -458,7 +452,7 @@ function Evidence({ org, manages, stops }: { org: string; manages: boolean; stop
                   {p.requested_by.name}
                   {p.trigger === 'schedule' ? ` · ${t('cc.scheduled')}` : ''}
                 </td>
-                <td className="d">{p.status === 'ready' ? sizeText(p.size_bytes) : ''}</td>
+                <td className="d">{p.status === 'ready' ? fmt.size(p.size_bytes) : ''}</td>
                 <td className="d mono">
                   {p.sha256 && (
                     <>
@@ -573,7 +567,7 @@ function ReportSettingsForm({ org, manages, stops }: { org: string; manages: boo
           </label>
           <input id="cc-rep-tz" className="box" value={v.time_zone} maxLength={64} placeholder="Europe/Paris" onChange={(e) => { edit({ time_zone: e.target.value }); }} />
           <span className="d">{t('cc.rep.workDays')}</span>
-          <span className="actions">
+          <span className="checks">
             {WEEK_DAYS.map((d) => (
               <label key={d} className="check">
                 <input
@@ -843,7 +837,7 @@ function Videos({ org, deletes }: { org: string; deletes: boolean }) {
                   {x.status === 'ready' && (
                     <>
                       {duration(new Date(0).toISOString(), new Date(x.duration_ms))}
-                      <div className="f">{size(x.size_bytes)}</div>
+                      <div className="f">{fmt.size(x.size_bytes)}</div>
                     </>
                   )}
                 </td>

@@ -125,8 +125,8 @@ const connReviewColumns = `r.id, r.org_id, r.user_id, coalesce(u.username, ''), 
 	r.created_at, r.expires_at, r.decided_at, r.decided_by, coalesce(d.username, ''), r.comment, r.used_at`
 
 const connReviewFrom = ` FROM connection_reviews r
-	JOIN accounts ac ON ac.org_id = r.org_id AND ac.id = r.account_id
-	JOIN assets a ON a.org_id = ac.org_id AND a.id = ac.asset_id
+	JOIN history_accounts ac ON ac.org_id = r.org_id AND ac.id = r.account_id
+	JOIN history_assets a ON a.org_id = ac.org_id AND a.id = ac.asset_id
 	LEFT JOIN users u ON u.id = r.user_id
 	LEFT JOIN users d ON d.id = r.decided_by`
 

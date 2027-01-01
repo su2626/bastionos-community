@@ -1,0 +1,71 @@
+# Override: session recordings in an S3 bucket of your own instead of the
+# bundled SeaweedFS (ADR-0163, docs/deployment/RECORDING-STORAGE.md).
+#
+# `sudo bastionos recordings storage s3` asks for the bucket, checks it,
+# copies the recordings already made, then adds this file. Put it last.
+#
+# Environment (.env):
+#   BASTION_RECORDINGS_S3_ENDPOINT   https:// base URL; empty for AWS S3
+#   BASTION_RECORDINGS_S3_REGION     (us-east-1)
+#   BASTION_RECORDINGS_S3_BUCKET     the bucket, which must exist
+#   BASTION_RECORDINGS_S3_PREFIX     a folder in the bucket (optional)
+#   BASTION_RECORDINGS_S3_PATH_STYLE (true); false for AWS S3
+#   BASTION_RECORDINGS_S3_CA_FILE    PEM file of a private CA (optional)
+# Files in deploy/compose/.secrets: recordings_s3_access_key,
+#   recordings_s3_secret_key. The bundled storage keeps its own.
+#
+# A session is recorded into an encrypted file on this host while it runs
+# (the gateways' recordings volumes); the file is removed once the bucket
+# holds it.
+
+x-external-s3: &external-s3
+  BASTION_S3_ENDPOINT: ${BASTION_RECORDINGS_S3_ENDPOINT:-}
+  BASTION_S3_ALLOW_HTTP: "false"
+  BASTION_S3_REGION: ${BASTION_RECORDINGS_S3_REGION:-us-east-1}
+  BASTION_S3_BUCKET: ${BASTION_RECORDINGS_S3_BUCKET:?set BASTION_RECORDINGS_S3_BUCKET to the bucket of the recordings}
+  BASTION_S3_PREFIX: ${BASTION_RECORDINGS_S3_PREFIX:-}
+  BASTION_S3_PATH_STYLE: ${BASTION_RECORDINGS_S3_PATH_STYLE:-true}
+  BASTION_S3_CA_FILE: ${BASTION_RECORDINGS_S3_CA_FILE:+/run/secrets/recordings_s3_ca}
+
+x-gateway-s3: &gateway-s3
+  <<: *external-s3
+  # A bucket across the Internet may be out of reach for longer than a
+  # service of the stack: the encrypted files wait on this host meanwhile.
+  BASTION_RECORDING_UPLOAD_PATIENCE: ${BASTION_RECORDING_UPLOAD_PATIENCE:-24h}
+
+secrets:
+  s3_access_key:
+    file: ./.secrets/recordings_s3_access_key
+  s3_secret_key:
+    file: ./.secrets/recordings_s3_secret_key
+  # An empty file unless BASTION_RECORDINGS_S3_CA_FILE is set.
+  recordings_s3_ca:
+    file: ${BASTION_RECORDINGS_S3_CA_FILE:-/dev/null}
+
+services:
+  controlplane:
+    environment:
+      <<: *external-s3
+      BASTION_S3_CREATE_BUCKET: "false"
+    secrets: [recordings_s3_ca]
+    depends_on:
+      seaweedfs: !reset null
+
+  recording-retention:
+    environment:
+      <<: *external-s3
+    secrets: [recordings_s3_ca]
+
+  ssh-gateway:
+    environment:
+      <<: *gateway-s3
+    secrets: [recordings_s3_ca]
+
+  db-gateway:
+    environment:
+      <<: *gateway-s3
+    secrets: [recordings_s3_ca]
+
+  # The bundled object storage is not started with this override.
+  seaweedfs:
+    profiles: [bundled-seaweedfs-disabled]

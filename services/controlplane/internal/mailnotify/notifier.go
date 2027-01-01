@@ -338,7 +338,7 @@ func (p *orgPass) event(ctx context.Context, e event) error {
 func (p *orgPass) target(ctx context.Context, n *notice, t map[string]string) {
 	if id, err := uuid.Parse(t["account_id"]); err == nil {
 		var acc, asset string
-		if err := p.tx.QueryRow(ctx, `SELECT a.username, s.name FROM accounts a JOIN assets s ON s.org_id = a.org_id AND s.id = a.asset_id
+		if err := p.tx.QueryRow(ctx, `SELECT a.username, s.name FROM history_accounts a JOIN history_assets s ON s.org_id = a.org_id AND s.id = a.asset_id
 			WHERE a.org_id = $1 AND a.id = $2`, p.org.id, id).Scan(&acc, &asset); err == nil {
 			n.account, n.asset = acc, asset
 			return
@@ -346,7 +346,7 @@ func (p *orgPass) target(ctx context.Context, n *notice, t map[string]string) {
 	}
 	if id, err := uuid.Parse(t["asset_id"]); err == nil {
 		var asset string
-		if err := p.tx.QueryRow(ctx, "SELECT name FROM assets WHERE org_id = $1 AND id = $2", p.org.id, id).Scan(&asset); err == nil {
+		if err := p.tx.QueryRow(ctx, "SELECT name FROM history_assets WHERE org_id = $1 AND id = $2", p.org.id, id).Scan(&asset); err == nil {
 			n.asset = asset
 		}
 	}

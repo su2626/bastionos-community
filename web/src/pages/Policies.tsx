@@ -4,7 +4,9 @@
 import { Info } from '../components/Info';
 import { useEffect, useMemo, useState, type SyntheticEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
-import { ErrorLine, Loading, StatusLabel } from '../components/ui';
+import { Icon, IconBtn } from '../components/Icon';
+import type { IconId } from '../components/icons';
+import { ErrorLine, Loading, StateDot } from '../components/ui';
 import { useDateFormat, useT } from '../lib/i18n';
 import { Combo } from '../components/Combo';
 import { useAccounts } from '../lib/inventory';
@@ -233,6 +235,9 @@ function Conditions({ p }: { p: AccessPolicy }) {
   return <>{parts.length ? parts.join(' · ') : <span className="f">{t('policies.always')}</span>}</>;
 }
 
+/** What a rule allows, as symbols. */
+const ACTION_ICON: Record<AccessPolicy['actions'][number], IconId> = { connect: 'term', download: 'imp', upload: 'up', export: 'databases' };
+
 export function PoliciesPage() {
   const t = useT();
   const { org, permissions } = useSession();
@@ -246,6 +251,7 @@ export function PoliciesPage() {
   const items = useMemo(() => policies.data?.items ?? [], [policies.data]);
   const accountIds = useMemo(() => [...new Set(items.flatMap((p) => p.targets.accounts ?? []))], [items]);
   const labels = useLabels(orgId, accountIds, canMembers, canGroups);
+  const [simulating, setSimulating] = useState(false);
   const navigate = useNavigate();
   const [params] = useSearchParams();
   // Old links (`?new=1&user=…&asset=…&name=…`) open the new page, filled in.
@@ -266,74 +272,86 @@ export function PoliciesPage() {
     <>
       <div className="head">
         <h1>{t('policies.title')}</h1>
-        <span className="d">{t('policies.subtitle', { allow: allows, deny: denies })}</span>
+        <span className="f">{t('policies.subtitle', { allow: allows, deny: denies })}</span>
         <Info text={t('policies.rule')} />
-        {canWrite && (
-          <span className="r">
-            <Link className="btn pri" to="/admin/policies/new">
-              + {t('policies.new')}
+        <span className="r">
+          {canSimulate && <IconBtn id="play" label={t('policies.simulate')} className={simulating ? 'on' : ''} aria-pressed={simulating} onClick={() => { setSimulating(!simulating); }} />}
+          {canWrite && (
+            <Link className="ib pri" to="/admin/policies/new" title={t('policies.new')} aria-label={t('policies.new')}>
+              <Icon id="plus" />
             </Link>
-          </span>
-        )}
+          )}
+        </span>
       </div>
+      {simulating && (
+        <div className="pn">
+          <Simulator org={orgId} labels={labels} names={names} stamp={policies.data} />
+        </div>
+      )}
       {policies.isError && <ErrorLine error={policies.error} />}
       {policies.isPending ? (
         <Loading />
       ) : (
-        <div className="wrap pad-top">
-          <table className="fit">
+        <div className="wrap">
+          <table className="fit rules">
             <thead>
               <tr>
-                <th>{t('assets.state')}</th>
-                <th>{t('policies.effect')}</th>
                 <th>{t('policies.name')}</th>
                 <th>{t('policies.who')}</th>
                 <th>{t('policies.what')}</th>
+                <th>{t('policies.actions')}</th>
                 <th>{t('policies.when')}</th>
               </tr>
             </thead>
             <tbody>
               {items.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="empty">
+                  <td colSpan={5} className="empty">
                     {t('policies.none')}
                   </td>
                 </tr>
               )}
-              {items.map((p) => (
-                <tr key={p.id} className="row" {...(canWrite ? { onClick: () => { open(p.id); } } : {})}>
-                  <td>
-                    <StatusLabel status={p.status} />
-                  </td>
-                  <td className="wr">
-                    <span className={`st ${p.effect === 'allow' ? 'st-go' : 'st-red'}`}>{t(`policies.${p.effect}`)}</span>
-                    <div className="f">{p.actions.map((a) => t(`action.${a}`)).join(', ')}</div>
-                  </td>
-                  <td className="wr">
-                    {canWrite ? (
-                      <Link className="b link" to={`/admin/policies/${p.id}`} onClick={(e) => { e.stopPropagation(); }}>
-                        {p.name}
-                      </Link>
-                    ) : (
-                      <b>{p.name}</b>
-                    )}
-                    {p.description && <div className="f">{p.description}</div>}
-                    {p.managed_by && <div className="f">{t('policies.managed')}</div>}
-                  </td>
-                  <td className="wr">{[...list(p.subjects.users), ...list(p.subjects.groups).map((g) => `@${g}`)].join(', ')}</td>
-                  <td className="tag wr">{[...list(p.targets.nodes).map((n) => `${n}/`), ...list(p.targets.assets), ...list(p.targets.accounts)].join(', ')}</td>
-                  <td className="d wr">
-                    <Conditions p={p} />
-                  </td>
-                </tr>
-              ))}
+              {items.map((p) => {
+                const note = p.description;
+                return (
+                  <tr key={p.id} className="row" {...(canWrite ? { onClick: () => { open(p.id); } } : {})}>
+                    <td className="wr">
+                      <span className="name-cell">
+                        <StateDot status={p.status} />
+                        {canWrite ? (
+                          <Link to={`/admin/policies/${p.id}`} title={note || undefined} onClick={(e) => { e.stopPropagation(); }}>
+                            {p.name}
+                          </Link>
+                        ) : (
+                          <span title={note || undefined}>{p.name}</span>
+                        )}
+                        {p.managed_by && (
+                          <span className="f" role="img" aria-label={t('policies.managed')} title={t('policies.managed')}>
+                            <Icon id="lock" size={14} />
+                          </span>
+                        )}
+                        {p.effect === 'deny' && <span className="st st-red">{t('policies.deny')}</span>}
+                      </span>
+                    </td>
+                    <td className="wr">{[...list(p.subjects.users), ...list(p.subjects.groups).map((g) => `@${g}`)].join(', ')}</td>
+                    <td className="wr">{[...list(p.targets.nodes).map((n) => `${n}/`), ...list(p.targets.assets), ...list(p.targets.accounts)].join(', ')}</td>
+                    <td>
+                      <span className="marks">
+                        {p.actions.map((a) => (
+                          <span key={a} role="img" aria-label={t(`action.${a}`)} title={t(`action.${a}`)}>
+                            <Icon id={ACTION_ICON[a]} />
+                          </span>
+                        ))}
+                      </span>
+                    </td>
+                    <td className="d wr">
+                      <Conditions p={p} />
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
-        </div>
-      )}
-      {canSimulate && (
-        <div className="pn pad-top">
-          <Simulator org={orgId} labels={labels} names={names} stamp={policies.data} />
         </div>
       )}
     </>

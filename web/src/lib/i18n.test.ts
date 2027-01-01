@@ -7,7 +7,7 @@ import { de } from './messages.de';
 import { es } from './messages.es';
 import { it as itDict } from './messages.it';
 import { pt } from './messages.pt';
-import { dateTag, LANGS, resolveLang } from './i18n';
+import { dateTag, LANGS, resolveLang, sizeText } from './i18n';
 
 const placeholders = (s: string) => (s.match(/\{[a-zA-Z0-9_]+\}/g) ?? []).sort().join(',');
 
@@ -27,5 +27,15 @@ describe('resolveLang', () => {
   });
   it('maps every language to a date tag', () => {
     expect(LANGS.map(dateTag)).toEqual(['fr-FR', 'en-GB', 'de-DE', 'it-IT', 'es-ES', 'pt-PT']);
+  });
+});
+
+describe('sizeText', () => {
+  it('writes the unit of the language', () => {
+    expect(sizeText(512, 'fr')).toBe('512 o');
+    expect(sizeText(2048, 'fr')).toBe('2.0 Kio');
+    expect(sizeText(512, 'en')).toBe('512 B');
+    expect(sizeText(2048, 'de')).toBe('2.0 KiB');
+    expect(sizeText(5 * 1024 * 1024 * 1024, 'en')).toBe('5.0 GiB');
   });
 });

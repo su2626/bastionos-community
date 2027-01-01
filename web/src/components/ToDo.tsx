@@ -25,7 +25,7 @@ interface Line {
   tone?: 'hi' | 'bad';
 }
 
-export function ToDo({ className }: { className?: string }) {
+export function ToDo() {
   const t = useT();
   const { org, permissions } = useSession();
   const id = org?.id ?? '';
@@ -51,9 +51,9 @@ export function ToDo({ className }: { className?: string }) {
   if (summary && summary.accounts_without_secret > 0) lines.push({ n: summary.accounts_without_secret, label: 'todo.noSecret', to: '/admin/accounts' });
 
   return (
-    <section className={`pn todo${className ? ` ${className}` : ''}`} aria-label={t('todo.title')}>
+    <section className="pn todo" aria-label={t('todo.title')}>
       <div className="sec">
-        <b>{t('todo.title')}</b>
+        <h2>{t('todo.title')}</h2>
       </div>
       {lines.length === 0 ? (
         <p className="d">{summary ? t('todo.none') : '·'}</p>
@@ -62,7 +62,7 @@ export function ToDo({ className }: { className?: string }) {
           {lines.map((l) => (
             <li key={l.label}>
               <Link to={l.to}>
-                <span className={`num ${l.tone ?? ''}`}>{l.n}{l.more ? '+' : ''}</span> {t(l.label)}
+                <span className="lb">{t(l.label)}</span> <span className={`num ${l.tone ?? ''}`}>{l.n}{l.more ? '+' : ''}</span>
               </Link>
             </li>
           ))}

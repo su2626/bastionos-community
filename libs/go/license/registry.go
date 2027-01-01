@@ -61,6 +61,13 @@ func VerifyRegistry(doc []byte, root ed25519.PublicKey, minVersion uint64) (*Tru
 	return &r, nil
 }
 
+// IsRegistry tells a trust registry from a license, unverified: the format
+// of the envelope only.
+func IsRegistry(doc []byte) bool {
+	_, _, _, err := openEnvelope(doc, RegistryFormat)
+	return err == nil
+}
+
 func (r *TrustRegistry) validate() error {
 	if r.Version == 0 {
 		return errors.New("registry version must be >= 1")

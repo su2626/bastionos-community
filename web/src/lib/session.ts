@@ -9,8 +9,21 @@ export type SessionInfo = Schemas['SessionInfo'];
 export type Organization = Schemas['Organization'];
 export type Preferences = Schemas['Preferences'];
 
+const ENDED = ['session-ended'];
+
+/** Notes that the server closed a session that was open here, for the sign-in page to say so. */
+export function noteSessionEnded(qc: QueryClient) {
+  if (qc.getQueryData<SessionInfo | null>(['session'])) qc.setQueryData(ENDED, true);
+}
+
+/** Whether the visitor is on the sign-in page because the server closed their session. */
+export function useSessionEnded(): boolean {
+  return useQuery({ queryKey: ENDED, queryFn: () => false, enabled: false, initialData: false }).data;
+}
+
 /** The current session, or null when signed out. */
 export function useSessionQuery() {
+  const qc = useQueryClient();
   return useQuery({
     queryKey: ['session'],
     queryFn: async ({ signal }) => {
@@ -19,7 +32,10 @@ export function useSessionQuery() {
         setCsrfToken(s.csrf_token);
         return s;
       } catch (e) {
-        if (e instanceof ApiError && e.status === 401) return null;
+        if (e instanceof ApiError && e.status === 401) {
+          noteSessionEnded(qc);
+          return null;
+        }
         throw e;
       }
     },
@@ -34,7 +50,9 @@ export function useSessionQuery() {
  * sees the change, including those that did not start the request.
  */
 export function replaceSession(qc: QueryClient, s: SessionInfo | null) {
-  qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'session' });
+  qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'session' && q.queryKey[0] !== ENDED[0] });
+  // Signing in or out is the user's own doing: nothing left to explain.
+  qc.setQueryData(ENDED, false);
   qc.setQueryData(['session'], s);
 }
 

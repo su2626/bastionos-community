@@ -236,11 +236,7 @@ export function RecordingSearchPage() {
           <button type="button" className="btn" aria-label={t('keys.next')} disabled={!next} onClick={() => { if (next) turn([...cursors, next]); }}>›</button>
         </span>
       </div>
-      <div className="keys">
-        <span><kbd>/</kbd>{t('hist.keySearch')}</span>
-        <span><kbd>[</kbd><kbd>]</kbd>{t('keys.page', { n: cursors.length + 1 })}</span>
-        <span className="r">{t('rs.audited')}</span>
-      </div>
+      <p className="f">{t('rs.audited')}</p>
     </>
   );
 }

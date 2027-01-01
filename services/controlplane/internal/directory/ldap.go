@@ -34,6 +34,17 @@ type Entry struct {
 	DisplayName string
 	Email       string
 	Disabled    bool
+	// Refusal is why Disabled is set (a Refused* reason).
+	Refusal string
+	// Principal is the userPrincipalName, Active Directory's name@domain.
+	Principal string
+	// Locked and PasswordExpired are Active Directory's, read at sign-in
+	// only (adstate.go).
+	Locked          bool
+	PasswordExpired bool
+
+	badPasswords  int64
+	badPasswordAt time.Time
 }
 
 // GroupEntry is a group as the directory describes it. Members are
@@ -52,6 +63,9 @@ type Snapshot struct {
 	Groups []GroupEntry
 	// MemberByUID is true when group members are usernames, not DNs.
 	MemberByUID bool
+	// DNSDomain and NetBIOS name the Active Directory domain, in lower
+	// case; empty when they could not be read.
+	DNSDomain, NetBIOS string
 }
 
 // Source reads a directory over one bound connection.
@@ -223,6 +237,9 @@ func dialServer(ctx context.Context, d Directory, server, password string) (Sour
 	if dl, ok := ctx.Deadline(); ok {
 		dialer.Deadline = dl
 	}
+	// The address set for this name (Store.Hosts), while cfg still checks
+	// the certificate against the name.
+	server = d.dialURL(server)
 	opts := []ldap.DialOpt{ldap.DialWithDialer(dialer)}
 	if strings.HasPrefix(server, "ldaps://") {
 		opts = append(opts, ldap.DialWithTLSConfig(cfg))
@@ -321,7 +338,7 @@ func (s *ldapSource) Fetch(ctx context.Context) (Snapshot, error) {
 	d := s.d
 	userAttrs := []string{d.IDAttribute, d.UsernameAttribute, d.DisplayNameAttribute, d.EmailAttribute}
 	if d.Flavor == FlavorActiveDirectory {
-		userAttrs = append(userAttrs, "userAccountControl")
+		userAttrs = append(append(userAttrs, "userPrincipalName"), adStateAttributes...)
 	} else {
 		userAttrs = append(userAttrs, "nsAccountLock")
 	}
@@ -330,6 +347,9 @@ func (s *ldapSource) Fetch(ctx context.Context) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	snap := Snapshot{MemberByUID: strings.EqualFold(d.MemberAttribute, "memberUid")}
+	if d.Flavor == FlavorActiveDirectory {
+		snap.DNSDomain, snap.NetBIOS = s.domain(ctx)
+	}
 	for _, e := range entries {
 		snap.Users = append(snap.Users, userEntry(d, e))
 	}
@@ -425,12 +445,10 @@ func userEntry(d Directory, e *ldap.Entry) Entry {
 		Email:       e.GetAttributeValue(d.EmailAttribute),
 	}
 	if d.Flavor == FlavorActiveDirectory {
-		// userAccountControl bit 0x2: ACCOUNTDISABLE.
-		if v, err := strconv.ParseInt(e.GetAttributeValue("userAccountControl"), 10, 64); err == nil && v&2 != 0 {
-			u.Disabled = true
-		}
+		adState(&u, e, now())
+		u.Principal = e.GetEqualFoldAttributeValue("userPrincipalName")
 	} else if strings.EqualFold(e.GetAttributeValue("nsAccountLock"), "true") {
-		u.Disabled = true
+		u.Disabled, u.Refusal = true, RefusedAccount
 	}
 	return u
 }

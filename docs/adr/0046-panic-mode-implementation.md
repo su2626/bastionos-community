@@ -156,6 +156,13 @@ credentials, like the other break-glass commands. They act without the
 console (to freeze when the console is unreachable, or to lift without
 a quorum) and are audited with the actor `break_glass`.
 
+The names above are the generic form. The shipped container images install
+every service from one binary at `/usr/local/bin/service`, so in a deployment
+the commands run as `docker exec <control-plane container>
+/usr/local/bin/service admin panic …`. The command prints its usage under the
+name it was invoked with, rather than a hard-coded one, so the printed line
+can be copied as is.
+
 ### Audit
 
 `bastionos.audit.panic.frozen/v1` (written in the transaction that records

@@ -13,7 +13,6 @@ import { App } from './App';
 import { createQueryClient } from './lib/queryClient';
 import './theme.css';
 import './app.css';
-import './skin-classic.css';
 
 const queryClient = createQueryClient();
 

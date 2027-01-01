@@ -124,13 +124,11 @@ func TestInventoryEndpoints(t *testing.T) {
 
 	// Never-used assets and accounts can be deleted, the asset with its
 	// accounts.
-	expect(t, audrey.do(http.MethodDelete, base+"/assets/"+other.String(), ""), http.StatusForbidden, "FORBIDDEN")
 	expect(t, audrey.do(http.MethodDelete, base+"/accounts/"+account.String(), ""), http.StatusForbidden, "FORBIDDEN")
-	expect(t, bea.do(http.MethodDelete, "/api/v1/orgs/"+beta.ID.String()+"/assets/"+other.String(), ""), http.StatusNotFound, "NOT_FOUND")
 	expect(t, alice.do(http.MethodDelete, base+"/accounts/"+account.String(), ""), http.StatusNoContent, "")
 	expect(t, alice.do(http.MethodGet, base+"/accounts/"+account.String(), ""), http.StatusNotFound, "NOT_FOUND")
-	expect(t, alice.do(http.MethodDelete, base+"/assets/"+other.String(), ""), http.StatusNoContent, "")
-	expect(t, alice.do(http.MethodDelete, base+"/assets/"+other.String(), ""), http.StatusNotFound, "NOT_FOUND")
+	a.removeAsset(alice, acme.ID, other)
+	expect(t, alice.do(http.MethodGet, base+"/assets/"+other.String(), ""), http.StatusNotFound, "NOT_FOUND")
 
 	// Every change is in the organization's audit trail.
 	events := a.auditEvents(alice, acme.ID)

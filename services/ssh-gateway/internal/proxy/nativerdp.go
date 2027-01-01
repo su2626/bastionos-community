@@ -112,6 +112,8 @@ func rdpEnd(reason string) uint32 {
 		return 0
 	case reasonGuacdClosed:
 		return rdpsrv.ErrInfoLogoff
+	case reasonDesktopRefused, reasonDesktopSignIn, reasonDesktopDenied:
+		return rdpsrv.ErrInfoInsufficientPrivileges
 	case "expired":
 		return rdpsrv.ErrInfoLogonTimeout
 	case ReasonTerminated, "gateway_shutdown", ReasonControlPlaneLost:
@@ -360,6 +362,11 @@ func (s *Server) rdpDesktop(cctx, ctx context.Context, rc *rdpsrv.Conn, g Grant,
 				continue
 			}
 			if ins := in.event(e); len(ins) > 0 {
+				if od.rec != nil && od.rec.Pointer(ins...) != nil {
+					log.Error("desktop ended: recording failed")
+					done <- "recording_failed"
+					return
+				}
 				if toGuacd(ins...) != nil {
 					done <- reasonGuacdClosed
 					return
@@ -371,13 +378,15 @@ func (s *Server) rdpDesktop(cctx, ctx context.Context, rc *rdpsrv.Conn, g Grant,
 		st := &streams{in: map[string]bool{}, blocked: map[string]bool{}}
 		var copied *clipboardStream // the desktop's clipboard, being sent
 		var batch strings.Builder
+		var outcome guacdOutcome
+		var frame guacFrame
 		var pending []guac.Instruction // recorded in batch, not drawn yet
 		record := func() error {
 			if batch.Len() == 0 || od.rec == nil {
 				batch.Reset()
 				return nil
 			}
-			err := od.rec.Output([]byte(batch.String()))
+			err := od.rec.Frames(batch.String(), frame)
 			batch.Reset()
 			if err != nil {
 				log.Error("desktop ended: recording failed", "error", err.Error())
@@ -404,11 +413,21 @@ func (s *Server) rdpDesktop(cctx, ctx context.Context, rc *rdpsrv.Conn, g Grant,
 				if len(in.Args) >= 2 {
 					log.Info("guacd reported an error", "message", in.Args[0], "status", in.Args[1])
 				}
+				if why := outcome.see(in); why != "" {
+					batch.WriteString(raw)
+					if record() != nil {
+						why = "recording_failed"
+					}
+					done <- why
+					return
+				}
 			case "required":
 				// guacd asks for credentials it was given: refused.
 				log.Warn("desktop ended: guacd asked for credentials")
 				done <- reasonGuacdClosed
 				return
+			default:
+				outcome.see(in)
 			}
 			pass, refuse, _ := st.fromGuacd(in, g)
 			if refuse != nil && toGuacd(*refuse) != nil {
@@ -429,6 +448,7 @@ func (s *Server) rdpDesktop(cctx, ctx context.Context, rc *rdpsrv.Conn, g Grant,
 			// replays it. Drawn only once recorded, so that nothing the
 			// client sees, even on a refresh, is missing from the
 			// recording (fail closed).
+			frame.follow(in)
 			batch.WriteString(raw)
 			pending = append(pending, in)
 			sync := in.Opcode == "sync"
@@ -500,7 +520,7 @@ func (s *Server) rdpDesktop(cctx, ctx context.Context, rc *rdpsrv.Conn, g Grant,
 	_ = toGuacd(guac.New("disconnect"))
 	_ = od.gc.Close()
 	od.finish()
-	s.end(g, false, reason)
+	s.end(g, desktopFailed(reason), reason)
 	rc.Disconnect(rdpEnd(reason))
 	log.Info("desktop ended", "reason", reason)
 }

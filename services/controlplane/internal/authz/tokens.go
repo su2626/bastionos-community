@@ -93,7 +93,7 @@ func TokenPresets() []TokenPreset {
 	return []TokenPreset{
 		{"read_only", readPermissions()},
 		{"inventory_read", []Permission{OrgRead, AssetsRead, AccountsRead}},
-		{"inventory_manage", []Permission{OrgRead, AssetsRead, AssetsWrite, AccountsRead, AccountsWrite, SecretsWrite}},
+		{"inventory_manage", []Permission{OrgRead, AssetsRead, AssetsWrite, AssetsDisable, AccountsRead, AccountsWrite, SecretsWrite}},
 		{"audit_read", []Permission{OrgRead, AuditRead, SessionsRead, RecordingsRead, InstallAuditRead, InstallAuditExportRead}},
 		{"identities_manage", []Permission{OrgRead, MembersRead, MembersWrite, GroupsRead, GroupsWrite,
 			InstallOrgsRead, InstallUsersRead, InstallUsersWrite}},
@@ -116,8 +116,9 @@ func TokenPresetPermissions(name string) ([]Permission, bool) {
 // notForTokens are permissions no API token ever holds, even `full`:
 // exporting the accounts' secrets stays a console act, with a second
 // factor asked again (ADR-0132), and so does joining hosts to the
-// installation, which hands them every shared secret (ADR-0144).
-var notForTokens = []Permission{SecretsExport, InstallHAManage}
+// installation, which hands them every shared secret (ADR-0144), and
+// erasing sessions and recordings, which nothing brings back (ADR-0164).
+var notForTokens = []Permission{SecretsExport, InstallHAManage, HistoryErase}
 
 // AllPermissions lists every permission a token may hold, organization
 // then installation.

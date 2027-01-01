@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Lefeuvre IT Systems
 
+import { AssetLink } from '../components/AssetLink';
 import { ScopeNote } from '../components/ScopeNote';
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
@@ -121,7 +122,7 @@ function Details({ c }: { c: CommandRecord }) {
       </dd>
       <dt>{t('hist.asset')}</dt>
       <dd>
-        <Link to={`/admin/assets/${c.asset_id}`}>{c.asset_name}</Link> <span className="d">{c.asset_address} · {c.account_username} · {c.protocol}</span>
+        <AssetLink id={c.asset_id} name={c.asset_name} /> <span className="d">{c.asset_address} · {c.account_username} · {c.protocol}</span>
       </dd>
       <dt>{t('hist.session')}</dt>
       <dd>
@@ -383,11 +384,7 @@ export function CommandHistoryPage() {
           <button type="button" className="btn" aria-label={t('keys.next')} disabled={!next} onClick={() => { if (next) turn([...cursors, next]); }}>›</button>
         </span>
       </div>
-      <div className="keys">
-        <span><kbd>/</kbd>{t('hist.keySearch')}</span>
-        <span><kbd>[</kbd><kbd>]</kbd>{t('keys.page', { n: cursors.length + 1 })}</span>
-        <span className="r">{t('cmd.note')}</span>
-      </div>
+      <p className="f">{t('cmd.note')}</p>
     </>
   );
 }

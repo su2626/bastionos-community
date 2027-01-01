@@ -65,4 +65,33 @@ done
 openssl x509 -in "$tls/ssh-gateway.pem" -noout -ext subjectAltName | grep -q spiffe://bastionos/gateway/ssh || fail "the identity changed"
 [ "$(stat -c %a "$tls/ca.key")" = 600 ] || fail "ca.key is readable"
 cmp -s "$s/db-listener-tls/cert.pem" "$t/old/db-listener-tls/cert.pem" || fail "the operator's certificate was replaced"
+
+# The database gateway's certificate names the bastion (kubectl checks it).
+db=$s/db-listener-tls/cert.pem env=$t/deploy/compose/.env
+names() { openssl x509 -in "$db" -noout "$1" "$2" | grep -q "does match"; }
+rm -r "$s/db-listener-tls"; run # as 1.6.5 made it: localhost only
+names -checkhost localhost || fail "localhost is not in the certificate"
+cp "$db" "$t/old-db.pem"; inode=$(stat -c %i "$db")
+mv "$tls/ca.key" "$t/ca.key" # the same on a joined host
+printf 'BASTION_PUBLIC_URL=https://console.example.com:8443\nBASTION_DB_PUBLIC_HOST=bastion.example.com\n' >"$env"
+run
+mv "$t/ca.key" "$tls/ca.key"
+names -checkhost bastion.example.com || fail "the certificate of 1.6.5 did not get the bastion's name"
+names -checkhost localhost && names -checkhost db-gateway || fail "the previous names are gone"
+[ "$(key_of "$db")" = "$(key_of "$t/old-db.pem")" ] || fail "made again with another key"
+[ "$inode" = "$(stat -c %i "$db")" ] || fail "the file was replaced"
+sum >"$t/before"; run; sum >"$t/after"
+cmp -s "$t/before" "$t/after" || fail "made again without a reason"
+printf 'BASTION_PUBLIC_URL=https://console.example.com:8443\n' >"$env"; run
+names -checkhost console.example.com || fail "the console's name is not used"
+for ip in 192.0.2.7 2001:db8::7; do
+  echo "BASTION_DB_PUBLIC_HOST=$ip" >"$env"; run
+  names -checkip "$ip" || fail "$ip is not an address of the certificate"
+done
+echo 'BASTION_PUBLIC_URL=https://[2001:db8::8]:8443' >"$env"; run
+names -checkip 2001:db8::8 || fail "the address of the console's URL is not used"
+# The operator's own is never touched, whatever its names.
+openssl req -x509 -key "$s/db-listener-tls/key.pem" -days 3650 -subj "/CN=mine.example.com" -out "$db" 2>/dev/null
+cp "$db" "$t/mine"; run
+cmp -s "$db" "$t/mine" || fail "the operator's certificate was replaced"
 echo "OK: certificates renewed with their keys, previous ones still accepted"

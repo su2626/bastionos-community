@@ -23,7 +23,10 @@ interface Opts {
   holder?: boolean;
   hasKey?: boolean;
   /** The OpenBao part of the status; none when the caller may not see it. */
-  openbao?: { configured: boolean; seal_allowed: boolean; reachable?: boolean; sealed?: boolean; progress?: number; threshold?: number };
+  openbao?: { configured: boolean; seal_allowed: boolean; reachable?: boolean; sealed?: boolean; partly_sealed?: boolean; self_unsealing?: boolean; progress?: number; threshold?: number };
+  /** Whether the control plane holds the right to seal. */
+  sealPermitted?: boolean;
+  noQuorum?: boolean;
   /** What the freeze did to OpenBao. */
   sealResult?: { openbao: string; openbao_error?: string };
 }
@@ -37,7 +40,7 @@ const settings = {
   updated_by_username: 'alice',
 };
 
-function server({ permissions, frozen = false, holder = false, hasKey = true, openbao, sealResult }: Opts) {
+function server({ permissions, frozen = false, holder = false, hasKey = true, openbao, sealResult, sealPermitted, noQuorum = false }: Opts) {
   // The freeze and the unseal keys change what the status answers next.
   let isFrozen = frozen;
   let bao = openbao;
@@ -63,7 +66,7 @@ function server({ permissions, frozen = false, holder = false, hasKey = true, op
       bao = { ...bao, configured: true, seal_allowed: true, reachable: true, sealed, progress: sealed ? progress : 0 };
       return { status: 200, body: bao };
     }),
-    on('GET', '/installation/settings', () => ({ status: 200, body: settings })),
+    on('GET', '/installation/settings', () => ({ status: 200, body: { ...settings, openbao_seal_permitted: sealPermitted ?? openbao?.seal_allowed ?? false } })),
     on('PUT', '/installation/settings', (c) => {
       const next = { ...(c.body as Record<string, unknown>) };
       delete next.code;
@@ -71,7 +74,7 @@ function server({ permissions, frozen = false, holder = false, hasKey = true, op
     }),
     on('GET', '/panic/quorum', () => ({
       status: 200,
-      body: {
+      body: noQuorum ? { configured: false, generation: 0, holders: [], armed: false } : {
         configured: true,
         generation: 1,
         threshold: 2,
@@ -174,27 +177,73 @@ describe('panic mode', () => {
     });
   });
 
-  it('offers the choice of what to freeze after the click, and freezes BastionOS alone', async () => {
+  it('shows what can be frozen and why not OpenBao, and freezes BastionOS after a confirmation', async () => {
     const calls = server({
       permissions: ['installation:panic:freeze', 'installation:panic:read'],
       openbao: { configured: true, seal_allowed: false, reachable: true, sealed: false, progress: 0, threshold: 3 },
     });
     const user = userEvent.setup();
     renderApp('/panic');
-    const form = await screen.findByRole('form', { name: 'Gel complet de l’installation' });
-    expect(within(form).queryByRole('group', { name: 'Que geler ?' })).not.toBeInTheDocument();
+    const form = await screen.findByRole('form', { name: 'Gel complet' });
+    // Sealing is off in the installation settings: in sight, greyed, with the reason and the way there.
+    const seal = within(form).getByRole('radio', { name: 'BastionOS et OpenBao' });
+    expect(seal).toBeDisabled();
+    expect(seal).toHaveAccessibleDescription('Désactivé dans les paramètres de l’installation.');
+    expect(within(form).getByRole('link', { name: 'Voir le réglage' })).toHaveAttribute('href', '/settings?s=installation');
+    expect(within(form).getByRole('radio', { name: 'BastionOS' })).toBeChecked();
     await user.type(within(form).getByRole('textbox', { name: 'motif' }), 'rançongiciel');
     await user.click(within(form).getByRole('button', { name: 'Geler l’installation' }));
     expect(calls.some((c) => c.path === '/panic/freeze')).toBe(false);
-    const choice = within(form).getByRole('group', { name: 'Que geler ?' });
-    // Sealing is off in the installation settings: greyed, with the reason.
-    const seal = within(choice).getByRole('button', { name: 'Geler BastionOS et OpenBao' });
-    expect(seal).toBeDisabled();
-    expect(seal).toHaveAccessibleDescription(/n’est pas autorisé \(Paramètres › Installation\)/);
-    await user.click(within(choice).getByRole('button', { name: 'Geler BastionOS' }));
+    await user.click(within(form).getByRole('button', { name: 'Confirmer le gel complet' }));
     await waitFor(() => {
       expect(calls.find((c) => c.path === '/panic/freeze')?.body).toEqual({ reason: 'rançongiciel', openbao: 'keep' });
     });
+  });
+
+  it('says how to open the bundled OpenBao again, without asking for a key', async () => {
+    server({
+      permissions: ['installation:panic:freeze', 'installation:panic:read'],
+      frozen: true,
+      openbao: { configured: true, seal_allowed: true, reachable: true, sealed: true, self_unsealing: true, progress: 0, threshold: 1 },
+    });
+    renderApp('/panic');
+    const box = await screen.findByRole('region', { name: 'OpenBao est scellé' });
+    expect(within(box).getByText('sudo bastionos unseal')).toBeInTheDocument();
+    expect(within(box).getByText(/^Levez d’abord le gel/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('clé de descellement d’OpenBao')).not.toBeInTheDocument();
+  });
+
+  it('never says OpenBao sealed while a node may be open', async () => {
+    server({
+      permissions: ['installation:panic:freeze', 'installation:panic:read'],
+      frozen: true,
+      openbao: { configured: true, seal_allowed: true, reachable: true, sealed: false, partly_sealed: true, progress: 0, threshold: 2 },
+    });
+    renderApp('/panic');
+    expect(await screen.findByText('scellé en partie')).toBeInTheDocument();
+    expect(screen.getByRole('form', { name: 'OpenBao n’est scellé qu’en partie' })).toBeInTheDocument();
+    expect(screen.queryByText('scellé')).not.toBeInTheDocument();
+  });
+
+  it('says when BastionOS may not seal OpenBao', async () => {
+    server({
+      permissions: ['installation:panic:freeze', 'installation:panic:read'],
+      openbao: { configured: true, seal_allowed: true, reachable: true, sealed: false },
+      sealPermitted: false,
+    });
+    renderApp('/panic');
+    expect(await screen.findByText('BastionOS n’a pas le droit de sceller cet OpenBao.')).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'BastionOS et OpenBao' })).toBeDisabled();
+  });
+
+  it('warns that nobody could lift a full freeze, and leads to the holders and to a targeted freeze', async () => {
+    server({ permissions: ['panic:freeze', 'installation:panic:freeze', 'installation:panic:read'], noQuorum: true });
+    const user = userEvent.setup();
+    renderApp('/panic');
+    expect(await screen.findByText(/Aucun détenteur de clé : la console ne pourrait pas lever un gel complet/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Voir les détenteurs' })).toHaveAttribute('href', '/panic?tab=quorum');
+    await user.click(screen.getByRole('link', { name: 'Nouveau gel ciblé' }));
+    expect(await screen.findByRole('form', { name: 'Nouveau gel ciblé' })).toBeInTheDocument();
   });
 
   it('freezes BastionOS and OpenBao, then unseals OpenBao key by key', async () => {
@@ -205,13 +254,12 @@ describe('panic mode', () => {
     });
     const user = userEvent.setup();
     renderApp('/panic');
-    const form = await screen.findByRole('form', { name: 'Gel complet de l’installation' });
+    const form = await screen.findByRole('form', { name: 'Gel complet' });
     await user.type(within(form).getByRole('textbox', { name: 'motif' }), 'rançongiciel');
     await user.type(within(form).getByRole('textbox', { name: 'code MFA' }), '123456');
+    await user.click(within(form).getByRole('radio', { name: 'BastionOS et OpenBao' }));
     await user.click(within(form).getByRole('button', { name: 'Geler l’installation' }));
-    const seal = within(form).getByRole('button', { name: 'Geler BastionOS et OpenBao' });
-    expect(seal).toHaveAccessibleDescription(/il faudra les clés de descellement d’OpenBao/);
-    await user.click(seal);
+    await user.click(within(form).getByRole('button', { name: 'Confirmer le gel complet' }));
     await waitFor(() => {
       expect(calls.find((c) => c.path === '/panic/freeze')?.body).toEqual({ reason: 'rançongiciel', code: '123456', openbao: 'seal' });
     });
@@ -261,10 +309,11 @@ describe('panic mode', () => {
     });
     const user = userEvent.setup();
     renderApp('/panic');
-    const form = await screen.findByRole('form', { name: 'Gel complet de l’installation' });
+    const form = await screen.findByRole('form', { name: 'Gel complet' });
     await user.type(within(form).getByRole('textbox', { name: 'motif' }), 'rançongiciel');
+    await user.click(within(form).getByRole('radio', { name: 'BastionOS et OpenBao' }));
     await user.click(within(form).getByRole('button', { name: 'Geler l’installation' }));
-    await user.click(within(form).getByRole('button', { name: 'Geler BastionOS et OpenBao' }));
+    await user.click(within(form).getByRole('button', { name: 'Confirmer le gel complet' }));
     expect(await screen.findByText('BastionOS est gelé, mais OpenBao n’a pas pu être scellé (HTTP 403: Forbidden).')).toBeInTheDocument();
     expect(screen.queryByRole('form', { name: 'OpenBao est scellé' })).not.toBeInTheDocument();
   });

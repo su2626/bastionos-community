@@ -202,7 +202,7 @@ function Editor({ rule, onDone }: { rule: SignInRule | undefined; onDone: () => 
       </div>
 
       <span className="d">{t('sir.clients')}</span>
-      <span>
+      <span className="checks">
         {SIGN_IN_CLIENTS.map((c) => (
           <label key={c} className="check">
             <input

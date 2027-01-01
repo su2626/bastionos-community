@@ -14,8 +14,7 @@ access.
 
 ## 2. Where in the console
 
-Settings › **API tokens** (Console skin: rail "réglages / settings";
-Classic skin: menu "Paramètres / Settings"), for every user.
+Settings › **API tokens** (menu of the user, *Paramètres / Settings*), for every user.
 
 - **New token**: name; rights: *all my rights*, a ready-made scope, or
   *chosen rights* ticked one by one; organization (all of the user's, or

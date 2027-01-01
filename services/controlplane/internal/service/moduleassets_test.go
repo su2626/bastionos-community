@@ -143,7 +143,7 @@ func TestModuleAssets(t *testing.T) {
 	freeze.on = false
 
 	// Deleted, the asset is forgotten: the next import creates it again.
-	expect(t, carolS.do(http.MethodDelete, base+"/assets/"+first.ID.String(), ""), http.StatusNoContent, "")
+	a.removeAsset(carolS, acme.ID, first.ID)
 	rec = id.do(http.MethodPost, "/assets", body(alice.ID, "pve:101", "web-01", "10.0.0.1"))
 	expect(t, rec, http.StatusCreated, "")
 	if decode[moduleapi.ImportedAsset](t, rec).ID == first.ID {

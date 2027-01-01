@@ -44,6 +44,8 @@ x-bundled-openbao: &bundled-openbao
   BASTION_OPENBAO_ADDR: https://${BASTION_HA_ADDRESS}:8200
   BASTION_OPENBAO_ALLOW_HTTP: "false"
   BASTION_OPENBAO_CA_FILE: /run/secrets/internal_ca
+  # The OpenBao of every host, the witness among them (ADR-0047).
+  BASTION_OPENBAO_NODES: ${BASTION_HA_OPENBAO_PEERS}
 
 secrets:
   internal_ca:
@@ -137,7 +139,7 @@ services:
 
   # What is written here, copied to the other full host.
   seaweedfs-sync:
-    image: chrislusf/seaweedfs:4.54@sha256:4b42c212543a0acd4c0e675215ecdcaf62a186ef98def76c7e12701871222d15
+    image: chrislusf/seaweedfs:4.58@sha256:f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
     entrypoint: ["/bin/sh", "/seaweedfs/ha.sh", "sync"]
@@ -165,8 +167,8 @@ services:
       BASTION_HA_NODES: ${BASTION_HA_NODES:-}
       # The ports the load balancer takes on the virtual IP (ADR-0147):
       # name=port, as this host publishes them. The console's 443 and 80
-      # join them in compose.ha-bundled-tls.yaml (not with an existing
-      # reverse proxy, BASTION_TLS_MODE=proxy).
+      # join them in compose.ha-bundled-tls.yaml, its plain port for an
+      # existing reverse proxy in compose.ha-bundled-proxy.yaml.
       BASTION_HA_BALANCED_PORTS: ssh=${BASTION_SSH_PORT:-2222},rdp=${BASTION_RDP_PORT:-3389},postgresql=${BASTION_PG_PORT:-15432},mysql=${BASTION_MYSQL_PORT:-13306},redis=${BASTION_REDIS_PORT:-16379},mongodb=${BASTION_MONGODB_PORT:-17017},kubernetes=${BASTION_KUBERNETES_PORT:-16443},sqlserver=${BASTION_SQLSERVER_PORT:-11433},oracle=${BASTION_ORACLE_PORT:-12484},connector=${BASTION_CONNECTOR_PORT:-8022}
     secrets: [internal_ca]
     depends_on: !override

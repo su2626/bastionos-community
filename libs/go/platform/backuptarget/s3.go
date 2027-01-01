@@ -4,7 +4,6 @@
 package backuptarget
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -22,6 +21,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/su2626/bastionos/libs/go/platform/config"
+	"github.com/su2626/bastionos/libs/go/platform/objectstore"
 )
 
 // S3Config is an S3-compatible bucket: AWS S3, Wasabi, Scaleway, OVH,
@@ -39,11 +39,6 @@ type S3Config struct {
 	// at least, grown so that an archive fits in 10 000 parts).
 	PartSize int64
 }
-
-const (
-	minPartSize = 16 << 20
-	maxParts    = 10000
-)
 
 func loadS3(l *config.Loader) S3Config {
 	c := S3Config{
@@ -134,17 +129,6 @@ func (t *s3Target) key(name string) string {
 	return t.c.Prefix + "/" + name
 }
 
-func (t *s3Target) partSize(size int64) int64 {
-	p := t.c.PartSize
-	if p <= 0 {
-		p = minPartSize
-	}
-	for size/p >= maxParts {
-		p *= 2
-	}
-	return p
-}
-
 // Put sends one object, or a multipart upload past one part: S3 only
 // shows the object once it is complete, and an upload that fails is
 // aborted so that no part is left to pay for.
@@ -152,59 +136,7 @@ func (t *s3Target) Put(ctx context.Context, name string, r io.Reader, size int64
 	if err := ValidName(name); err != nil {
 		return err
 	}
-	part := t.partSize(size)
-	key := aws.String(t.key(name))
-	if size <= part {
-		buf := make([]byte, size)
-		if _, err := io.ReadFull(r, buf); err != nil {
-			return fmt.Errorf("read the archive: %w", err)
-		}
-		_, err := t.s3.PutObject(ctx, &s3.PutObjectInput{
-			Bucket: aws.String(t.c.Bucket), Key: key, Body: bytes.NewReader(buf),
-			ContentLength: aws.Int64(size), ContentType: aws.String("application/octet-stream"),
-		})
-		if err != nil {
-			return fmt.Errorf("s3 put: %w", err)
-		}
-		return nil
-	}
-	up, err := t.s3.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
-		Bucket: aws.String(t.c.Bucket), Key: key, ContentType: aws.String("application/octet-stream"),
-	})
-	if err != nil {
-		return fmt.Errorf("s3 multipart upload: %w", err)
-	}
-	abort := func(cause error) error {
-		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		_, _ = t.s3.AbortMultipartUpload(actx, &s3.AbortMultipartUploadInput{Bucket: aws.String(t.c.Bucket), Key: key, UploadId: up.UploadId})
-		return cause
-	}
-	var parts []types.CompletedPart
-	buf := make([]byte, part)
-	var sent int64
-	for n := int32(1); sent < size; n++ {
-		want := min(part, size-sent)
-		if _, err := io.ReadFull(r, buf[:want]); err != nil {
-			return abort(fmt.Errorf("read the archive: %w", err))
-		}
-		out, err := t.s3.UploadPart(ctx, &s3.UploadPartInput{
-			Bucket: aws.String(t.c.Bucket), Key: key, UploadId: up.UploadId,
-			PartNumber: aws.Int32(n), Body: bytes.NewReader(buf[:want]), ContentLength: aws.Int64(want),
-		})
-		if err != nil {
-			return abort(fmt.Errorf("s3 upload part %d: %w", n, err))
-		}
-		parts = append(parts, types.CompletedPart{ETag: out.ETag, PartNumber: aws.Int32(n)})
-		sent += want
-	}
-	if _, err := t.s3.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
-		Bucket: aws.String(t.c.Bucket), Key: key, UploadId: up.UploadId,
-		MultipartUpload: &types.CompletedMultipartUpload{Parts: parts},
-	}); err != nil {
-		return abort(fmt.Errorf("s3 complete multipart upload: %w", err))
-	}
-	return nil
+	return objectstore.Upload(ctx, t.s3, t.c.Bucket, t.key(name), r, size, t.c.PartSize, "application/octet-stream")
 }
 
 func (t *s3Target) List(ctx context.Context) ([]Object, error) {

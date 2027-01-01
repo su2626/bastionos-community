@@ -37,6 +37,7 @@ const (
 	UsageReport         = "usage_report"
 	AuditRetention      = "audit_retention"
 	RecordingRetention  = "recording_retention"
+	HistoryErasure      = "asset_history_erasure"
 )
 
 // Def is a task the console lists, whether or not it ran.
@@ -59,6 +60,7 @@ func Catalog() []Def {
 		{SignInReviews, time.Minute},
 		{ConnectionReviews, time.Minute},
 		{RecordingText, 30 * time.Second},
+		{HistoryErasure, time.Minute},
 		{AccessEndNotice, time.Hour},
 		{ModuleGrants, time.Hour},
 		{UpdateCheck, 12 * time.Hour},

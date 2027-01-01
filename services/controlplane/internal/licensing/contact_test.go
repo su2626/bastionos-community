@@ -447,6 +447,43 @@ func TestReplacedLicenseIsNotImportedAgain(t *testing.T) {
 	}
 }
 
+// A registry imported alone, as the license file, keeps the license in place
+// and revokes it when it lists it.
+func TestRegistryAlone(t *testing.T) {
+	s, db, _ := setup(t)
+	ctx := t.Context()
+	admin := mustUser(t, db, "lic-registry-alone")
+	inst := state(t, s).InstallationID
+	// Before any license: kept, and the license then needs none.
+	if st, err := s.Import(ctx, admin, registryDoc(t, 3), nil); err != nil || st.Status != StatusNone || st.RegistryVersion != 3 {
+		t.Fatalf("without a license: %+v %v", st, err)
+	}
+	if _, err := s.Import(ctx, admin, licenseDoc(t, modePayload("lic-iso", inst, license.ConnectionIsolated)), nil); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.Import(ctx, admin, registryDoc(t, 2, "lic-iso"), nil)
+	refused(t, err, ReasonRollback)
+	_, err = s.Import(ctx, admin, seal(t, license.RegistryFormat, "bastionos-trust-registry/v1\n", "root", testKey("other root"),
+		license.TrustRegistry{Version: 9, IssuedAt: t0, Keys: []license.TrustedKey{}, RevokedKids: []string{}, RevokedLicenseIDs: []string{"lic-iso"}}), nil)
+	refused(t, err, ReasonInvalidRegistry)
+	st, err := s.Import(ctx, admin, registryDoc(t, 4), nil)
+	if err != nil || st.RegistryVersion != 4 || st.Limited != "" || st.License == nil || st.License.LicenseID != "lic-iso" {
+		t.Fatalf("newer registry: %+v %v", st, err)
+	}
+	st, err = s.Import(ctx, admin, registryDoc(t, 5, "lic-iso"), nil)
+	if err != nil || st.Status != StatusInvalid || st.Reason != ReasonRevoked || st.RegistryVersion != 5 || len(st.Features) != 0 {
+		t.Fatalf("revoked: %+v %v", st, err)
+	}
+	for action, want := range map[string]int{"import_registry": 2, "revoke": 1} {
+		var n int
+		if err := db.InOrg(ctx, store.SystemOrgID, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE convert_from(envelope, 'UTF8') LIKE '%"action":"' || $1 || '"%'`, action).Scan(&n)
+		}); err != nil || n != want {
+			t.Fatalf("audited %s: %d %v, want %d", action, n, err, want)
+		}
+	}
+}
+
 // An isolated license is revoked by a newer registry imported on the
 // installation, also when it comes with that very license, which is refused.
 func TestRegistryOfARefusedLicenseIsKept(t *testing.T) {

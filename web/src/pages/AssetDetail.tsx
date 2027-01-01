@@ -14,6 +14,7 @@ import { SSHCAPanel } from '../components/SSHCAPanel';
 import { offersSSH } from '../lib/sshca';
 import { credentialKey, noSecret, secretBody, type SecretInput } from '../lib/secrets';
 import { TagChips, TagInput } from '../components/Tags';
+import { PendingDeletionBanner, RequestDeletion } from '../components/AssetDeletion';
 import { DeleteButton, ErrorLine, Loading, StatusLabel } from '../components/ui';
 import { useDateFormat, useT } from '../lib/i18n';
 import { useMyTargets } from '../lib/targets';
@@ -25,7 +26,6 @@ import {
   NO_NODE,
   useNewAccount,
   useDeleteAccount,
-  useDeleteAsset,
   useNodes,
   usePlatforms,
   useUpdateAccount,
@@ -467,7 +467,6 @@ export function AssetDetailPage() {
   const pushEntitled = modules.data?.items.some((m) => m.id === 'secrets-autopilot' && m.entitled) ?? false;
   const update = useUpdateAsset(orgId, assetId);
   const updateAccount = useUpdateAccount(orgId);
-  const deleteAsset = useDeleteAsset(orgId);
   const deleteAccount = useDeleteAccount(orgId);
   const navigate = useNavigate();
   const [adding, setAdding] = useState(false);
@@ -475,8 +474,10 @@ export function AssetDetailPage() {
   const [secretFor, setSecretFor] = useState<string | null>(null);
   const [rotateFor, setRotateFor] = useState<string | null>(null);
   const [editFor, setEditFor] = useState<string | null>(null);
-  // Deleting an asset takes its accounts and their secrets.
-  const canDelete = canWrite && canWriteAccounts && canWriteSecrets;
+  const [asking, setAsking] = useState(false);
+  // Disabling is a right of its own; approving deletions another (ADR-0165).
+  const canDisable = permissions.has('assets:disable') || permissions.has('installation:organizations:write');
+  const canApprove = permissions.has('assets:delete') || permissions.has('installation:organizations:write');
 
   if (asset.isPending) return <Loading />;
   if (asset.isError) return <ErrorLine error={asset.error} />;
@@ -508,23 +509,13 @@ export function AssetDetailPage() {
         </span>
         <h1>{a.name}</h1>
         <StatusLabel status={a.status} />
-        {canWrite && (
-          <span className="r actions">
-            {!editing && (
-              <button type="button" className="btn" onClick={() => { setEditing(true); }}>
-                {t('common.edit')}
-              </button>
-            )}
-            {canDelete && (
-              <DeleteButton
-                label={t('common.delete')}
-                confirm={t('assets.deleteConfirm')}
-                busy={deleteAsset.isPending}
-                onDelete={() => {
-                  deleteAsset.mutate(a.id, { onSuccess: () => void navigate('/admin/assets') });
-                }}
-              />
-            )}
+        <span className="r actions">
+          {canWrite && !editing && (
+            <button type="button" className="btn" onClick={() => { setEditing(true); }}>
+              {t('common.edit')}
+            </button>
+          )}
+          {canDisable && (
             <button
               type="button"
               className={a.status === 'active' ? 'btn kill' : 'btn'}
@@ -533,13 +524,19 @@ export function AssetDetailPage() {
             >
               {a.status === 'active' ? t('assets.disable') : t('assets.enable')}
             </button>
-          </span>
-        )}
+          )}
+          {!a.pending_deletion && (
+            <button type="button" className="btn" onClick={() => { setAsking(true); }}>
+              {t('assets.del.ask')}
+            </button>
+          )}
+        </span>
       </div>
+      {a.pending_deletion && <PendingDeletionBanner org={orgId} pending={a.pending_deletion} approver={canApprove} onDeleted={() => void navigate('/admin/assets')} />}
       {update.isError && !editing && <ErrorLine error={update.error} />}
-      {deleteAsset.isError && <ErrorLine error={deleteAsset.error} />}
+      {asking && <RequestDeletion org={orgId} asset={a} onClose={() => { setAsking(false); }} />}
       <AssetSetup org={orgId} asset={a} accounts={accounts.data?.items} onAddAccount={() => { setAdding(true); }} />
-      <div className="panes">
+      <div className="panes one">
         <section className="pn">
           <div className="sec">
             <b>{t('assets.identity')}</b>

@@ -62,7 +62,7 @@ describe('clipboard policies', () => {
     renderApp('/admin/clipboard-policies');
     const row = (await screen.findByRole('button', { name: 'Pas de collage en prod' })).closest('tr') as HTMLElement;
     expect(within(row).getByText('refuser')).toBeInTheDocument();
-    expect(within(row).getByText('nœud est Production')).toBeInTheDocument();
+    expect(within(row).getByText('dossier est Production')).toBeInTheDocument();
   });
 
   it('creates an allow with limits and a user filter', async () => {

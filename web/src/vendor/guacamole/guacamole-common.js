@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2020 The Apache Software Foundation (see NOTICE and LICENSE beside)
 
-// Apache Guacamole guacamole-common-js 1.6.0, unmodified: the modules of
+// Apache Guacamole guacamole-common-js 1.6.0, with one change by BastionOS
+// (2026-12-30), marked "BastionOS:" in Guacamole.Layer: toCanvas() of a
+// layer without a size returns an empty canvas instead of throwing, which
+// stopped the replay of a desktop at its first frame. Otherwise the modules of
 // guacamole-client-1.6.0/guacamole-common-js/src/main/webapp/modules,
 // concatenated in name order as the project's own build does, then
 // exported as an ES module (the last line, added). Source release
@@ -9112,9 +9115,12 @@ Guacamole.Layer = function(width, height) {
         canvas.width = layer.width;
         canvas.height = layer.height;
 
-        // Copy image contents to new canvas
-        var context = canvas.getContext('2d');
-        context.drawImage(layer.getCanvas(), 0, 0);
+        // Copy image contents to new canvas. BastionOS: a layer without a
+        // size yet has none, and drawing its empty canvas throws.
+        if (layer.width && layer.height) {
+            var context = canvas.getContext('2d');
+            context.drawImage(layer.getCanvas(), 0, 0);
+        }
 
         return canvas;
 

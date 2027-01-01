@@ -36,6 +36,19 @@ cleanup() {
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
+# A cancelled CI job is killed before its cleanup ends, and its stack keeps
+# the address of this test. The project is named after the process that
+# started it: remove those whose process is gone.
+left=$(docker ps -a --format '{{.Label "com.docker.compose.project"}}' | sed -n 's/^bos-upgrade-\([0-9][0-9]*\)$/\1/p' | sort -u)
+for pid in $left; do
+  [ ! -d "/proc/$pid" ] || continue
+  step "removing the stack left by a cancelled run (bos-upgrade-$pid)"
+  label=label=com.docker.compose.project=bos-upgrade-$pid
+  docker ps -aq --filter "$label" | xargs -r docker rm -fv >/dev/null
+  docker volume ls -q --filter "$label" | xargs -r docker volume rm >/dev/null
+  docker network ls -q --filter "$label" | xargs -r docker network rm >/dev/null
+done
+
 from=${FROM:-}
 if [ -z "$from" ]; then
   # The section of a version being released is not published yet.

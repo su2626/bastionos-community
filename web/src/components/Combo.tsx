@@ -108,6 +108,8 @@ export function Combo({
           setActive(0);
         }}
         onFocus={() => { setOpen(true); }}
+        // Still focused after a choice.
+        onClick={() => { setOpen(true); }}
         onBlur={() => {
           setOpen(false);
           search(null);

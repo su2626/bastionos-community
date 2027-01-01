@@ -74,6 +74,7 @@ func (s *Server) directoriesCaller(ctx context.Context, org uuid.UUID, write boo
 }
 
 const directoryInvalid = "Invalid directory: TLS is required (ldaps://, or ldap:// with start_tls, for the fallback servers too; at most 4, none repeated), DNs and LDAP filters must parse, " +
+	"the bind account is a DN (or user@domain or DOMAIN\\user with Active Directory), " +
 	"attribute names are LDAP names, the CA is PEM certificates, and the interval is 0 or 15 to 1440 minutes."
 
 func directoryConfig(b apigen.DirectoryUpdate) directory.Config {

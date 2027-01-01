@@ -112,6 +112,7 @@ type Directory struct {
 	UpdatedAt   time.Time
 
 	secretRef string
+	hosts     Hosts
 }
 
 // Config is what an administrator sets. On create, empty filters and
@@ -166,7 +167,9 @@ func defaults(flavor string) map[string]string {
 
 var (
 	attributeRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]{0,63}$`)
-	urlRE       = regexp.MustCompile(`^ldaps?://[^\s/?#[:cntrl:]]{1,500}$`)
+	// windowsNameRE is an account as Windows names it.
+	windowsNameRE = regexp.MustCompile(`^([^@\\\s]+@[A-Za-z0-9.-]+|[^@\\/\s]+\\[^@\\/]+)$`)
+	urlRE         = regexp.MustCompile(`^ldaps?://[^\s/?#[:cntrl:]]{1,500}$`)
 )
 
 func validText(s string, minLen, maxLen int) bool {
@@ -304,7 +307,10 @@ func (d *Directory) validate() error {
 			return ErrInvalid
 		}
 		if _, err := ldap.ParseDN(*dn); err != nil {
-			return ErrInvalid
+			// Active Directory also binds user@domain and DOMAIN\user.
+			if dn != &d.BindDN || d.Flavor != FlavorActiveDirectory || !windowsNameRE.MatchString(*dn) {
+				return ErrInvalid
+			}
 		}
 	}
 	for _, f := range []*string{&d.UserFilter, &d.GroupFilter} {
@@ -412,6 +418,10 @@ type Store struct {
 	Dial func(ctx context.Context, d Directory, password string) (Source, error)
 	// DialChecker opens a connection to check a login; tests replace it.
 	DialChecker func(ctx context.Context, d Directory, password string) (Checker, error)
+	turns       turns
+	// Hosts gives the address of directory servers no DNS knows
+	// (BASTION_DIRECTORY_HOSTS).
+	Hosts Hosts
 	// Log reports what fails in the background; may be nil.
 	Log func(ctx context.Context, msg string, args ...any)
 }

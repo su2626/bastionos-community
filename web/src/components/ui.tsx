@@ -5,12 +5,17 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { ApiError, minutesLeft } from '../lib/http';
 import { useT } from '../lib/i18n';
+import { Icon, IconBtn } from './Icon';
+import type { IconId } from './icons';
 import { editionKey } from '../lib/license';
 
-export function Gauge({ k, v, s, tone, to }: { k: string; v: ReactNode; s?: ReactNode; tone?: 'go' | 'bad' | 'hi'; to?: string }) {
+export function Gauge({ icon, k, v, s, tone, to }: { icon?: IconId; k: string; v: ReactNode; s?: ReactNode; tone?: 'go' | 'bad' | 'hi'; to?: string }) {
   const body = (
     <>
-      <div className="k">{k}</div>
+      <div className="k">
+        {icon && <Icon id={icon} />}
+        {k}
+      </div>
       <div className={`v${tone ? ` ${tone}` : ''}`}>{v}</div>
       {s !== undefined && <div className="s">{s}</div>}
     </>
@@ -45,6 +50,14 @@ export function StatusLabel({ status }: { status: string }) {
 }
 
 /** The message of a failed request; problem codes known to the UI are translated. */
+/** The state of an asset or an account before its name: green when active, red when disabled. */
+export function StateDot({ status }: { status: string }) {
+  const t = useT();
+  const on = status === 'active';
+  const label = t(on ? 'status.active' : 'status.disabled');
+  return <span className={`sdot${on ? '' : ' off'}`} role="img" aria-label={label} title={label} />;
+}
+
 export function ErrorLine({ error }: { error: unknown }) {
   const t = useT();
   let text = t('common.error');
@@ -56,6 +69,8 @@ export function ErrorLine({ error }: { error: unknown }) {
     const known: Record<string, Parameters<typeof t>[0]> = {
       FORBIDDEN: 'error.forbidden',
       NOT_FOUND: 'error.notFound',
+      REQUEST_CHANGED: 'areq.changed',
+      ADJUSTMENT_CHANGES_PATH: 'areq.changesPath',
       VALIDATION_FAILED: 'error.invalid',
       ASSET_NAME_TAKEN: 'error.assetTaken',
       ACCOUNT_TAKEN: 'error.accountTaken',
@@ -96,7 +111,12 @@ export function ErrorLine({ error }: { error: unknown }) {
       CONNECTION_ENDED: 'error.connectionEnded',
       RECORDING_UNAVAILABLE: 'error.recordingUnavailable',
       RECORDING_CORRUPT: 'error.recordingCorrupt',
-      ASSET_IN_USE: 'error.assetInUse',
+      ASSET_HAS_OPEN_SESSIONS: 'error.assetOpen',
+      ASSET_IS_JUMP_HOST: 'error.assetJump',
+      ASSET_NOT_DISABLED: 'assets.del.active',
+      DELETION_ALREADY_REQUESTED: 'error.deletionRequested',
+      REQUEST_DECIDED: 'error.requestDecided',
+      HISTORY_ERASE_REQUIRED: 'assets.del.eraseRight',
       ACCOUNT_IN_USE: 'error.accountInUse',
       NODE_NOT_EMPTY: 'error.nodeNotEmpty',
       NODE_NAME_TAKEN: 'error.nodeTaken',
@@ -164,14 +184,15 @@ export function Loading() {
 
 /**
  * A delete button that asks once more: the first click arms it, the second
- * deletes. Assets and accounts with a history refuse (…_IN_USE) and say so.
+ * deletes. Accounts with a history refuse (ACCOUNT_IN_USE) and say so.
  */
-export function DeleteButton({ label, confirm, busy, onDelete }: { label: string; confirm: string; busy: boolean; onDelete: () => void }) {
+export function DeleteButton({ label, confirm, busy, icon, onDelete }: { label: string; confirm: string; busy: boolean; /** A symbol instead of the word, in a line of a list; the question is still asked in words. */ icon?: IconId; onDelete: () => void }) {
   const [armed, setArmed] = useState(false);
   return (
     <button
       type="button"
-      className="btn kill"
+      className={icon && !armed ? 'ib kill' : 'btn kill'}
+      {...(icon && !armed ? { title: label, 'aria-label': label } : {})}
       disabled={busy}
       onBlur={() => { setArmed(false); }}
       onClick={() => {
@@ -183,7 +204,7 @@ export function DeleteButton({ label, confirm, busy, onDelete }: { label: string
         onDelete();
       }}
     >
-      {armed ? confirm : label}
+      {armed ? confirm : icon ? <Icon id={icon} /> : label}
     </button>
   );
 }
@@ -250,5 +271,22 @@ export function MoreMenu({ items }: { items: { label: string; onClick: () => voi
         </span>
       )}
     </span>
+  );
+}
+
+/** Under a long list: a note, the page shown and the way to the others. */
+export function Pager({ page, note, onPrev, onNext }: { page: number; note?: ReactNode; onPrev?: (() => void) | undefined; onNext?: (() => void) | undefined }) {
+  const t = useT();
+  return (
+    <div className="pager">
+      {note && <span className="f">{note}</span>}
+      {(onPrev ?? onNext) && (
+        <span className="r">
+          {t('keys.page', { n: page })}
+          <IconBtn id="left" label={t('keys.prev')} disabled={!onPrev} onClick={onPrev} />
+          <IconBtn id="right" label={t('keys.next')} disabled={!onNext} onClick={onNext} />
+        </span>
+      )}
+    </div>
   );
 }

@@ -167,7 +167,7 @@ describe('sign-in rules', () => {
     await user.click(within(form).getByRole('button', { name: 'Retirer Beta' }));
     expect(save).toBeDisabled();
     await user.click(within(form).getByLabelText('organisation du groupe'));
-    await user.click(await screen.findByRole('option', { name: 'Beta' }));
+    await user.click(within(await screen.findByRole('listbox')).getByRole('option', { name: 'Beta' }));
     await user.click(save);
     await waitFor(() => { expect(put).toHaveLength(1); });
     expect(put[0]).toMatchObject({ user_filter: [{ attr: 'group', op: 'equals', values: ['vpn'], organizations: ['o-beta'] }] });

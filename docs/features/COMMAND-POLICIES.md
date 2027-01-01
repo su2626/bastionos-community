@@ -29,8 +29,10 @@ sandbox (§7).
 | `targets` | Nodes (every asset below them), assets and accounts, at most 100; **none: every account**. |
 | `version` | Starts at 1, goes up with each change; command records keep it. |
 
-A node, asset or account named by a command policy cannot be deleted
-(`409`), as for access policies. A disabled group carries its denies and
+A node or an account named by a command policy cannot be deleted (`409`),
+as for access policies. Deleting an asset takes it, and its accounts, out of
+the policy; one that names nothing else is deleted with it, rather than
+applying to every account (ADR-0164). A disabled group carries its denies and
 alerts, never its allows.
 
 ## 2. What a pattern is matched against
@@ -158,10 +160,9 @@ optionally a user and an account (without them, that side of the scope
 is not checked) and `include_disabled`. It answers what the gateway would
 do and lists every policy that matches, in order.
 
-Console: **Command policies** (rail `CMD`, classic menu Access → Command
-policies): list with search, editor (reviewers and wait for `review`),
-and a "test a command" panel. **Commands to review** (workspace, rail
-`VAL`): the commands waiting on the caller, refreshed every 5 seconds,
+Console: **Command policies** (Access → Rules → Commands): list with search, editor (reviewers and wait for `review`),
+and a "test a command" panel. **Commands to review** (Work → To approve →
+Commands): the commands waiting on the caller, refreshed every 5 seconds,
 approve or deny with a comment; the caller's own; all with
 `sessions:read`.
 

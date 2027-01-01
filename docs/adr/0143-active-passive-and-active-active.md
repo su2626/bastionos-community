@@ -98,3 +98,8 @@ keepalived in front of the bastion choose an instance by its readiness
   replicas started before the import fail and are restarted, then serve as
   the license says. The kind and Compose drills import the license first.
 - No migration: the holder's node is part of its name.
+- A gateway logs in to OpenBao before it waits on standby, and nothing
+  renews its token meanwhile. When it takes over with a token that expired,
+  or is about to, it logs in again at once (fixed after 1.6.5: it stayed
+  without OpenBao, so without stored secrets, for up to the token's
+  lifetime).

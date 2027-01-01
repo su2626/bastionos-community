@@ -26,7 +26,7 @@ export const RIGHTS: RightsBlock[] = [
   {
     title: 'roles.g.inventory',
     lines: [
-      { title: 'roles.d.assets', read: 'assets:read', write: 'assets:write' },
+      { title: 'roles.d.assets', read: 'assets:read', write: 'assets:write', more: ['assets:disable', 'assets:delete', 'history:erase'] },
       { title: 'roles.d.accounts', read: 'accounts:read', write: 'accounts:write', more: ['secrets:write', 'secrets:export'] },
     ],
   },
@@ -87,6 +87,9 @@ export const IMPLIED: Record<string, string> = {
   'members:write': 'members:read',
   'groups:write': 'groups:read',
   'assets:write': 'assets:read',
+  'assets:disable': 'assets:read',
+  'assets:delete': 'assets:read',
+  'history:erase': 'assets:delete',
   'accounts:write': 'accounts:read',
   'secrets:write': 'accounts:read',
   'secrets:export': 'accounts:read',

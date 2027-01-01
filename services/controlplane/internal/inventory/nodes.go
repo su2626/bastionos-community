@@ -22,6 +22,7 @@ type Node struct {
 	OrgID     uuid.UUID
 	ParentID  uuid.UUID // uuid.Nil at the top of the tree
 	Name      string
+	Assets    int // directly in the node, not below it; set by ListNodes only
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -119,12 +120,17 @@ func (s *Store) ListNodes(ctx context.Context, org uuid.UUID, p iam.Page) ([]Nod
 	limit := limitOf(p)
 	var out []Node
 	err := s.inOrg(ctx, org, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, "SELECT "+nodeColumns+` FROM nodes
-			WHERE org_id = $1 AND id > $2 ORDER BY id LIMIT $3`, org, p.After, limit+1)
+		rows, err := tx.Query(ctx, "SELECT "+nodeColumns+`,
+				(SELECT count(*) FROM assets a WHERE a.org_id = nodes.org_id AND a.node_id = nodes.id)
+			FROM nodes WHERE org_id = $1 AND id > $2 ORDER BY id LIMIT $3`, org, p.After, limit+1)
 		if err != nil {
 			return err
 		}
-		out, err = pgx.CollectRows(rows, scanNode)
+		out, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (Node, error) {
+			var n Node
+			err := row.Scan(&n.ID, &n.OrgID, &n.ParentID, &n.Name, &n.CreatedAt, &n.UpdatedAt, &n.Assets)
+			return n, err
+		})
 		return err
 	})
 	if err != nil {

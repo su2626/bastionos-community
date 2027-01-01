@@ -4,6 +4,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { Info } from '../components/Info';
 import { ErrorLine } from '../components/ui';
+import { AccountCombo } from '../components/ZoneCombo';
 import {
   MAX_REQUEST_MINUTES,
   useDeleteWorkflow,
@@ -18,7 +19,7 @@ import {
 import { useNotificationChannels } from '../lib/accessNotifications';
 import type { Key } from '../lib/messages';
 import { useDateFormat, useT } from '../lib/i18n';
-import { ACTIONS, type PolicyAction } from '../lib/policies';
+import { ACTIONS, useAccountsById, type PolicyAction } from '../lib/policies';
 import type { useLabels } from '../lib/policyLabels';
 import {
   addBranch,
@@ -707,7 +708,12 @@ function NodePanel({
 /** The workflow's settings: what may be asked, by whom, for how long. */
 function SettingsPanel({ org, s, set, labels, editable }: { org: string; s: Settings; set: (x: Partial<Settings>) => void; labels: Labels; editable: boolean }) {
   const t = useT();
-  const [pendingAccount, setPendingAccount] = useState<string | undefined>();
+  // The labels of the page only know the accounts of saved workflows.
+  const found = useAccountsById(org, s.accounts);
+  const accountLabel = (id: string) => {
+    const a = found.find((q) => q.data?.id === id)?.data;
+    return a ? `${a.username}@${labels.label(a.asset_id)}` : labels.label(id);
+  };
   return (
     <fieldset className="form wfd-form bare" disabled={!editable}>
       <label htmlFor="wf-name" className="d">
@@ -741,31 +747,29 @@ function SettingsPanel({ org, s, set, labels, editable }: { org: string; s: Sett
       {!s.allTargets && (
         <>
           <Picker id="wf-nodes" label={t('policies.nodes')} options={labels.nodes} value={s.nodes} onChange={(v) => { set({ nodes: v }); }} labelOf={labels.label} />
-          <Picker id="wf-assets" label={t('policies.assets')} options={labels.assets} value={s.assets} onChange={(v) => { set({ assets: v }); }} labelOf={labels.label} />
-          <span className="d">{t('policies.accounts')}</span>
+          <Picker id="wf-assets" label={t('wf.assets')} options={labels.assets} value={s.assets} onChange={(v) => { set({ assets: v }); }} labelOf={labels.label} />
+          <label htmlFor="wf-accounts" className="d">
+            {t('wf.accounts')}
+          </label>
           <div className="picks">
             {s.accounts.map((v) => (
-              <button key={v} type="button" className="tag pick" aria-label={t('policies.remove', { item: labels.label(v) })} onClick={() => { set({ accounts: s.accounts.filter((x) => x !== v) }); }}>
-                {labels.label(v)} ×
+              <button key={v} type="button" className="tag pick" aria-label={t('policies.remove', { item: accountLabel(v) })} onClick={() => { set({ accounts: s.accounts.filter((x) => x !== v) }); }}>
+                {accountLabel(v)} ×
               </button>
             ))}
+            {editable && (
+              <AccountCombo
+                org={org}
+                id="wf-accounts"
+                label={t('wf.accounts')}
+                value=""
+                exclude={s.accounts}
+                disabled={s.accounts.length >= 200}
+                placeholder={t('policies.add')}
+                onChange={(v) => { set({ accounts: [...s.accounts, v] }); }}
+              />
+            )}
           </div>
-          {editable && (
-            <>
-              <AccountSelect org={org} idPrefix="wf-acc" assets={labels.assets} onPick={(a) => { setPendingAccount(a?.id); }} pickLabel={t('policies.accountOn')} />
-              <span />
-              <span>
-                <button
-                  className="btn"
-                  type="button"
-                  disabled={!pendingAccount || s.accounts.includes(pendingAccount) || s.accounts.length >= 200}
-                  onClick={() => { if (pendingAccount) set({ accounts: [...s.accounts, pendingAccount] }); }}
-                >
-                  + {t('policies.addAccount')}
-                </button>
-              </span>
-            </>
-          )}
           {s.nodes.length + s.assets.length + s.accounts.length === 0 && (
             <p className="full callout bad" role="alert">
               {t('wf.noTarget')}

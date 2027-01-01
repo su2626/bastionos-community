@@ -82,8 +82,8 @@ year (`--installation ID` binds it), as the body of `PUT /system/license`.
 instead, with its asset cap (50, 500, unlimited), bound to the
 installation as the Control Center would; without `--edition` it is the
 legacy edition `enterprise`, which opens what Ultimate opens.
-Under Settings, License, the whole file goes in the license field: the
-console splits it into the license and the registry. Release images refuse it, and their
+Under Settings, License, the whole file goes in the license field, the
+only one: the console sends the license and the registry it holds. Release images refuse it, and their
 `license dev` signs nothing.
 
 ## 4. Offline inspection
@@ -111,7 +111,10 @@ The control plane keeps one license for the installation (table
   verify, the license has expired (grace included), it is bound to another
   installation (`instance_binding` differs from the installation ID), or
   the registry is older than one already accepted. The registry version
-  only grows, also in the database (a trigger). Imports and removals are
+  only grows, also in the database (a trigger). A trust registry alone is
+  imported the same way, in place of the license: the stored license stays,
+  or is revoked if the registry lists it (an isolated license has no other
+  way, ADR-0162). Imports and removals are
   audited in the system organization.
 - **Import from a shell** (`controlplane license import [FILE]`, standard
   input by default): the same JSON body, for an operator who has a shell

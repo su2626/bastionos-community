@@ -44,6 +44,7 @@ type slowEntry struct {
 	busy  int // attempts being checked now (admit)
 	last  time.Time
 	until time.Time // attempts refused before (block)
+	told  bool      // the current wait is in the audit trail (tell)
 }
 
 // slowdown counts recent failures per username. The zero value is ready.
@@ -107,7 +108,20 @@ func (d *slowdown) block(key string, now time.Time, after int, base, max time.Du
 	for k := e.n - after; k > 0 && wait < max; k-- {
 		wait = min(2*wait, max)
 	}
-	e.until = now.Add(wait)
+	e.until, e.told = now.Add(wait), false
+}
+
+// tell reports whether key's current wait is not in the audit trail yet,
+// and marks it so.
+func (d *slowdown) tell(key string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	e := d.m[key]
+	if e == nil || e.told {
+		return false
+	}
+	e.told = true
+	return true
 }
 
 // blocked returns how long key's attempts are still refused (block), 0

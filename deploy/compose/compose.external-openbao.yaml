@@ -29,6 +29,10 @@ x-external-openbao: &external-openbao
   BASTION_OPENBAO_ADDR: ${BASTION_OPENBAO_ADDR:?set BASTION_OPENBAO_ADDR to your OpenBao https URL}
   BASTION_OPENBAO_ALLOW_HTTP: "false"
   BASTION_OPENBAO_CA_FILE: /run/secrets/openbao_ca
+  # Optional: its nodes (addresses or base URLs, separated by commas), when
+  # the addresses OpenBao gives itself cannot be reached from here. A full
+  # freeze that covers OpenBao seals each of them (ADR-0047).
+  BASTION_OPENBAO_NODES: ${BASTION_OPENBAO_NODES:-}
   BASTION_OPENBAO_NAMESPACE: ${BASTION_OPENBAO_NAMESPACE:-}
   BASTION_OPENBAO_AUTH_METHOD: approle
   BASTION_OPENBAO_AUTH_MOUNT: ${BASTION_OPENBAO_AUTH_MOUNT:-approle}
@@ -92,7 +96,12 @@ services:
       - openbao_ca
       - {source: openbao_ssh_gateway_role_id, target: openbao_role_id}
       - {source: openbao_ssh_gateway_secret_id, target: openbao_secret_id}
-    volumes: !reset []
+    # The volumes of compose.yaml without the bundled OpenBao's identities:
+    # the recordings and the exchange drives stay writable and kept over a
+    # restart (the root filesystem is read-only).
+    volumes: !override
+      - {type: volume, source: ssh-gateway-recordings, target: /var/lib/bastionos/recordings}
+      - {type: volume, source: ssh-gateway-drives, target: /var/lib/bastionos/drives}
 
   db-gateway:
     environment:
@@ -101,7 +110,8 @@ services:
       - openbao_ca
       - {source: openbao_db_gateway_role_id, target: openbao_role_id}
       - {source: openbao_db_gateway_secret_id, target: openbao_secret_id}
-    volumes: !reset []
+    volumes: !override
+      - {type: volume, source: db-gateway-recordings, target: /var/lib/bastionos/recordings}
 
   # The bundled dev OpenBao and its bootstrap are not started with this override.
   openbao:

@@ -407,7 +407,12 @@ func (v *fakeVault) UnwrapKV(_ context.Context, w openbao.WrappedSecret) (map[st
 // a shell echoes its input.
 func targetServer(t *testing.T, key ssh.Signer) string {
 	t.Helper()
-	files := sftp.InMemHandler() // the target's files, shared by its SFTP channels
+	return targetWithFiles(t, key, sftp.InMemHandler())
+}
+
+// targetWithFiles is targetServer with files, shared by its SFTP channels.
+func targetWithFiles(t *testing.T, key ssh.Signer, files sftp.Handlers) string {
+	t.Helper()
 	cfg := &ssh.ServerConfig{PasswordCallback: func(m ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
 		if m.User() == "root" && string(pw) == "root-pw" {
 			return nil, nil

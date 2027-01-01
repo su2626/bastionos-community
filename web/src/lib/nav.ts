@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate } from 'react-router';
+import type { IconId } from '../components/icons';
 import type { Key } from './messages';
 import { useApprovalCount } from './approvals';
 import { useAccessWorkflow } from './accessRequests';
@@ -15,74 +16,30 @@ import { useSecurity } from './security';
 import { useIsAdmin, useSession } from './session';
 
 /*
- * The navigation of the console, shared by both skins (ADR-0015): a few
- * spaces, each with its own sections, and a selector to go from one to
- * the other. Only the frame differs between the skins (Shell.tsx for the
- * console, Classic.tsx for the classic layout); what is listed, and for
- * whom, is decided here once.
+ * The navigation of the console (ADR-0015): three spaces, each with a short
+ * menu. Pages of the same subject share one entry of the menu and become
+ * tabs in the page. What is listed, and for whom, is decided here once; the
+ * top bar, the menu, the tabs and the palette read it.
  */
 
 export type SpaceId = 'work' | 'console' | 'audit';
 
-export type IconName =
-  | 'dash'
-  | 'home'
-  | 'term'
-  | 'adhoc'
-  | 'shares'
-  | 'databases'
-  | 'desktops'
-  | 'assets'
-  | 'rules'
-  | 'commands'
-  | 'masking'
-  | 'clipboard'
-  | 'history'
-  | 'sessions'
-  | 'audit'
-  | 'settings'
-  | 'license'
-  | 'branding'
-  | 'orgs'
-  | 'accounts'
-  | 'zones'
-  | 'connectors'
-  | 'relays'
-  | 'users'
-  | 'roles'
-  | 'supervision'
-  | 'directories'
-  | 'providers'
-  | 'groups'
-  | 'work'
-  | 'console'
-  | 'inspect'
-  | 'panic'
-  | 'requests'
-  | 'workflows'
-  | 'rotations'
-  | 'discovery'
-  | 'reviews'
-  | 'recert'
-  | 'compliance'
-  | 'operations'
-  | 'alerts'
-  | 'security';
-
 export interface NavItem {
-  /** Three-letter code of the console rail. */
-  code: string;
-  /** Short label of the console rail. */
+  /** Short name, for the tab of a grouped page. */
   label: Key;
-  /** Label of the classic menu and of the breadcrumb. */
+  /** Name in the menu and in the palette. */
   title: Key;
-  icon: IconName;
+  icon: IconId;
   to: string;
   end?: boolean;
   /** Opens in a new browser tab (the terminal space). */
   newTab?: boolean;
   /** Things waiting behind the link, shown beside it. */
   count?: string;
+  /** Pages grouped under this entry, shown as tabs in the page; the first is `to`. */
+  tabs?: NavItem[];
+  /** Pages reached from this one, without a tab nor an entry of their own. */
+  also?: NavItem[];
 }
 
 export interface NavSection {
@@ -92,15 +49,22 @@ export interface NavSection {
 
 export interface NavSpace {
   id: SpaceId;
-  code: string;
   title: Key;
-  hint: Key;
-  icon: IconName;
+  icon: IconId;
   sections: NavSection[];
 }
 
-/** The settings, at the foot of every space. */
-export const SETTINGS: NavItem = { code: 'PAR', label: 'rail.settings', title: 'cls.settings', icon: 'settings', to: '/settings' };
+/** The settings, in the menu of the user. */
+export const SETTINGS: NavItem = { label: 'rail.settings', title: 'cls.settings', icon: 'settings', to: '/settings' };
+
+/** An entry for several pages: none without a page to open, the page itself when there is only one. */
+function group(entry: Omit<NavItem, 'to' | 'tabs'>, tabs: (NavItem | false)[]): NavItem | false {
+  const open = tabs.filter((i): i is NavItem => i !== false);
+  const first = open[0];
+  if (!first) return false;
+  if (open.length === 1) return { ...first, ...(entry.count ? { count: entry.count } : {}) };
+  return { ...entry, to: first.to, tabs: open };
+}
 
 /** The spaces the caller may open, each with only the items they may see. */
 export function useSpaces(): NavSpace[] {
@@ -159,37 +123,37 @@ export function useSpaces(): NavSpace[] {
   const security = useSecurity() !== undefined && (permissions.has('security:read') || permissions.has('security:manage'));
   const waiting = useApprovalCount();
   const pick = (items: (NavItem | false)[]) => items.filter((i): i is NavItem => i !== false);
+  const waitingCount = waiting.n > 0 ? { count: `${String(waiting.n)}${waiting.more ? '+' : ''}` } : {};
   const spaces: NavSpace[] = [
     {
       id: 'work',
-      code: 'TRV',
-      title: 'nav.space.work',
-      hint: 'nav.hint.work',
+      title: 'nav.work',
       icon: 'work',
       sections: [
         {
-          title: 'nav.sec.connect',
-          items: [
-            { code: 'ACC', label: 'rail.home', title: 'cls.home', icon: 'home', to: '/', end: true },
-            { code: 'TRM', label: 'rail.terminal', title: 'cls.terminal', icon: 'term', to: '/terminal', newTab: true },
-            { code: 'BDD', label: 'rail.databases', title: 'cls.databases', icon: 'databases', to: '/databases' },
-          ],
-        },
-        {
-          title: 'nav.sec.tools',
-          items: [
-            { code: 'ADH', label: 'rail.adhoc', title: 'cls.adhoc', icon: 'adhoc', to: '/adhoc' },
-            { code: 'PRT', label: 'rail.shares', title: 'cls.shares', icon: 'shares', to: '/shares' },
-          ],
-        },
-        {
-          title: 'nav.sec.approvals',
           items: pick([
-            { code: 'APP', label: 'rail.approvals', title: 'cls.approvals', icon: 'reviews', to: '/approvals', ...(waiting.n > 0 ? { count: `${String(waiting.n)}${waiting.more ? '+' : ''}` } : {}) },
-            workflow && { code: 'DEM', label: 'rail.requests', title: 'cls.requests', icon: 'requests', to: '/requests' },
-            { code: 'VAL', label: 'rail.reviews', title: 'cls.reviews', icon: 'reviews', to: '/command-reviews' },
-            { code: 'COX', label: 'rail.signInReviews', title: 'srev.title', icon: 'reviews', to: '/sign-in-reviews' },
-            recert && { code: 'REV', label: 'rail.accessReviews', title: 'cls.accessReviews', icon: 'recert', to: '/access-reviews' },
+            {
+              label: 'rail.home',
+              title: 'cls.home',
+              icon: 'home',
+              to: '/',
+              end: true,
+              also: [
+                { label: 'rail.databases', title: 'cls.databases', icon: 'databases', to: '/databases' },
+                { label: 'rail.desktops', title: 'cls.desktops', icon: 'desktops', to: '/desktops' },
+              ],
+            },
+            { label: 'rail.terminal', title: 'cls.terminal', icon: 'term', to: '/terminal', newTab: true },
+            group({ label: 'cls.approvals', title: 'cls.approvals', icon: 'reviews', ...waitingCount }, [
+              { label: 'nav.all', title: 'cls.approvals', icon: 'reviews', to: '/approvals' },
+              workflow && { label: 'rail.requests', title: 'cls.requests', icon: 'requests', to: '/requests' },
+              { label: 'rail.commands', title: 'cls.reviews', icon: 'commands', to: '/command-reviews' },
+              { label: 'rail.signInReviews', title: 'srev.title', icon: 'providers', to: '/sign-in-reviews' },
+              { label: 'dreq.rail', title: 'dreq.title', icon: 'assets', to: '/deletion-requests' },
+              recert && { label: 'rail.accessReviews', title: 'cls.accessReviews', icon: 'recert', to: '/access-reviews' },
+            ]),
+            { label: 'rail.adhoc', title: 'cls.adhoc', icon: 'adhoc', to: '/adhoc' },
+            { label: 'rail.shares', title: 'cls.shares', icon: 'shares', to: '/shares' },
           ]),
         },
       ],
@@ -198,97 +162,93 @@ export function useSpaces(): NavSpace[] {
   if (admin) {
     spaces.push({
       id: 'console',
-      code: 'CON',
       title: 'nav.space.console',
-      hint: 'nav.hint.console',
       icon: 'console',
       sections: [
-        { items: pick([inventory && { code: 'TAB', label: 'rail.dash', title: 'cls.dash', icon: 'dash', to: '/admin', end: true }]) },
+        { items: pick([inventory && { label: 'rail.dash', title: 'cls.dash', icon: 'dash', to: '/admin', end: true }]) },
         {
           title: 'cls.resources',
           items: pick([
-            inventory && { code: 'AST', label: 'rail.assets', title: 'cls.assets', icon: 'assets', to: '/admin/assets' },
-            accounts && { code: 'CPT', label: 'rail.accounts', title: 'cls.accounts', icon: 'accounts', to: '/admin/accounts' },
-            rotations && { code: 'ROT', label: 'rail.rotations', title: 'cls.rotations', icon: 'rotations', to: '/admin/rotation-schedules' },
-            discovery && { code: 'DEC', label: 'rail.discovery', title: 'cls.discovery', icon: 'discovery', to: '/admin/discovery' },
-            inventory && { code: 'ZON', label: 'rail.zones', title: 'cls.zones', icon: 'zones', to: '/admin/zones' },
-            inventory && { code: 'CNX', label: 'rail.connectors', title: 'cls.connectors', icon: 'connectors', to: '/admin/connectors' },
-            inventory && { code: 'RLS', label: 'rail.relays', title: 'cls.relays', icon: 'relays', to: '/admin/relays' },
+            inventory && { label: 'rail.assets', title: 'cls.assets', icon: 'assets', to: '/admin/assets' },
+            group({ label: 'cls.accounts', title: 'cls.accounts', icon: 'accounts' }, [
+              accounts && { label: 'rail.accounts', title: 'cls.accounts', icon: 'accounts', to: '/admin/accounts' },
+              rotations && { label: 'rail.rotations', title: 'cls.rotations', icon: 'rotations', to: '/admin/rotation-schedules' },
+            ]),
+            group({ label: 'nav.network', title: 'nav.network', icon: 'relays' }, [
+              inventory && { label: 'rail.zones', title: 'cls.zones', icon: 'zones', to: '/admin/zones' },
+              inventory && { label: 'cls.connectors', title: 'cls.connectors', icon: 'connectors', to: '/admin/connectors' },
+              inventory && { label: 'cls.relays', title: 'cls.relays', icon: 'relays', to: '/admin/relays' },
+            ]),
+            discovery && { label: 'rail.discovery', title: 'cls.discovery', icon: 'discovery', to: '/admin/discovery' },
           ]),
         },
         {
-          title: 'cls.identities',
+          title: 'nav.people',
           items: pick([
-            users && { code: 'UTI', label: 'rail.users', title: 'cls.users', icon: 'users', to: '/admin/users' },
-            groups && { code: 'GRP', label: 'rail.groups', title: 'cls.groups', icon: 'groups', to: '/admin/groups' },
-            roles && { code: 'ROL', label: 'rail.roles', title: 'cls.roles', icon: 'roles', to: '/admin/roles' },
-            roles && { code: 'SUP', label: 'rail.supervision', title: 'cls.supervision', icon: 'supervision', to: '/admin/supervision' },
-            directories && { code: 'ANN', label: 'rail.directories', title: 'cls.directories', icon: 'directories', to: '/admin/directories' },
-            providers && { code: 'SSO', label: 'rail.providers', title: 'cls.providers', icon: 'providers', to: '/admin/identity-providers' },
-            signIn && { code: 'RCX', label: 'rail.signInRules', title: 'sir.title', icon: 'rules', to: '/admin/sign-in-rules' },
+            group({ label: 'cls.users', title: 'cls.users', icon: 'users' }, [
+              users && { label: 'rail.users', title: 'cls.users', icon: 'users', to: '/admin/users' },
+              groups && { label: 'rail.groups', title: 'cls.groups', icon: 'groups', to: '/admin/groups' },
+              roles && { label: 'rail.roles', title: 'cls.roles', icon: 'roles', to: '/admin/roles' },
+              roles && { label: 'rail.supervision', title: 'cls.supervision', icon: 'supervision', to: '/admin/supervision' },
+            ]),
+            group({ label: 'nav.signin', title: 'nav.signin', icon: 'providers' }, [
+              directories && { label: 'rail.directories', title: 'cls.directories', icon: 'directories', to: '/admin/directories' },
+              providers && { label: 'cls.providers', title: 'cls.providers', icon: 'providers', to: '/admin/identity-providers' },
+              signIn && { label: 'sir.title', title: 'sir.title', icon: 'rules', to: '/admin/sign-in-rules' },
+            ]),
           ]),
         },
         {
-          title: 'cls.access',
+          title: 'nav.access',
           items: pick([
-            policies && { code: 'POL', label: 'rail.rules', title: 'cls.rules', icon: 'rules', to: '/admin/policies' },
-            policies && { code: 'CMD', label: 'rail.commandRules', title: 'cls.commandRules', icon: 'commands', to: '/admin/command-policies' },
-            policies && { code: 'MSQ', label: 'rail.maskingRules', title: 'cls.maskingRules', icon: 'masking', to: '/admin/masking-policies' },
-            policies && { code: 'PPR', label: 'rail.clipboardRules', title: 'cls.clipboardRules', icon: 'clipboard', to: '/admin/clipboard-policies' },
-            workflows && { code: 'APR', label: 'rail.workflows', title: 'cls.workflows', icon: 'workflows', to: '/admin/approval-workflows' },
-            notifications && { code: 'NOT', label: 'rail.notifications', title: 'cls.notifications', icon: 'alerts', to: '/admin/notifications' },
-            compliance && { code: 'CNF', label: 'rail.compliance', title: 'cls.compliance', icon: 'compliance', to: '/admin/compliance' },
+            group({ label: 'nav.rules', title: 'nav.rules', icon: 'rules' }, [
+              policies && { label: 'rail.auditAccess', title: 'cls.rules', icon: 'rules', to: '/admin/policies' },
+              policies && { label: 'rail.commandRules', title: 'cls.commandRules', icon: 'commands', to: '/admin/command-policies' },
+              policies && { label: 'rail.maskingRules', title: 'cls.maskingRules', icon: 'masking', to: '/admin/masking-policies' },
+              policies && { label: 'rail.clipboardRules', title: 'cls.clipboardRules', icon: 'clipboard', to: '/admin/clipboard-policies' },
+            ]),
+            workflows && { label: 'rail.workflows', title: 'cls.workflows', icon: 'workflows', to: '/admin/approval-workflows' },
+            compliance && { label: 'rail.compliance', title: 'cls.compliance', icon: 'compliance', to: '/admin/compliance' },
           ]),
         },
         {
-          title: 'cls.system',
+          title: 'nav.sec.install',
           items: pick([
-            organizations && { code: 'ORG', label: 'rail.orgs', title: 'org.title', icon: 'orgs', to: '/admin/organizations' },
-            license && { code: 'LIC', label: 'rail.license', title: 'cls.license', icon: 'license', to: '/admin/license' },
-            branding && { code: 'MRQ', label: 'rail.branding', title: 'cls.branding', icon: 'branding', to: '/admin/branding' },
-            tasks && { code: 'TAC', label: 'rail.tasks', title: 'cls.tasks', icon: 'history', to: '/admin/tasks' },
-            operations && { code: 'EXL', label: 'rail.operations', title: 'cls.operations', icon: 'operations', to: '/admin/operations' },
-            ha && { code: 'HA', label: 'rail.ha', title: 'cls.ha', icon: 'operations', to: '/admin/high-availability' },
-            smsAlerts && { code: 'SMS', label: 'rail.smsAlerts', title: 'cls.smsAlerts', icon: 'alerts', to: '/admin/sms-alerts' },
-            panic && { code: 'PAN', label: 'rail.panic', title: 'cls.panic', icon: 'panic', to: '/panic' },
+            group({ label: 'cls.system', title: 'cls.system', icon: 'settings' }, [
+              organizations && { label: 'rail.orgs', title: 'org.title', icon: 'orgs', to: '/admin/organizations' },
+              license && { label: 'rail.license', title: 'cls.license', icon: 'license', to: '/admin/license' },
+              branding && { label: 'rail.branding', title: 'cls.branding', icon: 'branding', to: '/admin/branding' },
+              notifications && { label: 'rail.notifications', title: 'cls.notifications', icon: 'alerts', to: '/admin/notifications' },
+              smsAlerts && { label: 'cls.smsAlerts', title: 'cls.smsAlerts', icon: 'alerts', to: '/admin/sms-alerts' },
+              tasks && { label: 'rail.tasks', title: 'cls.tasks', icon: 'history', to: '/admin/tasks' },
+              operations && { label: 'rail.operations', title: 'cls.operations', icon: 'operations', to: '/admin/operations' },
+              ha && { label: 'cls.ha', title: 'cls.ha', icon: 'operations', to: '/admin/high-availability' },
+            ]),
+            panic && { label: 'rail.panic', title: 'cls.panic', icon: 'panic', to: '/panic' },
           ]),
         },
       ],
     });
-    // The audit space (EP-AUD-02): the overview first, then what happened
-    // in the sessions, then the journal by kind, then its exports.
-    const overview = pick([audit && { code: 'TDB', label: 'rail.auditOverview', title: 'cls.auditOverview', icon: 'dash', to: '/admin/audit-overview' }]);
-    const inSessions = pick([
-      sessions && { code: 'SES', label: 'rail.sessions', title: 'cls.sessions', icon: 'sessions', to: '/admin/sessions' },
-      sessions && { code: 'CDE', label: 'rail.commands', title: 'cls.commands', icon: 'history', to: '/admin/commands' },
-      audit && { code: 'TRF', label: 'rail.auditTransfers', title: 'cls.auditTransfers', icon: 'shares', to: '/admin/audit/transfers' },
-      recordings && { code: 'RCH', label: 'rail.recordingSearch', title: 'cls.recordingSearch', icon: 'inspect', to: '/admin/recording-search' },
+    // The audit space (EP-AUD-02): the overview, what happened in the
+    // sessions, the journal by kind, the detections, the exports.
+    const audits = pick([
+            audit && { label: 'rail.auditOverview', title: 'nav.sec.overview', icon: 'dash', to: '/admin/audit-overview' },
+            group({ label: 'cls.sessions', title: 'cls.sessions', icon: 'sessions' }, [
+              sessions && { label: 'cls.sessions', title: 'cls.sessions', icon: 'sessions', to: '/admin/sessions' },
+              sessions && { label: 'rail.commands', title: 'cls.commands', icon: 'commands', to: '/admin/commands' },
+              audit && { label: 'rail.auditTransfers', title: 'cls.auditTransfers', icon: 'shares', to: '/admin/audit/transfers' },
+              recordings && { label: 'rail.recordingSearch', title: 'cls.recordingSearch', icon: 'inspect', to: '/admin/recording-search' },
+            ]),
+            group({ label: 'nav.sec.journal', title: 'nav.sec.journal', icon: 'audit' }, [
+              audit && { label: 'nav.all', title: 'cls.auditLog', icon: 'audit', to: '/admin/audit', end: true },
+              audit && { label: 'rail.auditLogins', title: 'cls.auditLogins', icon: 'users', to: '/admin/audit/logins' },
+              audit && { label: 'rail.auditChanges', title: 'cls.auditChanges', icon: 'history', to: '/admin/audit/changes' },
+              audit && { label: 'rail.auditAccess', title: 'cls.auditAccess', icon: 'rules', to: '/admin/audit/access' },
+            ]),
+            security && { label: 'rail.security', title: 'cls.security', icon: 'security', to: '/admin/security' },
+            auditExport && { label: 'rail.auditExport', title: 'cls.auditExport', icon: 'imp', to: '/admin/audit-export' },
     ]);
-    const journal = pick([
-      audit && { code: 'LOG', label: 'rail.auditLogins', title: 'cls.auditLogins', icon: 'users', to: '/admin/audit/logins' },
-      audit && { code: 'CHG', label: 'rail.auditChanges', title: 'cls.auditChanges', icon: 'history', to: '/admin/audit/changes' },
-      audit && { code: 'ACS', label: 'rail.auditAccess', title: 'cls.auditAccess', icon: 'rules', to: '/admin/audit/access' },
-      audit && { code: 'JRN', label: 'rail.auditLog', title: 'cls.auditLog', icon: 'audit', to: '/admin/audit', end: true },
-    ]);
-    const reports = pick([
-      auditExport && { code: 'EXP', label: 'rail.auditExport', title: 'cls.auditExport', icon: 'audit', to: '/admin/audit-export' },
-      security && { code: 'DET', label: 'rail.security', title: 'cls.security', icon: 'security', to: '/admin/security' },
-    ]);
-    if (overview.length + inSessions.length + journal.length + reports.length > 0) {
-      spaces.push({
-        id: 'audit',
-        code: 'AUD',
-        title: 'nav.space.audit',
-        hint: 'nav.hint.audit',
-        icon: 'inspect',
-        sections: [
-          { title: 'nav.sec.overview', items: overview },
-          { title: 'nav.sec.sessions', items: inSessions },
-          { title: 'nav.sec.journal', items: journal },
-          { title: 'nav.sec.reports', items: reports },
-        ],
-      });
-    }
+    if (audits.length > 0) spaces.push({ id: 'audit', title: 'nav.space.audit', icon: 'inspect', sections: [{ items: audits }] });
   }
   return spaces.map((s) => ({ ...s, sections: s.sections.filter((x) => x.items.length > 0) })).filter((s) => s.sections.length > 0);
 }
@@ -297,26 +257,42 @@ export function useSpaces(): NavSpace[] {
 export function spaceOfPath(pathname: string): SpaceId | undefined {
   if (pathname === '/admin/audit' || pathname.startsWith('/admin/audit/') || pathname === '/admin/audit-overview' || pathname === '/admin/audit-export' || pathname === '/admin/security' || pathname === '/admin/commands' || pathname === '/admin/recording-search' || pathname.startsWith('/admin/sessions')) return 'audit';
   if (pathname === '/admin' || pathname.startsWith('/admin/') || pathname === '/panic') return 'console';
-  if (pathname === '/' || /^\/(terminal|connect|databases|desktops|adhoc|shares|requests|command-reviews|sign-in-reviews|access-reviews|approvals)(\/|$)/.test(pathname)) return 'work';
+  if (pathname === '/' || /^\/(terminal|connect|sql|databases|desktops|adhoc|shares|requests|command-reviews|deletion-requests|sign-in-reviews|access-reviews|approvals)(\/|$)/.test(pathname)) return 'work';
   return undefined;
 }
 
-/** The item a path shows, the longest match winning (an asset's page is under Assets). */
-export function itemOfPath(spaces: NavSpace[], pathname: string): { space: NavSpace; section: NavSection; item: NavItem; exact: boolean } | undefined {
-  let best: { space: NavSpace; section: NavSection; item: NavItem; exact: boolean } | undefined;
+export interface NavPlace {
+  space: NavSpace;
+  section: NavSection;
+  item: NavItem;
+  /** The page itself: a tab of the item, or the item. */
+  page: NavItem;
+  /** On the page, not on a detail under it. */
+  exact: boolean;
+}
+
+/** Every page of an entry: its tabs, or itself, then the ones reached from it. */
+export function pagesOf(item: NavItem): NavItem[] {
+  return [...(item.tabs ?? [item]), ...(item.also ?? [])];
+}
+
+/** What a path shows, the longest match winning (an asset's page is under Assets). */
+export function placeOfPath(spaces: NavSpace[], pathname: string): NavPlace | undefined {
+  let best: NavPlace | undefined;
   for (const space of spaces)
     for (const section of space.sections)
-      for (const item of section.items) {
-        const exact = pathname === item.to;
-        const under = !item.end && item.to !== '/' && pathname.startsWith(`${item.to}/`);
-        if ((exact || under) && (!best || item.to.length > best.item.to.length)) best = { space, section, item, exact };
-      }
-  // The connect page is reached from "my access".
-  if (!best && pathname.startsWith('/connect')) {
-    const work = spaces.find((s) => s.id === 'work');
-    const section = work?.sections[0];
-    const item = section?.items.find((i) => i.to === '/terminal');
-    if (work && section && item) best = { space: work, section, item, exact: false };
+      for (const item of section.items)
+        for (const page of pagesOf(item)) {
+          const exact = pathname === page.to;
+          const under = !page.end && page.to !== '/' && pathname.startsWith(`${page.to}/`);
+          if ((exact || under) && (!best || page.to.length > best.page.to.length)) best = { space, section, item, page, exact };
+        }
+  // The connect page and the workbench are reached from "my access".
+  if (!best && /^\/(connect|sql)(\/|$)/.test(pathname)) {
+    const space = spaces.find((x) => x.id === 'work');
+    const section = space?.sections[0];
+    const item = section?.items.find((i) => i.to === '/');
+    if (space && section && item) best = { space, section, item, page: item, exact: false };
   }
   return best;
 }
@@ -329,12 +305,9 @@ export function itemOfPath(spaces: NavSpace[], pathname: string): { space: NavSp
 interface NavMemory {
   space?: SpaceId;
   collapsed?: boolean;
-  /** Titles of the sections folded to their heading; Système by default. */
+  /** Titles of the sections folded to their heading. */
   shut?: string[];
 }
-
-/** Folded until opened: what is set up once, so that the menu fits a laptop screen. */
-const SHUT_BY_DEFAULT = ['cls.system'];
 
 const listeners = new Set<() => void>();
 const cache = new Map<string, NavMemory>();
@@ -389,11 +362,30 @@ export function resetNavMemory() {
   cache.clear();
 }
 
-const WORK_FALLBACK: NavSpace = { id: 'work', code: 'TRV', title: 'nav.space.work', hint: 'nav.hint.work', icon: 'work', sections: [] };
+const NONE_SHUT: string[] = [];
+const WORK_FALLBACK: NavSpace = { id: 'work', title: 'nav.work', icon: 'work', sections: [] };
+
+/** Small windows start with the menu folded to its icons. */
+const NARROW = '(max-width: 900px)';
+
+function watchNarrow(l: () => void) {
+  if (typeof window.matchMedia !== 'function') return () => undefined;
+  const mq = window.matchMedia(NARROW);
+  mq.addEventListener('change', l);
+  return () => {
+    mq.removeEventListener('change', l);
+  };
+}
+
+function isNarrow(): boolean {
+  return typeof window.matchMedia === 'function' && window.matchMedia(NARROW).matches;
+}
 
 export interface NavState {
   spaces: NavSpace[];
   space: NavSpace;
+  /** Where the open page sits in the menu. */
+  place: NavPlace | undefined;
   collapsed: boolean;
   toggle: () => void;
   /** Opens a space on its first page. */
@@ -419,7 +411,7 @@ export function useNav(): NavState {
     if (fromPath && fromPath !== readMemory(user).space) writeMemory(user, { space: fromPath });
   }, [fromPath, user]);
   const toggle = useCallback(() => {
-    writeMemory(user, { collapsed: !readMemory(user).collapsed });
+    writeMemory(user, { collapsed: !(readMemory(user).collapsed ?? isNarrow()) });
   }, [user]);
   const open = useCallback(
     (id: SpaceId) => {
@@ -431,17 +423,19 @@ export function useNav(): NavState {
     },
     [spaces, user, navigate],
   );
-  const current = itemOfPath(spaces, pathname)?.section.title;
-  const folded = mem.shut ?? SHUT_BY_DEFAULT;
+  const place = placeOfPath(spaces, pathname);
+  const current = place?.section.title;
+  const narrow = useSyncExternalStore(watchNarrow, isNarrow);
+  const folded = mem.shut ?? NONE_SHUT;
   const shut = useCallback((section: NavSection) => section.title !== undefined && section.title !== current && folded.includes(section.title), [current, folded]);
   const fold = useCallback(
     (section: NavSection) => {
       const title = section.title;
       if (title === undefined) return;
-      const was = readMemory(user).shut ?? SHUT_BY_DEFAULT;
+      const was = readMemory(user).shut ?? NONE_SHUT;
       writeMemory(user, { shut: was.includes(title) ? was.filter((x) => x !== title) : [...was, title] });
     },
     [user],
   );
-  return { spaces, space, collapsed: mem.collapsed ?? false, toggle, open, shut, fold };
+  return { spaces, space, place, collapsed: mem.collapsed ?? narrow, toggle, open, shut, fold };
 }

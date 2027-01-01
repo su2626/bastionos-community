@@ -2,8 +2,9 @@
 // Copyright (c) 2026 Lefeuvre IT Systems
 
 import { useState, type SyntheticEvent } from 'react';
-import { useSearchParams } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { Combo } from '../components/Combo';
+import { Choice } from '../components/Panel';
 import { CopyButton, ErrorLine, Loading } from '../components/ui';
 import { useDebounced } from '../lib/debounce';
 import { useDateFormat, useT } from '../lib/i18n';
@@ -18,6 +19,7 @@ import {
   useFreezes,
   useGenerateKey,
   useInstallationFreezes,
+  useInstallationSettings,
   useLiftFreeze,
   usePanicStatus,
   usePresentKey,
@@ -154,78 +156,110 @@ function PresentForm({ purpose }: { purpose: 'lift' | 'rekey' }) {
 }
 
 /**
- * The full freeze: a reason, the code, then the choice of what to freeze
- * (ADR-0047): BastionOS alone, or BastionOS and OpenBao, which is sealed.
- * The choice comes after the click, in place of a plain confirmation.
+ * The full freeze: what to freeze (ADR-0047), BastionOS alone or BastionOS
+ * and OpenBao, a reason and the code; a second click confirms. A choice
+ * that is unavailable stays in sight and says why.
  */
 function FullFreezeForm({
-  armed,
+  quorum,
   openbao,
+  mayLack,
+  settingsLink,
   freeze,
 }: {
-  armed: boolean | undefined;
+  quorum: Quorum | undefined;
   openbao: OpenBaoState | undefined;
+  /** The control plane has no right to seal: the seal would fail. */
+  mayLack: boolean;
+  settingsLink: boolean;
   freeze: ReturnType<typeof useFreezeInstallation>;
 }) {
   const t = useT();
   const [reason, setReason] = useState('');
   const [code, setCode] = useState('');
-  const [choosing, setChoosing] = useState(false);
-  const go = (seal: boolean) => {
-    const c = cleanCode(code);
-    freeze.mutate({ reason: reason.trim(), ...(c ? { code: c } : {}), openbao: seal ? 'seal' : 'keep' });
-  };
+  const [seal, setSeal] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   // Why OpenBao cannot be sealed from here, if it cannot.
   const noSeal = !openbao?.configured
     ? t('panic.seal.noOpenBao')
-    : !openbao.seal_allowed
-      ? t('panic.seal.notAllowed')
-      : openbao.sealed
-        ? t('panic.seal.already')
-        : '';
+    : openbao.sealed
+      ? t('panic.seal.already')
+      : !openbao.seal_allowed
+        ? t('panic.seal.notAllowed')
+        : mayLack
+          ? t('panic.seal.noRight')
+          : '';
+  const fixable = openbao?.configured === true && !openbao.sealed && noSeal !== '';
+  const go = () => {
+    const c = cleanCode(code);
+    freeze.mutate({ reason: reason.trim(), ...(c ? { code: c } : {}), openbao: seal && noSeal === '' ? 'seal' : 'keep' });
+  };
   const disabled = freeze.isPending || !reason.trim();
   return (
     <form
       className="pn panic-arm"
       aria-label={t('panic.fullTitle')}
       autoComplete="off"
-      onSubmit={(e: SyntheticEvent) => { e.preventDefault(); setChoosing(true); }}
+      onSubmit={(e: SyntheticEvent) => {
+        e.preventDefault();
+        if (confirming) go();
+        else setConfirming(true);
+      }}
     >
       <div className="sec"><b>{t('panic.fullTitle')}</b></div>
       <div className="form">
         <p className="full">{t('panic.fullHint')}</p>
-        {armed === false && <p className="full callout bad">{t('panic.notArmedWarning')}</p>}
-        <ReasonField id="full-reason" value={reason} onChange={(v) => { setReason(v); setChoosing(false); }} />
+        {quorum && !quorum.armed && <div className="full"><NoHolders quorum={quorum} link /></div>}
+        <span className="d">{t('panic.choice')}</span>
+        <div className="panic-choice" role="radiogroup" aria-label={t('panic.choice')}>
+          <Choice type="radio" group="full-what" name={t('panic.choice.bastion')} info={t('panic.choice.bastionHint')} checked={!seal || noSeal !== ''} onChange={() => { setSeal(false); setConfirming(false); }} />
+          <Choice
+            type="radio"
+            group="full-what"
+            name={t('panic.choice.openbao')}
+            info={t(openbao?.self_unsealing ? 'panic.choice.openbaoHintSelf' : 'panic.choice.openbaoHint')}
+            checked={seal && noSeal === ''}
+            disabled={noSeal !== ''}
+            aria-describedby={noSeal ? 'full-noseal' : undefined}
+            onChange={() => { setSeal(true); setConfirming(false); }}
+          />
+          {noSeal && (
+            <p className="d why">
+              <span id="full-noseal">{noSeal}</span>
+              {fixable && settingsLink && <> <Link to="/settings?s=installation">{t('panic.seal.settings')}</Link></>}
+            </p>
+          )}
+        </div>
+        <ReasonField id="full-reason" value={reason} onChange={(v) => { setReason(v); setConfirming(false); }} />
         <CodeField id="full-code" value={code} onChange={setCode} optional />
         {freeze.isError && <div className="full"><ErrorLine error={freeze.error} /></div>}
-        {!choosing ? (
-          <div className="full actions">
-            <button className="btn kill" type="submit" disabled={disabled}>{t('panic.fullAction')}</button>
-          </div>
-        ) : (
-          <div className="full panic-choice" role="group" aria-label={t('panic.choice')}>
-            <p className="b">{t('panic.choice')}</p>
-            <button className="btn kill" type="button" disabled={disabled} aria-describedby="full-keep-hint" onClick={() => { go(false); }}>
-              {t('panic.choice.bastion')}
-            </button>
-            <span id="full-keep-hint" className="f">{t('panic.choice.bastionHint')}</span>
-            <button className="btn kill" type="button" disabled={disabled || noSeal !== ''} aria-describedby="full-seal-hint" onClick={() => { go(true); }}>
-              {t('panic.choice.openbao')}
-            </button>
-            <span id="full-seal-hint" className="f">{noSeal || t('panic.choice.openbaoHint')}</span>
-            <button className="btn" type="button" onClick={() => { setChoosing(false); }}>{t('common.cancel')}</button>
-          </div>
-        )}
+        <div className="full actions">
+          <button className="btn kill" type="submit" disabled={disabled}>{t(confirming ? 'panic.confirm' : 'panic.fullAction')}</button>
+          {confirming && <button className="btn" type="button" onClick={() => { setConfirming(false); }}>{t('common.cancel')}</button>}
+        </div>
       </div>
     </form>
   );
 }
 
+/** Without enough keys the console cannot lift a full freeze: said before it is needed. */
+function NoHolders({ quorum, link }: { quorum: Quorum; link?: boolean }) {
+  const t = useT();
+  if (quorum.armed) return null;
+  return (
+    <p className="callout bad" role="status">
+      {t(quorum.configured ? 'panic.notArmedWarning' : 'panic.noQuorum')}
+      {link && <> <Link to="/panic?tab=quorum">{t('panic.toHolders')}</Link></>}
+    </p>
+  );
+}
+
 /**
  * OpenBao sealed (ADR-0047): its own unseal keys are entered here one at a
- * time and go straight to OpenBao; they are not the lift keys.
+ * time and go straight to OpenBao; they are not the lift keys. The bundled
+ * one has none: a command on each host opens it again.
  */
-function OpenBaoUnseal({ openbao, statusAt }: { openbao: OpenBaoState; statusAt: number }) {
+function OpenBaoUnseal({ openbao, frozen, statusAt }: { openbao: OpenBaoState; frozen: boolean; statusAt: number }) {
   const t = useT();
   const unseal = useUnsealOpenBao();
   const [key, setKey] = useState('');
@@ -236,22 +270,34 @@ function OpenBaoUnseal({ openbao, statusAt }: { openbao: OpenBaoState; statusAt:
   if (now.reachable === false) {
     return <p className="pad callout bad" role="status">{t('panic.openbao.unreachable')}</p>;
   }
-  if (!now.sealed) {
+  const title = t(now.partly_sealed ? 'panic.openbao.partlyTitle' : 'panic.openbao.title');
+  if (!now.sealed && !now.partly_sealed) {
     // Said once this user's own key unsealed it, and while it stays so.
-    return unseal.data?.sealed === false ? <p className="pad callout go" role="status">{t('panic.openbao.unsealed')}</p> : null;
+    return unseal.data?.sealed === false && !unseal.data.partly_sealed ? <p className="pad callout go" role="status">{t('panic.openbao.unsealed')}</p> : null;
+  }
+  if (now.self_unsealing) {
+    return (
+      <section className="pn" aria-label={title}>
+        <div className="sec"><b>■ {title}</b></div>
+        {frozen && now.partly_sealed && <p className="pad callout bad">{t('panic.openbao.partlyHint')}</p>}
+        <p className="pad">{t(frozen ? 'panic.openbao.selfHintFrozen' : 'panic.openbao.selfHint')}</p>
+        <p className="pad"><code>sudo bastionos unseal</code></p>
+      </section>
+    );
   }
   return (
     <form
       className="pn panic-arm"
-      aria-label={t('panic.openbao.title')}
+      aria-label={title}
       autoComplete="off"
       onSubmit={(e: SyntheticEvent) => {
         e.preventDefault();
         unseal.mutate(key.trim(), { onSettled: () => { setKey(''); } });
       }}
     >
-      <div className="sec"><b>■ {t('panic.openbao.title')}</b></div>
+      <div className="sec"><b>■ {title}</b></div>
       <div className="form">
+        {frozen && now.partly_sealed && <p className="full callout bad">{t('panic.openbao.partlyHint')}</p>}
         <p className="full">{t('panic.openbao.hint')}</p>
         <p className="full hi" role="status">
           {t('panic.openbao.progress', { n: String(now.progress ?? 0), k: String(now.threshold ?? 0) })}
@@ -276,6 +322,7 @@ function StateTab() {
   const quorum = useQuorum(p.readAll || holder);
   const history = useInstallationFreezes(p.readAll);
   const freeze = useFreezeInstallation();
+  const settings = useInstallationSettings(p.full && p.readAll);
   if (status.isPending) return <Loading />;
   if (status.isError) return <ErrorLine error={status.error} />;
   const s = status.data;
@@ -298,7 +345,7 @@ function StateTab() {
             {s.openbao?.configured && s.openbao.reachable !== false && (
               <>
                 <span>OpenBao</span>
-                <span>{t(s.openbao.sealed ? 'panic.openbao.sealed' : 'panic.openbao.open')}</span>
+                <span>{t(s.openbao.sealed ? 'panic.openbao.sealed' : s.openbao.partly_sealed ? 'panic.openbao.partly' : 'panic.openbao.open')}</span>
               </>
             )}
           </div>
@@ -309,15 +356,23 @@ function StateTab() {
           {quorum.data?.lift && <ProgressLine p={quorum.data.lift} />}
         </section>
       ) : (
-        <section className="pn panic-state" aria-label={t('panic.state')}>
-          <div className="sec"><b className="go">● {t('panic.running')}</b></div>
-          <p className="pad f">{t('panic.runningHint')}</p>
-        </section>
+        <p className="panic-ok go" role="status">● {t('panic.running')}</p>
       )}
-      {s.openbao?.configured && <OpenBaoUnseal openbao={s.openbao} statusAt={status.dataUpdatedAt} />}
+      {s.openbao?.configured && <OpenBaoUnseal openbao={s.openbao} frozen={s.frozen} statusAt={status.dataUpdatedAt} />}
       {s.frozen && holder && <PresentForm purpose="lift" />}
       {s.frozen && !holder && <p className="pad f">{t('panic.notHolder')}</p>}
-      {!s.frozen && p.full && <FullFreezeForm armed={quorum.data?.armed} openbao={s.openbao} freeze={freeze} />}
+      {!s.frozen && p.readOrg && (
+        <section className="pn" aria-label={t('panic.targetedOne')}>
+          <div className="sec"><b>{t('panic.targetedOne')}</b></div>
+          <p className="panic-hint">{t('panic.targetedHint')}</p>
+          <p className="actions">
+            <Link className="btn" to={p.freeze ? '/panic?tab=targeted&new=1' : '/panic?tab=targeted'}>{t(p.freeze ? 'panic.newFreeze' : 'panic.targeted')}</Link>
+          </p>
+        </section>
+      )}
+      {!s.frozen && p.full && (
+        <FullFreezeForm quorum={quorum.data} openbao={s.openbao} mayLack={settings.data?.openbao_seal_permitted === false} settingsLink={p.readAll} freeze={freeze} />
+      )}
       {p.readAll && (
         <section className="pn" aria-label={t('panic.history')}>
           <div className="sec"><b>{t('panic.history')}</b></div>
@@ -459,7 +514,8 @@ function TargetedTab() {
   const t = useT();
   const fmt = useDateFormat();
   const p = usePerms();
-  const [creating, setCreating] = useState(false);
+  const [params] = useSearchParams();
+  const [creating, setCreating] = useState(p.freeze && params.get('new') === '1');
   const [lifting, setLifting] = useState('');
   const freezes = useFreezes(p.org, p.readOrg);
   const items = freezes.data?.items ?? [];
@@ -680,7 +736,7 @@ function QuorumTab() {
           )}
         </div>
         {!q.configured ? (
-          <p className="pad callout bad">{t('panic.noQuorum')}</p>
+          <NoHolders quorum={q} />
         ) : (
           <>
             <div className="kv">

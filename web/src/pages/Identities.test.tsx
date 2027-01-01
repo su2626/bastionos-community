@@ -113,19 +113,13 @@ describe('users and groups', () => {
     await waitFor(() => {
       expect(calls.some((c) => c.method === 'PUT' && c.path === `${base}/groups/g-ops/members/u-eve`)).toBe(true);
     });
-
-    // The layout switch of the status bar moves to the classic layout.
-    await u.click(screen.getByRole('button', { name: 'habillage classique' }));
-    expect(await screen.findByRole('button', { name: 'Habillage console' })).toBeInTheDocument();
-    expect(calls.find((c) => c.method === 'PATCH' && c.path === '/me/preferences')?.body).toEqual({ ui_theme: 'classic' });
   });
 
-  it('creates a group and adds a member, in the classic layout', async () => {
+  it('creates a group and adds a member', async () => {
     const calls = server(['assets:read', 'members:read', 'groups:read', 'groups:write'], 'classic');
     const u = userEvent.setup();
     renderApp('/admin/groups');
     expect(await screen.findByRole('heading', { name: 'Groupes' })).toBeInTheDocument();
-    expect(screen.getByRole('navigation', { name: 'fil d’Ariane' })).toHaveTextContent('Identités');
     await u.click(screen.getByRole('button', { name: '+ Nouveau groupe' }));
     await u.type(screen.getByLabelText('Nom'), 'DBA');
     await u.click(screen.getByRole('button', { name: /créer/ }));
@@ -210,7 +204,7 @@ describe('users and groups', () => {
     const u = userEvent.setup();
     renderApp('/admin/users?u=u-bob');
     const panel = await screen.findByRole('region', { name: 'bob' });
-    expect(within(panel).getByText('interne')).toBeInTheDocument();
+    expect(within(panel).getByRole('checkbox', { name: 'Membre externe' })).not.toBeChecked();
     await u.click(within(panel).getByRole('checkbox', { name: /Membre externe/ }));
     await waitFor(() => {
       expect(calls.find((c) => c.method === 'PUT' && c.path === `${base}/members/u-bob/external`)?.body).toEqual({ external: true });

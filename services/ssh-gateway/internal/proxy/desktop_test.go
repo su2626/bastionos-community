@@ -16,6 +16,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,6 +41,7 @@ type fakeGuacd struct {
 	values   map[string]string
 	got      []guac.Instruction // from the gateway, after the handshake
 	target   string             // what the target sent through the forward
+	closing  atomic.Bool        // close once everything is sent
 }
 
 var fakeArgs = []string{"VERSION_1_5_0", "hostname", "port", "username", "password", "domain", "security", "ignore-cert",
@@ -104,6 +106,9 @@ func startGuacdArgs(t *testing.T, toBrowser string, fakeArgs []string) *fakeGuac
 			}
 		}
 		_, _ = io.WriteString(c, guac.New("ready", "$fake").String()+toBrowser)
+		if f.closing.Load() {
+			return
+		}
 		for {
 			in, _, err := r.Read()
 			if err != nil {
@@ -253,7 +258,9 @@ func TestDesktop(t *testing.T) {
 			out.WriteString(e[2].(string))
 		}
 	}
-	if out.String() != "4.size,1.0,4.1024,3.768;4.sync,3.123;" {
+	// The pointer the browser moved is recorded, and shown at once; keys
+	// are not.
+	if !regexp.MustCompile(`^4\.size,1\.0,4\.1024,3\.768;4\.sync,3\.123;5\.mouse,2\.10,2\.20,1\.1,\d+\.\d+;4\.sync,\d+\.\d+,1\.1;$`).MatchString(out.String()) {
 		t.Fatalf("recorded %q", out.String())
 	}
 }

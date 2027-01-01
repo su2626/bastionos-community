@@ -6,6 +6,7 @@
 !deploy/compose/compose.yaml
 !deploy/compose/compose.registry.yaml
 !deploy/compose/compose.external-openbao.yaml
+!deploy/compose/compose.external-s3.yaml
 !deploy/compose/compose.premium.yaml
 !deploy/compose/compose.premium-registry.yaml
 !deploy/compose/compose.ha.yaml
@@ -18,7 +19,11 @@
 !deploy/compose/compose.ha-hosts-modules.yaml
 !deploy/compose/compose.ha-bundled.yaml
 !deploy/compose/compose.ha-bundled-tls.yaml
+!deploy/compose/compose.ha-bundled-proxy.yaml
+!deploy/compose/compose.ha-bundled-external-s3.yaml
+!deploy/compose/compose.ha-bundled-external-openbao.yaml
 !deploy/compose/compose.ha-witness.yaml
+!deploy/compose/compose.ha-witness-external-openbao.yaml
 !deploy/compose/seaweedfs
 !deploy/compose/haproxy
 !deploy/compose/tls
@@ -31,6 +36,7 @@
 !scripts/demo-ldap.sh
 !docs/integrations/OPENBAO.md
 !docs/deployment/BACKUP-RESTORE.md
+!docs/deployment/RECORDING-STORAGE.md
 !docs/deployment/DEPLOYMENT-AND-HA.md
 !docs/deployment/HA-TWO-HOSTS.md
 !docs/guides/GETTING-STARTED.md

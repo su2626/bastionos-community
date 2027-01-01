@@ -4,17 +4,17 @@
 import { useEffect, useId, useState, type SyntheticEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Navigate, useLocation, useNavigate, useSearchParams } from 'react-router';
-import { BrandBanner } from '../components/Brand';
-import { Clock } from '../components/Clock';
-import { currentTheme, logoFor, PRODUCT, THEME_SURFACES, luminance, useBranding } from '../lib/brand';
+import { BrandBanner, BrandMark } from '../components/Brand';
+import { currentMode, logoFor, PRODUCT, useBranding } from '../lib/brand';
 import { CodeForm, KeyError, RecoveryCodes, TOTPSetup } from '../components/MFA';
 import { ApiError, minutesLeft } from '../lib/http';
 import { LANGS, useT, type Lang } from '../lib/i18n';
 import { useAddSecurityKey, useMFAStatus, useSecurityKeySignIn, useVerifySecondFactor } from '../lib/mfa';
 import { webauthnSupported } from '../lib/webauthn';
-import { useLogin, useLogout, useSessionQuery, type SessionInfo } from '../lib/session';
+import { useLogin, useLogout, useSessionEnded, useSessionQuery, type SessionInfo } from '../lib/session';
 import { ssoError, startURL, useLoginProviders } from '../lib/sso';
 import { useMySignInReview } from '../lib/signIn';
+import { THEME_OF_MODE } from '../lib/themes';
 
 const LOGO = `┏┓ ┏┓ ┏┓ ━┳━ ┳ ┏┓ ┏┓┓  ┏┓ ┏┓
 ┣┫ ┣┫ ┗┓  ┃  ┃ ┃┃ ┃┃┃  ┃┃ ┗┓
@@ -23,6 +23,7 @@ const LOGO = `┏┓ ┏┓ ┏┓ ━┳━ ┳ ┏┓ ┏┓┓  ┏┓ ┏┓
 function errorKey(e: unknown) {
   if (e instanceof ApiError) {
     if (e.code === 'INVALID_CREDENTIALS') return 'login.invalid' as const;
+    if (e.code === 'PASSWORD_EXPIRED') return 'login.passwordExpired' as const;
     if (e.code === 'RATE_LIMITED') return minutesLeft(e) > 1 ? ('login.rateLimitedMinutes' as const) : ('login.rateLimited' as const);
   }
   return 'login.unavailable' as const;
@@ -251,6 +252,7 @@ function SingleSignOn({ returnTo }: { returnTo: string }) {
 export function LoginPage({ lang, onLang }: { lang: Lang; onLang: (l: Lang) => void }) {
   const t = useT();
   const session = useSessionQuery();
+  const ended = useSessionEnded();
   const login = useLogin();
   const navigate = useNavigate();
   const location = useLocation();
@@ -262,8 +264,7 @@ export function LoginPage({ lang, onLang }: { lang: Lang; onLang: (l: Lang) => v
   const from = (location.state as { from?: string } | null)?.from ?? '/';
   const s = session.data;
   const brand = useBranding().data;
-  const page = THEME_SURFACES[currentTheme()]?.bg ?? '#000000';
-  const logo = logoFor(brand, luminance(page) >= 0.18);
+  const logo = logoFor(brand, currentMode() === 'light');
 
   if (s && s.mfa_state === 'complete' && !codes) return <Navigate to={from} replace />;
 
@@ -285,12 +286,11 @@ export function LoginPage({ lang, onLang }: { lang: Lang; onLang: (l: Lang) => v
   return (
     <div className="app">
       <BrandBanner branding={brand} />
-      <header className="status">
-        <span>{(brand?.product_name ?? PRODUCT).toUpperCase()}</span>
-        <span>{window.location.host}</span>
-        <span className="r">
-          <Clock />
+      <header className="topbar simple">
+        <span className="brand">
+          <BrandMark theme={THEME_OF_MODE[currentMode()]} />
         </span>
+        <span className="d end">{window.location.host}</span>
       </header>
       <main className="login">
         <div className="login-card">
@@ -321,6 +321,11 @@ export function LoginPage({ lang, onLang }: { lang: Lang; onLang: (l: Lang) => v
             <SecondStep session={s} onCodes={setCodes} />
           ) : (
             <>
+            {ended && !login.isError && (
+              <p role="status" className="callout">
+                {t('login.sessionEnded')}
+              </p>
+            )}
             <SingleSignOn returnTo={from} />
             <form className="frm" onSubmit={submit} aria-label={t('login.step')}>
               <div className="sec">
@@ -384,7 +389,6 @@ export function LoginPage({ lang, onLang }: { lang: Lang; onLang: (l: Lang) => v
                 {l}
               </button>
             ))}
-            <span className="f r">community</span>
           </div>
           <p className="motd">{brand?.login_message ?? t('login.motd')}</p>
           {brand?.customized && <p className="motd powered">{t('brand.poweredBy')}</p>}

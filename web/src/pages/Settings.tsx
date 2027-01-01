@@ -17,11 +17,13 @@ import {
 } from '../lib/mfa';
 import { webauthnSupported } from '../lib/webauthn';
 import { useSession, useUpdatePreferences, type Preferences } from '../lib/session';
-import { TERMINAL_THEMES, UI_THEMES } from '../lib/themes';
+import { THEME_SURFACES } from '../lib/brand';
+import { modeOf, TERMINAL_THEMES, THEME_OF_MODE, UI_MODES } from '../lib/themes';
 import { ApiTokensSection } from './SettingsApiTokens';
 import { InstallationSection } from './SettingsInstallation';
 import { MailSection } from './SettingsMail';
 import { RadiusSection } from './SettingsRadius';
+import { RecordingStorageSection } from './SettingsRecordingStorage';
 import { SshKeysSection } from './SettingsSshKeys';
 import { TimeSection } from './SettingsTime';
 
@@ -197,7 +199,7 @@ function SecuritySection() {
   );
 }
 
-const SECTIONS = ['appearance', 'security', 'sshkeys', 'tokens', 'installation', 'time', 'mail', 'radius'] as const;
+const SECTIONS = ['appearance', 'security', 'sshkeys', 'tokens', 'installation', 'time', 'mail', 'recordings', 'radius'] as const;
 type Section = (typeof SECTIONS)[number];
 
 /**
@@ -205,8 +207,11 @@ type Section = (typeof SECTIONS)[number];
  * keys (ADR-0161), API tokens (ADR-0141) and,
  * for those who see panic mode, the installation's settings (ADR-0047);
  * for those who see the users, RADIUS as the second factor (ADR-0102);
- * for those who see the hosts' settings, their NTP sources (ADR-0156).
+ * for those who see the hosts' settings, their NTP sources (ADR-0156), the
+ * e-mail relay (ADR-0157) and the storage of recordings (ADR-0166).
  */
+const MODE_LABELS = { dark: 'theme.dark', light: 'theme.light' } as const;
+
 export function SettingsPage() {
   const t = useT();
   const { session, permissions } = useSession();
@@ -218,7 +223,8 @@ export function SettingsPage() {
       (s !== 'installation' || permissions.has('installation:panic:read')) &&
       (s !== 'radius' || permissions.has('installation:users:read')) &&
       (s !== 'time' || permissions.has('installation:system:read')) &&
-      (s !== 'mail' || permissions.has('installation:system:read')),
+      (s !== 'mail' || permissions.has('installation:system:read')) &&
+      (s !== 'recordings' || permissions.has('installation:system:read')),
   );
   const section: Section = sections.find((s) => s === params.get('s')) ?? 'appearance';
   const set = (up: Partial<Preferences>) => {
@@ -258,6 +264,10 @@ export function SettingsPage() {
           <section className="settings-body">
             <MailSection />
           </section>
+        ) : section === 'recordings' ? (
+          <section className="settings-body">
+            <RecordingStorageSection />
+          </section>
         ) : section === 'radius' ? (
           <section className="settings-body">
             <RadiusSection />
@@ -282,35 +292,31 @@ export function SettingsPage() {
               <b>{t('settings.uiTheme')}</b> {t('settings.uiThemeHint')}
             </div>
             <div className="thg" role="radiogroup" aria-label={t('settings.uiTheme')}>
-              {UI_THEMES.map((th) => (
-                <button
-                  key={th.id}
-                  type="button"
-                  role="radio"
-                  className="tho"
-                  aria-checked={prefs.ui_theme === th.id}
-                  onClick={() => { set({ ui_theme: th.id }); }}
-                >
-                  <span className="mini" style={{ background: th.bg }}>
-                    <span className="bar" style={{ background: th.hi }} />
-                    <span className="r">
-                      <span className="blk" style={{ background: th.fg }} />
-                      <span className="blk" style={{ background: th.dim }} />
+              {UI_MODES.map((mode) => {
+                const c = THEME_SURFACES[mode];
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    role="radio"
+                    className="tho"
+                    aria-checked={modeOf(prefs.ui_theme) === mode}
+                    onClick={() => { set({ ui_theme: THEME_OF_MODE[mode] }); }}
+                  >
+                    <span className="mini" style={{ background: c.bg, color: c.fg }}>
+                      <span className="bar" style={{ background: c.surfaces[1], borderBottomColor: c.surfaces[3] }}>
+                        <i style={{ background: c.hi }} />
+                        BastionOS
+                      </span>
+                      <span className="r">web-01</span>
+                      <span className="r" style={{ background: c.surfaces[3] }}>db-01</span>
                     </span>
-                    <span className="r" style={{ color: th.fg }}>
-                      ● web-01 · ssh
+                    <span className="lbl">
+                      <span className="b">{t(MODE_LABELS[mode])}</span>
                     </span>
-                    <span className="r">
-                      <span className="blk" style={{ background: th.bad }} />
-                      <span style={{ color: th.dim }}>{t('settings.sampleAlert')}</span>
-                    </span>
-                  </span>
-                  <span className="lbl">
-                    <span className="b">{t(`theme.${th.id}`)}</span>
-                    <span className="d">{t(`theme.${th.id}.desc`)}</span>
-                  </span>
-                </button>
-              ))}
+                  </button>
+                );
+              })}
             </div>
           </div>
           <div>
@@ -389,12 +395,6 @@ export function SettingsPage() {
               </span>
             </div>
             <p className="f">{t('settings.suggestHint')}</p>
-            <div className="set">
-              <span className="d">{t('settings.keys')}</span>
-              <span>
-                {t('settings.keysOn')} · <span className="d">g h, g d, g a, g r, g s, g p, g 1…3, g m, /, j k, ↵</span>
-              </span>
-            </div>
           </div>
           <p className="f">{t('settings.stored')}</p>
         </section>

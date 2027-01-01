@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Lefeuvre IT Systems
 
+import { AssetLink } from '../components/AssetLink';
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { ErrorLine, Loading } from '../components/ui';
@@ -177,7 +178,7 @@ export function AuditOverviewPage() {
               {assets.length === 0 && <p className="d">{t('ao.nobody')}</p>}
               {assets.map((a) => (
                 <div className="hb" key={a.asset_id}>
-                  <Link className="link" to={`/admin/assets/${a.asset_id}`}>{a.asset_name}</Link>
+                  <AssetLink className="link" id={a.asset_id} name={a.asset_name} />
                   <span className="num d">{a.connections}</span>
                 </div>
               ))}

@@ -20,7 +20,7 @@ export type LoginProvider = Schemas['LoginProviderList']['items'][number];
 
 /** Claim names a provider takes when left empty: same values as the server. */
 export const CLAIM_DEFAULTS = {
-  scopes: 'openid profile email',
+  scopes: 'openid profile email offline_access',
   username_claim: 'preferred_username',
   display_name_claim: 'name',
   email_claim: 'email',
@@ -36,7 +36,8 @@ export const SAML_DEFAULTS = {
 export type Protocol = 'oidc' | 'saml';
 
 /** The codes the callback sends the browser back with (`/login?sso_error=`). */
-export const SSO_ERRORS = ['SSO_FAILED', 'SSO_UNAVAILABLE', 'PROVIDER_DISABLED', 'PROVIDER_UNAVAILABLE', 'RATE_LIMITED', 'EDITION_REQUIRED'] as const;
+export const SSO_ERRORS = ['SSO_FAILED', 'SSO_UNAVAILABLE', 'PROVIDER_DISABLED', 'PROVIDER_UNAVAILABLE', 'RATE_LIMITED', 'EDITION_REQUIRED',
+  'SSO_USERNAME_INVALID', 'SSO_USERNAME_TAKEN', 'SSO_NOT_PROVISIONED', 'SSO_USER_DISABLED'] as const;
 export type SSOError = (typeof SSO_ERRORS)[number];
 
 export function ssoError(raw: string | null): SSOError | undefined {

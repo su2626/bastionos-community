@@ -142,7 +142,7 @@ describe('asset tree and tags', () => {
     const calls = server();
     const u = userEvent.setup();
     renderApp('/admin/assets');
-    await u.click(await screen.findByRole('button', { name: '+ nouvel asset' }));
+    await u.click(await screen.findByRole('button', { name: 'nouvel asset' }));
     const form = screen.getByRole('form', { name: 'nouvel asset' });
     await u.type(within(form).getByLabelText('nom'), 'serveur-test');
     await u.type(within(form).getByLabelText('adresse'), 'demo-ssh');

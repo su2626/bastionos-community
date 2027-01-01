@@ -104,4 +104,27 @@ describe('approvals', () => {
     expect(await within(running).findByText('eve')).toBeInTheDocument();
     expect(within(running).queryByRole('link', { name: 'regarder' })).not.toBeInTheDocument();
   });
+
+  it('approves an access request with the duration shown, the one an approver set', async () => {
+    const waiting = {
+      id: 'r-1', org_id: ORG.id, status: 'pending', requester: { id: 'u-bob', name: 'bob' },
+      account: { id: 'acc-1', username: 'postgres', asset_id: 'a-1', asset_name: 'pg-01', protocols: ['postgresql'] },
+      actions: ['connect'], reason: 'incident 42', duration_minutes: 30, adjusted_duration_minutes: 480, workflow: { id: 'w-1', name: 'Production' },
+      stages: [], created_at: iso(-60_000), expires_at: iso(3600_000), can_approve: true, can_cancel: false, can_revoke: false,
+    };
+    const calls = fakeServer([
+      on('GET', '/auth/session', () => ({ status: 200, body: sessionInfo() })),
+      on('GET', /^\/orgs\?/, () => ({ status: 200, body: { items: [ORG] } })),
+      on('GET', `${base}/permissions`, () => ({ status: 200, body: { permissions: [] } })),
+      on('GET', `${base}/modules`, () => ({ status: 200, body: { items: [{ id: 'access-workflow', entitled: true, configured: true }] } })),
+      on('GET', new RegExp(`^${base}/access-requests\\?`), () => ({ status: 200, body: { items: [waiting] } })),
+      on('GET', /reviews\?view=to_review/, () => ({ status: 200, body: { items: [] } })),
+      on('POST', `${base}/access-requests/r-1/approve`, () => ({ status: 200, body: waiting })),
+    ]);
+    renderApp('/approvals');
+    const group = await screen.findByRole('region', { name: 'Demandes d’accès' });
+    expect(within(group).getByText(/· 8 h/)).toBeInTheDocument();
+    await userEvent.setup().click(within(group).getByRole('button', { name: /approuver/i }));
+    await waitFor(() => { expect(posted(calls, `${base}/access-requests/r-1/approve`)[0]?.body).toEqual({ seen_duration_minutes: 480 }); });
+  });
 });

@@ -22,6 +22,13 @@ const tick = time.Minute
 // interval has passed since their last run. Organizations are read in the
 // system scope, each organization's directories in its own.
 func (s *Store) due(ctx context.Context) ([][2]uuid.UUID, error) {
+	return s.directories(ctx, ` AND sync_interval_minutes > 0
+		AND (last_run_at IS NULL OR last_run_at + make_interval(mins => sync_interval_minutes) <= now())`)
+}
+
+// directories returns the active directories of active organizations that
+// can bind and match cond, a constant condition.
+func (s *Store) directories(ctx context.Context, cond string) ([][2]uuid.UUID, error) {
 	var orgs []uuid.UUID
 	err := s.db.InSystem(ctx, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, "SELECT id FROM organizations WHERE status = 'active' ORDER BY id")
@@ -38,9 +45,8 @@ func (s *Store) due(ctx context.Context) ([][2]uuid.UUID, error) {
 	for _, org := range orgs {
 		err := s.db.InOrg(ctx, org, func(tx pgx.Tx) error {
 			rows, err := tx.Query(ctx, `SELECT id FROM directories
-				WHERE org_id = $1 AND status = 'active' AND sync_interval_minutes > 0 AND bind_secret_ref IS NOT NULL
-					AND (last_run_at IS NULL OR last_run_at + make_interval(mins => sync_interval_minutes) <= now())
-				ORDER BY last_run_at NULLS FIRST, id`, org)
+				WHERE org_id = $1 AND status = 'active' AND bind_secret_ref IS NOT NULL`+cond+`
+				ORDER BY last_run_at NULLS FIRST, id`, org) // #nosec G202 -- cond is a constant of this package
 			if err != nil {
 				return err
 			}
@@ -58,11 +64,13 @@ func (s *Store) due(ctx context.Context) ([][2]uuid.UUID, error) {
 }
 
 // Schedule runs the directories that are due, every minute, until ctx
-// ends. Several control planes may run it: a directory's run takes a
-// database lock, and a busy one is skipped.
+// ends, and checks the users who are connected meanwhile (Recheck).
+// Several control planes may run it: a directory's run takes a database
+// lock, and a busy one is skipped.
 func (s *Store) Schedule(ctx context.Context) {
 	t := time.NewTicker(tick)
 	defer t.Stop()
+	failing := map[uuid.UUID]bool{}
 	for {
 		select {
 		case <-ctx.Done():
@@ -103,5 +111,6 @@ func (s *Store) Schedule(ctx context.Context) {
 			passErr = fmt.Errorf("%d of %d directories due did not synchronize: see their runs", failed, len(list))
 		}
 		s.Tasks.Done(ctx, tasks.DirectorySync, started, ran, passErr)
+		s.recheckAll(ctx, failing)
 	}
 }

@@ -17,13 +17,15 @@ import (
 	"unicode/utf16"
 )
 
-// MCS channels of the server: the I/O channel, the user's own channel,
-// and the static virtual channels from staticBase on.
+// MCS channels of the server: the I/O channel, the static virtual channels
+// from staticBase on, and the user's own channel after the last of them. It
+// never shares an ID with one: mstsc asks for four static channels or more,
+// and joins the same channel without end when two have one ID.
 const (
 	mcsBase      = 1001
-	userChannel  = 1007
 	ioChannel    = 1003
 	staticBase   = 1004
+	userChannel  = staticBase + maxChannels
 	serverSource = 0x03ea // pduSource of what the server sends
 	shareID      = 0x000103ea
 )

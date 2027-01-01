@@ -91,12 +91,4 @@ describe('zones', () => {
     await u.click(within(panel).getByRole('button', { name: 'supprimer la zone ?' }));
     expect(await within(panel).findByText(/contient encore des assets/)).toBeInTheDocument();
   });
-
-  it('is under resources in the classic layout', async () => {
-    server('classic');
-    renderApp('/admin/zones');
-    await waitFor(() => {
-      expect(screen.getByRole('navigation', { name: 'fil d’Ariane' })).toHaveTextContent('Console/Ressources/Zones');
-    });
-  });
 });

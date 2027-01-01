@@ -43,6 +43,28 @@ their own providers, isolated from each other.
   Subjects are unique only within one issuer, so the issuer of a provider
   users have logged in with cannot change (409
   `IDENTITY_PROVIDER_ISSUER_LOCKED`): another provider is created instead.
+- **User names** (amended 2026-12-30) are ASCII here: accented Latin
+  letters lose their accents ("Gaëlle" is `gaelle`), as a directory's do
+  (ADR-0029). Another account that has the name already is still refused.
+- **A user the provider no longer accepts** (amended 2026-12-30). The
+  provider signs someone in once, and what they open here outlives its
+  opinion of them. New OpenID Connect providers ask for `offline_access`,
+  and the refresh token of each user is kept, sealed as the second factors
+  are (`sso_refresh_tokens`). It is redeemed each minute for the users who
+  hold a session, a token or an open connection, and before an SSH key opens
+  a session. `invalid_grant` (the user was disabled or removed, or signed
+  out everywhere) disables them here as a directory's synchronization does:
+  sessions, API and database tokens and connections end, SSH keys stay,
+  refused meanwhile. Their next sign-in through the provider activates them
+  again, unless someone else disabled them since. Any other answer, or none,
+  changes nothing and is logged. Nobody is disabled when more than ten users
+  and half of those asked about are refused at once, nor is the last
+  administrator of the installation.
+  - A provider that publishes `scopes_supported` without `offline_access`
+    (Google) is not asked for it. Providers created before keep their
+    scopes: add `offline_access`, then users sign in once.
+  - SAML has nothing of the kind: disable the user in BastionOS too, or use
+    SCIM or OpenID Connect.
 - **Groups.** When a groups claim is configured, the values mapped to
   BastionOS groups (`sso_group_mappings`) give memberships with source
   `sso`, aligned at each login: added and removed, with audit. Manual and
@@ -70,7 +92,9 @@ their own providers, isolated from each other.
   `username_taken`, `not_member`, `user_disabled`. The browser goes back to
   `/login?sso_error=SSO_FAILED` (or `SSO_UNAVAILABLE`,
   `PROVIDER_DISABLED`, `PROVIDER_UNAVAILABLE`, `RATE_LIMITED`); no detail
-  is shown.
+  is shown. Amended 2026-12-30: someone the provider did sign in is told why
+  BastionOS refuses them (`SSO_USERNAME_INVALID`, `SSO_USERNAME_TAKEN`,
+  `SSO_NOT_PROVISIONED`, `SSO_USER_DISABLED`).
 - **Finding the provider before any organization.** As for directories, a
   SELECT-only policy keyed on a setting and two functions
   (`bastionos_sso_provider`, `bastionos_login_providers`) read one provider,
@@ -79,7 +103,9 @@ their own providers, isolated from each other.
   (`<public URL>/api/v1/auth/sso/callback`). Without it, single sign-on is
   off and the login page offers nothing. Issuers must be https, or http on
   a loopback address. `BASTION_SSO_ALLOW_HTTP_ISSUERS` lifts that for a
-  demonstration only.
+  demonstration only. `BASTION_SSO_CA_FILE` (amended 2026-12-30; Helm:
+  `controlplane.ssoCAConfigMap`) adds the authority of a provider whose
+  certificate is private to the system's roots.
 
 ## Rejected
 

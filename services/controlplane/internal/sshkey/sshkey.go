@@ -262,9 +262,9 @@ func truncate(s string, n int) string {
 }
 
 // SSOWindow is how long after their last single sign-on a user of an
-// identity provider may still sign in with an SSH key (ADR-0161). The
-// provider cannot be asked about them without a browser: someone removed
-// there loses their keys' access within this time.
+// identity provider may still sign in with an SSH key (ADR-0161). A
+// provider that cannot be asked about them without a browser says no more:
+// someone removed there loses their keys' access within this time.
 const SSOWindow = 7 * 24 * time.Hour
 
 // SSOLogin tells about a user who signs in through an identity provider:

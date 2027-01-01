@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Lefeuvre IT Systems
 
-import { useEffect, useMemo, useState, type SyntheticEvent } from 'react';
+import { Fragment, useEffect, useMemo, useState, type SyntheticEvent } from 'react';
 import { ErrorLine, Loading, StatusLabel } from '../components/ui';
 import { Combo } from '../components/Combo';
 import { useT } from '../lib/i18n';
@@ -430,8 +430,11 @@ export function CommandPoliciesPage() {
                   </td>
                   <td className="cmd">
                     <span className="d">{t(`cpol.match.${p.match}`)}</span>{' '}
-                    {p.patterns.slice(0, 3).map((x) => (
-                      <code key={x}>{x}</code>
+                    {p.patterns.slice(0, 3).map((x, i) => (
+                      <Fragment key={x}>
+                        {i > 0 && ', '}
+                        <code>{x}</code>
+                      </Fragment>
                     ))}
                     {p.patterns.length > 3 && <span className="d"> +{p.patterns.length - 3}</span>}
                     {p.protocols.length > 0 && <div className="f">{p.protocols.join(' ')}</div>}

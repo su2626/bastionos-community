@@ -3,6 +3,7 @@
 
 import { MutationCache, QueryCache, QueryClient } from '@tanstack/react-query';
 import { ApiError } from './http';
+import { noteSessionEnded } from './session';
 
 /** The application's query client; the tests use the same one. */
 export function createQueryClient(): QueryClient {
@@ -15,8 +16,10 @@ export function createQueryClient(): QueryClient {
   const onError = (err: unknown) => {
     if (!(err instanceof ApiError)) return;
     // A wrong second-factor code is a 401 too, but the session lives on.
-    if (err.status === 401 && err.code !== 'INVALID_CODE') client.setQueryData(['session'], null);
-    else if (err.status === 403 && err.code === 'MFA_REQUIRED') void client.invalidateQueries({ queryKey: ['session'] });
+    if (err.status === 401 && err.code !== 'INVALID_CODE') {
+      noteSessionEnded(client);
+      client.setQueryData(['session'], null);
+    } else if (err.status === 403 && err.code === 'MFA_REQUIRED') void client.invalidateQueries({ queryKey: ['session'] });
   };
   const client: QueryClient = new QueryClient({
     queryCache: new QueryCache({ onError }),

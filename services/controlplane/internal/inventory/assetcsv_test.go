@@ -111,7 +111,7 @@ func TestAssetCSVImportExport(t *testing.T) {
 
 	// Without updates, the existing asset is skipped; a dry run of the
 	// plan changes nothing.
-	plan, err := s.PlanAssetImport(ctx, org.ID, rows, false, nil)
+	plan, err := s.PlanAssetImport(ctx, org.ID, rows, false, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestAssetCSVImportExport(t *testing.T) {
 		}
 		return "", nil
 	}
-	plan, err = s.PlanAssetImport(ctx, org.ID, rows, true, closed)
+	plan, err = s.PlanAssetImport(ctx, org.ID, rows, true, true, closed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestAssetCSVImportExport(t *testing.T) {
 		t.Errorf("closed, kept: %+v", got)
 	}
 
-	plan, err = s.PlanAssetImport(ctx, org.ID, rows, true, nil)
+	plan, err = s.PlanAssetImport(ctx, org.ID, rows, true, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestAssetCSVImportExport(t *testing.T) {
 	}
 
 	// The same file again changes nothing.
-	plan, err = s.PlanAssetImport(ctx, org.ID, rows, true, nil)
+	plan, err = s.PlanAssetImport(ctx, org.ID, rows, true, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func TestAssetCSVImportExport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err = s.PlanAssetImport(ctx, org.ID, back, true, nil)
+	plan, err = s.PlanAssetImport(ctx, org.ID, back, true, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +228,7 @@ func TestAssetCSVImportExport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err = s.PlanAssetImport(ctx, org.ID, rows, true, func(platform string, protocols []Protocol) (string, error) {
+	plan, err = s.PlanAssetImport(ctx, org.ID, rows, true, true, func(platform string, protocols []Protocol) (string, error) {
 		if platform != "" || protocols != nil {
 			return "EDITION_REQUIRED", nil
 		}
@@ -245,7 +245,7 @@ func TestAssetCSVImportExport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err = s.PlanAssetImport(ctx, org.ID, rows, true, nil)
+	plan, err = s.PlanAssetImport(ctx, org.ID, rows, true, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

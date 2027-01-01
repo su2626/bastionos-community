@@ -110,10 +110,11 @@ OpenBao refuses the issue and certificate accounts are refused with
 administrator of one organization cannot sign in to another's databases
 (see [DATABASE-GATEWAY](../features/DATABASE-GATEWAY.md))
 
-To let a full freeze also seal an OpenBao **dedicated to BastionOS**
+To let a full freeze also seal an external OpenBao **dedicated to BastionOS**
 (panic mode, ADR-0047), render the control plane's policy with
 `openbao policy --component controlplane --allow-seal`: it adds `update`
-and `sudo` on `sys/seal`. Never do this on an OpenBao other applications
+and `sudo` on `sys/seal`, and `read` on `sys/ha-status`. The bundled
+OpenBao gives these rights by itself. Never do this on an OpenBao other applications
 use. See [Deployment and HA](../deployment/DEPLOYMENT-AND-HA.md#panic-mode-gateways-cut-off-openbao-sealed).
 
 ## 3. Preflight and startup

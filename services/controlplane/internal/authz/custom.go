@@ -55,7 +55,7 @@ var assignable = []Permission{
 	MembersRead, MembersWrite,
 	GroupsRead, GroupsWrite,
 	RolesRead,
-	AssetsRead, AssetsWrite,
+	AssetsRead, AssetsWrite, AssetsDisable, AssetsDelete, HistoryErase,
 	AccountsRead, AccountsWrite, SecretsWrite, SecretsExport,
 	PoliciesRead, PoliciesWrite,
 	SessionsRead, SessionsTerminate, SessionsMonitor, RecordingsRead, RecordingsExport,
@@ -78,6 +78,9 @@ var implied = map[Permission]Permission{
 	MembersWrite:      MembersRead,
 	GroupsWrite:       GroupsRead,
 	AssetsWrite:       AssetsRead,
+	AssetsDisable:     AssetsRead,
+	AssetsDelete:      AssetsRead,
+	HistoryErase:      AssetsDelete, // erased only with its asset
 	AccountsWrite:     AccountsRead,
 	SecretsWrite:      AccountsRead,
 	SecretsExport:     AccountsRead,

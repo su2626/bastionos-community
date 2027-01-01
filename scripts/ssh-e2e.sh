@@ -109,4 +109,5 @@ export BASTION_E2E_PG_TARGET="pg-target:5432"
 export BASTION_E2E_ADMIN_CMD="docker compose -f $root/deploy/compose/compose.yaml exec -T controlplane service admin set-password"
 
 cd "$root/services/ssh-gateway"
-go test -count=1 -v -run 'TestSSHThroughTheGateway|TestSSHKeyAndMenu|TestPostgreSQLThroughTheGateway' ./e2e/
+# BASTION_E2E_RUN: another selection of tests (scripts/lab-recording-search.sh).
+go test -count=1 -v -run "${BASTION_E2E_RUN:-TestSSHThroughTheGateway|TestSSHKeyAndMenu|TestPostgreSQLThroughTheGateway}" ./e2e/

@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -132,7 +133,8 @@ type Guard struct {
 	hosts    []deniedHost
 	file     *denyFile
 
-	mu sync.Mutex
+	mu      sync.Mutex
+	learned []deniedHost // SetLearned
 }
 
 type deniedPrefix struct {
@@ -155,6 +157,8 @@ type deniedHost struct {
 	// never holds other connections back: a service that does not run
 	// has no address to refuse.
 	optional bool
+	// fixed: an IP address, not a name to resolve.
+	fixed bool
 }
 
 // refresh is how long the addresses of the denied host names are kept.
@@ -238,6 +242,50 @@ func (g *Guard) DenyIfPresent(entry, what string) error {
 	return nil
 }
 
+// SetLearned replaces the destinations learnt while the gateway runs (the
+// recordings' storage chosen in the console, ADR-0166): URLs, host:port
+// pairs, hosts or IP addresses. They are refused like those of
+// DenyIfPresent: a name that does not resolve holds no connection back.
+func (g *Guard) SetLearned(what string, entries ...string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	next := []deniedHost{}
+	for _, e := range entries {
+		host := strings.ToLower(strings.TrimSuffix(hostOf(strings.TrimSpace(e)), "."))
+		if host == "" {
+			continue
+		}
+		h := deniedHost{name: host, what: what, optional: true, known: true}
+		if ip, err := netip.ParseAddr(host); err == nil {
+			// Never resolved: its address is known.
+			h.ips, h.fixed = []netip.Addr{ip.WithZone("").Unmap()}, true
+		} else if i := slices.IndexFunc(g.learned, func(o deniedHost) bool { return o.name == host }); i >= 0 {
+			h = g.learned[i] // with the addresses it resolved to
+		}
+		next = append(next, h)
+	}
+	g.learned = next
+}
+
+// SetLearned replaces what the installed guard learnt.
+func SetLearned(what string, entries ...string) {
+	if g := installed.Load(); g != nil {
+		g.SetLearned(what, entries...)
+	}
+}
+
+// named lists the denied host names, the learnt ones included (g.mu held).
+func (g *Guard) named() []*deniedHost {
+	out := make([]*deniedHost, 0, len(g.hosts)+len(g.learned))
+	for i := range g.hosts {
+		out = append(out, &g.hosts[i])
+	}
+	for i := range g.learned {
+		out = append(out, &g.learned[i])
+	}
+	return out
+}
+
 func unmappedBits(p netip.Prefix) int {
 	if p.Addr().Is4In6() && p.Bits() >= 96 {
 		return p.Bits() - 96
@@ -303,9 +351,11 @@ func (g *Guard) resolve() {
 		ips []netip.Addr
 		err error
 	}
-	var due []int
-	for i := range g.hosts {
-		h := &g.hosts[i]
+	var due []*deniedHost
+	for _, h := range g.named() {
+		if h.fixed {
+			continue
+		}
 		wait := refresh
 		if !h.known {
 			wait = retry
@@ -313,16 +363,16 @@ func (g *Guard) resolve() {
 		if !h.tried.IsZero() && time.Since(h.tried) < wait {
 			continue
 		}
-		due = append(due, i)
+		due = append(due, h)
 	}
 	// The names are resolved together: each lookup has its own deadline,
 	// and a resolver that does not answer costs one deadline, not one per
 	// name.
 	answers := make([]answer, len(due))
 	var wg sync.WaitGroup
-	for k, i := range due {
-		name := g.hosts[i].name
-		if g.hosts[i].optional {
+	for k, h := range due {
+		name := h.name
+		if h.optional {
 			name += "."
 		}
 		wg.Add(1)
@@ -336,8 +386,7 @@ func (g *Guard) resolve() {
 	}
 	wg.Wait()
 	now := time.Now()
-	for k, i := range due {
-		h := &g.hosts[i]
+	for k, h := range due {
 		ips, err := answers[k].ips, answers[k].err
 		h.tried = now
 		var dns *net.DNSError
@@ -394,7 +443,7 @@ func (g *Guard) CheckIP(ip netip.Addr) error {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for _, h := range g.hosts {
+	for _, h := range g.named() {
 		for _, x := range h.ips {
 			if x == ip {
 				return &DeniedError{Address: ip.String(), Why: h.what + " (" + h.name + ")"}
@@ -415,8 +464,16 @@ func (g *Guard) Check(host string) error {
 	if isLocalhost(host) && !g.AllowLoopback {
 		return &DeniedError{Address: host, Why: "a name of the loopback"}
 	}
-	if what, ok := g.names[strings.ToLower(strings.TrimSuffix(host, "."))]; ok {
+	name := strings.ToLower(strings.TrimSuffix(host, "."))
+	if what, ok := g.names[name]; ok {
 		return &DeniedError{Address: host, Why: what}
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, h := range g.learned {
+		if h.name == name {
+			return &DeniedError{Address: host, Why: h.what}
+		}
 	}
 	return nil
 }

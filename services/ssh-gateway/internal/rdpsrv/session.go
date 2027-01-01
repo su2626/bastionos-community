@@ -153,7 +153,7 @@ func (c *Conn) License() error {
 	o.u16(secLicensePkt)
 	o.u16(0)
 	o.u8(0xff)  // ERROR_ALERT
-	o.u8(0x83)  // PREAMBLE_VERSION_3_0, EXTENDED_ERROR_MSG_SUPPORTED
+	o.u8(0x03)  // PREAMBLE_VERSION_3_0 alone: mstsc crashes on a server's EXTENDED_ERROR_MSG_SUPPORTED
 	o.u16(16)   // wMsgSize
 	o.u32(0x07) // STATUS_VALID_CLIENT
 	o.u32(0x02) // ST_NO_TRANSITION

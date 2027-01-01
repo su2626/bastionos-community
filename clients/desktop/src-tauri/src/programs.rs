@@ -113,8 +113,11 @@ pub fn rdp_file(host: &str, port: u16, ticket: &str) -> String {
         "redirectsmartcards:i:0".into(),
         "redirectcomports:i:0".into(),
         "audiomode:i:2".into(),
-        "screen mode id:i:1".into(),
-        "dynamic resolution:i:1".into(),
+        // Full screen, then scaled to the window: the gateway keeps the
+        // size of the start.
+        "screen mode id:i:2".into(),
+        "dynamic resolution:i:0".into(),
+        "smart sizing:i:1".into(),
         String::new(),
     ]
     .join("\r\n")

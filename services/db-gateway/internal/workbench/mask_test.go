@@ -228,7 +228,14 @@ GRANT SELECT ON ALL TABLES IN SCHEMA %[3]s TO %[1]s;`, role, password, schema));
 		_ = c.Close(ctx)
 		t.Fatal("a database client opened a masked connection")
 	}
-	if ended, _ := cp2.snapshot(); ended["conn-1"] != dbcore.ReasonMaskedWorkbenchOnly {
-		t.Fatalf("ended: %v", ended)
+	// The client is told of the refusal before the end is recorded.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		ended, _ := cp2.snapshot()
+		if ended["conn-1"] == dbcore.ReasonMaskedWorkbenchOnly {
+			break
+		}
+		if ended["conn-1"] != "" || time.Now().After(deadline) {
+			t.Fatalf("ended: %v", ended)
+		}
 	}
 }

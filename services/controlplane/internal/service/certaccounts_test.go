@@ -360,7 +360,7 @@ func TestDatabaseAuthorities(t *testing.T) {
 
 	// It goes with the asset.
 	expect(t, alice.do(http.MethodPost, ca, ""), http.StatusOK, "")
-	expect(t, alice.do(http.MethodDelete, base+"/assets/"+pg.String(), ""), http.StatusNoContent, "")
+	a.removeAsset(alice, acme.ID, pg)
 	if _, ok := issuer.issuers[openbao.AssetIssuer(pg.String())]; ok {
 		t.Fatal("the authority outlived its asset")
 	}

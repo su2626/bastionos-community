@@ -55,6 +55,7 @@ import (
 	"github.com/su2626/bastionos/services/controlplane/internal/mfa"
 	"github.com/su2626/bastionos/services/controlplane/internal/panicmode"
 	"github.com/su2626/bastionos/services/controlplane/internal/radius"
+	"github.com/su2626/bastionos/services/controlplane/internal/recstore"
 	"github.com/su2626/bastionos/services/controlplane/internal/scim"
 	"github.com/su2626/bastionos/services/controlplane/internal/signin"
 	"github.com/su2626/bastionos/services/controlplane/internal/smsalert"
@@ -156,6 +157,9 @@ type Server struct {
 	TimeSync *timesync.Store
 	// Mail is the SMTP relay and the e-mail notifications (ADR-0157).
 	Mail *mailnotify.Service
+	// RecordingStorage is the storage of recordings chosen in the console
+	// (ADR-0166); nil without a database.
+	RecordingStorage *recstore.Service
 	// SignIn holds the sign-in rules and their reviews (ADR-0137); nil
 	// without a database.
 	SignIn *signin.Store
@@ -178,6 +182,7 @@ type Server struct {
 	sealMu             sync.Mutex
 	sealAt             time.Time
 	seal               *openbao.SealStatus
+	sealErr            string // last failure of KeepSealed
 	// License is the installation's license (EP-LIC-02).
 	License *licensing.Store
 	// LicenseImported, when set, is called after an import: the daily

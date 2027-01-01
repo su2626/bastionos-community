@@ -36,6 +36,13 @@
   console. It is chosen with the interface theme (`classic`,
   `classic-dark`) rather than a separate preference, so it needs no schema
   change; the pages are shared and only the frame and a stylesheet differ.
+- One look (product owner, 2026-12-30; replaces the two layouts above): the
+  console was "too much". The two layouts are merged into one, dark or
+  light, with a neutral top bar, a menu of 22 entries whose related pages
+  are tabs, symbols for recurring actions and amber kept for what matters.
+  One frame and one stylesheet to maintain. The preference keeps its values
+  and its format: `amber` is dark, `paper` is light, the earlier names read
+  as the closer of the two, so there is no migration.
 
 ## Alternatives considered
 - Next.js: server rendering is unnecessary for an authenticated admin SPA

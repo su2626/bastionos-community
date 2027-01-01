@@ -48,6 +48,7 @@ const (
 	CSVInvalidRow         = "INVALID_ROW"
 	CSVDuplicateName      = "DUPLICATE_NAME"
 	CSVZoneNotAllowed     = "ZONE_NOT_ALLOWED"
+	CSVStatusNotAllowed   = "STATUS_NOT_ALLOWED"
 )
 
 // Actions of a row of an import.
@@ -389,11 +390,13 @@ func (t csvTree) find(path []string) (uuid.UUID, int) {
 // PlanAssetImport works out, without changing anything, what importing
 // rows does: a row whose name no asset carries creates one; otherwise,
 // with update, the asset takes the row's values (an empty cell keeps
-// what it has), or the row is skipped. closed, when set, is asked for
+// what it has), or the row is skipped. status tells whether an existing
+// asset may be disabled or re-enabled (assets:disable): a row that would
+// is refused otherwise. closed, when set, is asked for
 // each row to create or change, with the platform and protocols it sets
 // ("" and nil for those an update keeps): it returns a code when the
 // edition refuses one.
-func (s *Store) PlanAssetImport(ctx context.Context, org uuid.UUID, rows []AssetRow, update bool,
+func (s *Store) PlanAssetImport(ctx context.Context, org uuid.UUID, rows []AssetRow, update, status bool,
 	closed func(platform string, protocols []Protocol) (string, error)) (AssetImportPlan, error) {
 	var plan AssetImportPlan
 	err := s.inOrg(ctx, org, func(tx pgx.Tx) error {
@@ -467,6 +470,9 @@ func (s *Store) PlanAssetImport(ctx context.Context, org uuid.UUID, rows []Asset
 				p.Action = CSVUpdate
 				if len(p.Fields) == 0 {
 					p.Action = CSVUnchanged
+				}
+				if !status && slices.Contains(p.Fields, "status") {
+					p.Action, p.Code = CSVFail, CSVStatusNotAllowed
 				}
 				// A zone is given only to an asset no zone's jump account
 				// is on (checkZoned).
@@ -705,6 +711,8 @@ func (s *Store) ExportAssets(ctx context.Context, org uuid.UUID, f AssetFilter, 
 	filters := map[string]any{}
 	if f.Node != uuid.Nil {
 		filters["node_id"] = f.Node.String()
+	} else if f.Unfiled {
+		filters["node_id"] = uuid.Nil.String()
 	}
 	if f.Zone != uuid.Nil {
 		filters["zone_id"] = f.Zone.String()

@@ -176,3 +176,40 @@ func TestResume(t *testing.T) {
 		t.Fatalf("reports after the restart %+v", reps)
 	}
 }
+
+// storages answers where recordings go, once it is up.
+type storages struct {
+	mu    sync.Mutex
+	asked int
+	to    Uploader
+}
+
+func (s *storages) Current(context.Context) (Uploader, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.asked++; s.asked == 1 {
+		return nil, "", errors.New("the control plane does not answer")
+	}
+	return s.to, "storage-1", nil
+}
+
+// The storage is asked before each attempt, and the report names the one
+// the recording went to (ADR-0166).
+func TestStorageAsked(t *testing.T) {
+	own, chosen := &objects{m: map[string][]byte{}}, &objects{m: map[string][]byte{}}
+	cp := &reporter{}
+	r := newRecorder(t, own, cp)
+	r.Storages = &storages{to: chosen}
+	c, err := r.Begin(t.Context(), "org", "conn", 1, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Output([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	c.Finish()
+	reps := cp.all()
+	if len(reps) != 1 || reps[0].Failed || reps[0].StorageID != "storage-1" || len(own.m) != 0 || len(chosen.m) != 1 {
+		t.Fatalf("reports %+v, own %d, chosen %d", reps, len(own.m), len(chosen.m))
+	}
+}

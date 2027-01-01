@@ -44,6 +44,9 @@ func idOrNil(id *uuid.UUID) uuid.UUID {
 	return *id
 }
 
+// isNilID tells the nil UUID given, "no node" as in a patch, from none given.
+func isNilID(id *uuid.UUID) bool { return id != nil && *id == uuid.Nil }
+
 func nilIfZero(id uuid.UUID) *uuid.UUID {
 	if id == uuid.Nil {
 		return nil
@@ -255,7 +258,9 @@ func (s *Server) ListNodes(ctx context.Context, req apigen.ListNodesRequestObjec
 	}
 	out := apigen.NodePage{Items: []apigen.Node{}}
 	for _, n := range nodes {
-		out.Items = append(out.Items, toAPINode(n))
+		item := toAPINode(n)
+		item.Assets = &n.Assets
+		out.Items = append(out.Items, item)
 	}
 	if next != "" {
 		out.NextCursor = &next
@@ -366,7 +371,7 @@ func (r rawCreateAsset) VisitCreateAssetResponse(w http.ResponseWriter) error {
 
 // ListAssets implements GET /orgs/{orgId}/assets.
 func (s *Server) ListAssets(ctx context.Context, req apigen.ListAssetsRequestObject) (apigen.ListAssetsResponseObject, error) {
-	_, visible, allowed, err := s.inventoryCaller(ctx, req.OrgId, authz.AssetsRead, false)
+	c, visible, allowed, err := s.inventoryCaller(ctx, req.OrgId, authz.AssetsRead, false)
 	switch {
 	case err != nil:
 		return nil, err
@@ -379,7 +384,7 @@ func (s *Server) ListAssets(ctx context.Context, req apigen.ListAssetsRequestObj
 	if !ok {
 		return apigen.ListAssets400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse: badRequest("Invalid cursor.")}, nil
 	}
-	f := inventory.AssetFilter{Node: idOrNil(req.Params.NodeId), Status: statusFilter(req.Params.Status),
+	f := inventory.AssetFilter{Node: idOrNil(req.Params.NodeId), Unfiled: isNilID(req.Params.NodeId), Status: statusFilter(req.Params.Status),
 		Platform: deref(req.Params.Platform), Search: deref(req.Params.Q), Tags: deref(req.Params.Tag), Zone: idOrNil(req.Params.ZoneId)}
 	assets, next, err := s.Inventory.ListAssets(ctx, req.OrgId, f, p)
 	if errors.Is(err, iam.ErrInvalid) {
@@ -390,6 +395,9 @@ func (s *Server) ListAssets(ctx context.Context, req apigen.ListAssetsRequestObj
 	out := apigen.AssetPage{Items: []apigen.Asset{}}
 	for _, a := range assets {
 		out.Items = append(out.Items, toAPIAsset(a))
+	}
+	if err := s.markPendingDeletions(ctx, req.OrgId, c.user.ID, out.Items); err != nil {
+		return nil, err
 	}
 	if next != "" {
 		out.NextCursor = &next
@@ -449,7 +457,7 @@ func (s *Server) CreateAsset(ctx context.Context, req apigen.CreateAssetRequestO
 
 // GetAsset implements GET /orgs/{orgId}/assets/{assetId}.
 func (s *Server) GetAsset(ctx context.Context, req apigen.GetAssetRequestObject) (apigen.GetAssetResponseObject, error) {
-	_, visible, allowed, err := s.inventoryCaller(ctx, req.OrgId, authz.AssetsRead, false)
+	c, visible, allowed, err := s.inventoryCaller(ctx, req.OrgId, authz.AssetsRead, false)
 	nf := apigen.GetAsset404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse: notFound()}
 	switch {
 	case err != nil:
@@ -465,12 +473,28 @@ func (s *Server) GetAsset(ctx context.Context, req apigen.GetAssetRequestObject)
 	} else if err != nil {
 		return nil, err
 	}
-	return apigen.GetAsset200JSONResponse(toAPIAsset(a)), nil
+	out := []apigen.Asset{toAPIAsset(a)}
+	if err := s.markPendingDeletions(ctx, req.OrgId, c.user.ID, out); err != nil {
+		return nil, err
+	}
+	return apigen.GetAsset200JSONResponse(out[0]), nil
 }
 
 // UpdateAsset implements PATCH /orgs/{orgId}/assets/{assetId}.
 func (s *Server) UpdateAsset(ctx context.Context, req apigen.UpdateAssetRequestObject) (apigen.UpdateAssetResponseObject, error) {
-	_, visible, allowed, err := s.inventoryCaller(ctx, req.OrgId, authz.AssetsWrite, true)
+	c, visible, writes, err := s.inventoryCaller(ctx, req.OrgId, authz.AssetsWrite, true)
+	// The status has its own right (ADR-0165); the rest needs assets:write.
+	allowed := true
+	if err == nil {
+		rest := *req.Body
+		rest.Status = nil
+		if req.Body.Status != nil {
+			allowed = c.may(authz.AssetsDisable, authz.InstallOrgsWrite)
+		}
+		if req.Body.Status == nil || rest != (apigen.AssetUpdate{}) {
+			allowed = allowed && writes
+		}
+	}
 	nf := apigen.UpdateAsset404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse: notFound()}
 	switch {
 	case err != nil:
@@ -494,8 +518,8 @@ func (s *Server) UpdateAsset(ctx context.Context, req apigen.UpdateAssetRequestO
 		ForgetWebCertificate:       req.Body.ForgetWebCertificate != nil && *req.Body.ForgetWebCertificate,
 		RDPCertificatePin:          req.Body.RdpCertificatePin, RDPCertificateCA: req.Body.RdpCertificateCa,
 		RDPCertificateName: req.Body.RdpCertificateName}
-	if c := req.Body.RdpCertificateCheck; c != nil {
-		v := string(*c)
+	if check := req.Body.RdpCertificateCheck; check != nil {
+		v := string(*check)
 		up.RDPCertificateCheck = &v
 	}
 	if req.Body.Status != nil {
@@ -515,7 +539,11 @@ func (s *Server) UpdateAsset(ctx context.Context, req apigen.UpdateAssetRequestO
 	case err != nil:
 		return nil, err
 	}
-	return apigen.UpdateAsset200JSONResponse(toAPIAsset(a)), nil
+	out := []apigen.Asset{toAPIAsset(a)}
+	if err := s.markPendingDeletions(ctx, req.OrgId, c.user.ID, out); err != nil {
+		return nil, err
+	}
+	return apigen.UpdateAsset200JSONResponse(out[0]), nil
 }
 
 // ListAssetTags implements GET /orgs/{orgId}/asset-tags.
@@ -683,33 +711,31 @@ func (s *Server) UpdateAccount(ctx context.Context, req apigen.UpdateAccountRequ
 	return apigen.UpdateAccount200JSONResponse(toAPIAccount(a)), nil
 }
 
-// DeleteAsset implements DELETE /orgs/{orgId}/assets/{assetId}.
-func (s *Server) DeleteAsset(ctx context.Context, req apigen.DeleteAssetRequestObject) (apigen.DeleteAssetResponseObject, error) {
-	c, visible, allowed, err := s.inventoryCaller(ctx, req.OrgId, authz.AssetsWrite, true)
-	nf := apigen.DeleteAsset404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse: notFound()}
+// GetAssetDeletion implements GET /orgs/{orgId}/assets/{assetId}/deletion.
+func (s *Server) GetAssetDeletion(ctx context.Context, req apigen.GetAssetDeletionRequestObject) (apigen.GetAssetDeletionResponseObject, error) {
+	c, visible, allowed, err := s.inventoryCaller(ctx, req.OrgId, authz.AssetsDelete, true)
+	nf := apigen.GetAssetDeletion404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse: notFound()}
 	switch {
 	case err != nil:
 		return nil, err
 	case !visible:
 		return nf, nil
-	// The asset goes with its accounts and their secrets.
-	case !allowed || !c.may(authz.AccountsWrite, authz.InstallOrgsWrite) || !c.may(authz.SecretsWrite, authz.InstallOrgsWrite):
-		return apigen.DeleteAsset403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: forbidden()}, nil
+	case !allowed:
+		return apigen.GetAssetDeletion403ApplicationProblemPlusJSONResponse{ForbiddenApplicationProblemPlusJSONResponse: forbidden()}, nil
 	}
-	switch err := s.Inventory.DeleteAsset(ctx, s.Vault, req.OrgId, req.AssetId); {
+	d, err := s.Inventory.AssetDeletion(ctx, req.OrgId, req.AssetId)
+	switch {
 	case errors.Is(err, iam.ErrNotFound):
 		return nf, nil
-	case errors.Is(err, inventory.ErrInUse):
-		return apigen.DeleteAsset409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse: conflict("ASSET_IN_USE",
-			"A connection or a policy refers to this asset or one of its accounts; disable it instead")}, nil
-	case errors.Is(err, inventory.ErrVaultUnavailable):
-		s.Log.WarnContext(ctx, "deleting an asset failed on its secrets", "asset", req.AssetId.String(), "error", err)
-		return apigen.DeleteAsset503ApplicationProblemPlusJSONResponse{UnavailableApplicationProblemPlusJSONResponse: secretsUnavailable()}, nil
 	case err != nil:
 		return nil, err
 	}
-	s.dropAuthority(ctx, req.AssetId)
-	return apigen.DeleteAsset204Response{}, nil
+	return apigen.GetAssetDeletion200JSONResponse{
+		Sessions: d.Sessions, OpenSessions: d.OpenSessions, LastSessionAt: d.LastSession,
+		Recordings: d.Recordings, RecordingBytes: d.RecordingBytes, Commands: d.Commands, FileTransfers: d.Transfers,
+		RulesChanged: d.PoliciesChanged, RulesDeleted: d.PoliciesDeleted, JumpZones: d.Zones,
+		MayEraseHistory: c.inOrg.Has(authz.HistoryErase),
+	}, nil
 }
 
 // DeleteAccount implements DELETE /orgs/{orgId}/accounts/{accountId}.

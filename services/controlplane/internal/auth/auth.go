@@ -49,6 +49,11 @@ var (
 	ErrRateLimited        = errors.New("too many attempts")
 )
 
+// ErrPasswordExpired is ErrInvalidCredentials for a user who gave the right
+// password, or one of their SSH keys, but has to change their password in
+// their directory first. They are told: nobody else could learn it.
+var ErrPasswordExpired = fmt.Errorf("%w: the password has to be changed in the directory", ErrInvalidCredentials)
+
 // WaitError is ErrRateLimited for a username held after its failures
 // (Config.BlockAfter): Wait is how long its attempts are still refused,
 // so the answer can say it (Retry-After) instead of a fixed minute.
@@ -211,6 +216,17 @@ type methodRefusal interface {
 	RefusalMethod() string
 }
 
+// expiredRefusal is a refusal of the right password, or key, of a user who
+// has to change their password in the directory first.
+type expiredRefusal interface {
+	PasswordExpired() bool
+}
+
+func passwordExpired(r refusal) bool {
+	e, ok := r.(expiredRefusal)
+	return ok && e.PasswordExpired()
+}
+
 // New returns a service. It computes one hash for timing equalization.
 func New(ctx context.Context, db *store.DB, cfg Config, log *slog.Logger) (*Service, error) {
 	s := &Service{
@@ -266,6 +282,9 @@ type Session struct {
 	// constant); empty without one, and for sessions older than the
 	// column.
 	SecondFactor string
+	// Method is how the first factor was given ("local", "ldap", "oidc",
+	// MethodSSHKey...), kept through the second one.
+	Method string
 	// RelayID is the access relay the session was opened through
 	// (ADR-0043), for its whole life; nil for a session opened inside.
 	RelayID *uuid.UUID
@@ -339,18 +358,33 @@ type credential struct {
 // (Config.BlockAfter) is answered ErrRateLimited at once, even with the
 // right password, so that the wait tells nothing.
 func (s *Service) Login(ctx context.Context, username, password string, c Client) (string, Principal, error) {
-	key := passwordKey(username)
+	// Every way of writing one user's name counts as one.
+	canonical, err := s.iam.CanonicalUsername(ctx, username)
+	if err != nil {
+		return "", Principal{}, err
+	}
+	if canonical == "" {
+		// A Windows form that is nobody's (unknown, or claimed by two
+		// organizations) canonicalizes to nothing. Key its failures by the
+		// typed name, so each counts on its own: a shared key would tell,
+		// through its refusal, which names are real.
+		canonical = iam.FoldUsername(username)
+	}
+	key := passwordKey(canonical)
 	if d, since := s.slow.blocked(key, s.now()); d > 0 {
 		// A password set since the last failure (a reset by an
 		// administrator, or the recovery command run in another
 		// process) ends the wait: no one guessing can set one.
-		_, cred, err := s.lookup(ctx, username)
+		user, cred, err := s.lookup(ctx, username)
 		if err != nil {
 			return "", Principal{}, err
 		}
 		if cred == nil || !cred.changedAt.After(since) {
 			s.log.Warn("login refused: too many failures for this username", "username", truncate(username, 128),
 				"client_address", c.Address, "retry_in", d.Round(time.Second).String())
+			if err := s.auditBlocked(ctx, key, username, user, cred, c); err != nil {
+				return "", Principal{}, err
+			}
 			return "", Principal{}, &WaitError{Wait: d}
 		}
 		s.slow.reset(key)
@@ -365,6 +399,7 @@ func (s *Service) Login(ctx context.Context, username, password string, c Client
 	case err == nil:
 		s.Succeeded(a, 0)
 		s.slow.reset(key)
+	case errors.Is(err, ErrPasswordExpired): // the right one: no guess
 	case errors.Is(err, ErrInvalidCredentials):
 		now := s.now()
 		d := s.slow.fail(key, now, s.cfg.FailureDelay, s.cfg.FailureDelayMax)
@@ -374,6 +409,30 @@ func (s *Service) Login(ctx context.Context, username, password string, c Client
 		}
 	}
 	return cookie, p, err
+}
+
+// reasonBlocked is the reason of the audit event of attempts refused
+// without being checked.
+const reasonBlocked = "too_many_failures"
+
+// auditBlocked records that attempts of username are refused without being
+// checked: once per wait, so that a client that insists cannot fill the
+// audit trail.
+func (s *Service) auditBlocked(ctx context.Context, key, username string, user *iam.User, cred *credential, c Client) error {
+	if !s.slow.tell(key) {
+		return nil
+	}
+	actor := audit.Actor{Type: audit.ActorAnonymous, Display: truncate(username, 128)}
+	if user != nil {
+		actor = audit.UserActor(user.ID, user.Username)
+	}
+	data := map[string]any{"reason": reasonBlocked, "source_ip": c.Address}
+	if cred != nil || user == nil {
+		data["method"] = "local"
+	}
+	return s.writeLogin(ctx, audit.Event{
+		Schema: audit.LoginFailed, Org: store.SystemOrgID, Actor: &actor, Outcome: audit.Failure, Data: relayData(data, c),
+	})
 }
 
 func (s *Service) login(ctx context.Context, username, password string, c Client) (string, Principal, error) {
@@ -457,6 +516,9 @@ func (s *Service) login(ctx context.Context, username, password string, c Client
 			ev.Data["method"] = method
 			if err := s.writeLogin(ctx, ev); err != nil {
 				return "", Principal{}, err
+			}
+			if passwordExpired(r) {
+				return "", Principal{}, ErrPasswordExpired
 			}
 			return "", Principal{}, ErrInvalidCredentials
 		case err != nil:
@@ -607,8 +669,13 @@ func (s *Service) LoginKey(ctx context.Context, user iam.User, extra map[string]
 		var r refusal
 		if errors.As(err, &r) {
 			err := s.Refused(ctx, MethodSSHKey, r.RefusalReason(), &user, "", extra, c)
-			if errors.Is(err, ErrInvalidCredentials) && r.RefusalReason() == sso.RefusedSSOTooOld {
-				err = ErrSSOFirst // what they can do about it; they proved the key
+			// What they can do about it; they proved the key.
+			switch {
+			case !errors.Is(err, ErrInvalidCredentials):
+			case r.RefusalReason() == sso.RefusedSSOTooOld:
+				err = ErrSSOFirst
+			case passwordExpired(r):
+				err = ErrPasswordExpired
 			}
 			return "", Principal{}, err
 		} else if err != nil {
@@ -809,7 +876,7 @@ func (s *Service) openSession(ctx context.Context, u iam.User, changedAt time.Ti
 	mfaAt *time.Time, extra map[string]any, factor string, review *signin.Rule) (string, Session, error) {
 	user := u.ID
 	token, sess, err := s.newSession(user, partial, mfaAt)
-	sess.SecondFactor = factor
+	sess.SecondFactor, sess.Method = factor, method
 	if err != nil {
 		return "", Session{}, err
 	}
@@ -907,10 +974,10 @@ func (s *Service) newSession(user uuid.UUID, partial bool, mfaAt *time.Time) ([]
 func insertSession(ctx context.Context, tx pgx.Tx, sess Session, token []byte, c Client) error {
 	digest := sha256.Sum256(token)
 	_, err := tx.Exec(ctx, `INSERT INTO sessions (id, user_id, token_hash, csrf_token, created_at,
-			last_seen_at, idle_expires_at, expires_at, client_address, user_agent, mfa_at, relay_id, second_factor, sign_in_review_id)
-		VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11, NULLIF($12, ''), $13)`,
+			last_seen_at, idle_expires_at, expires_at, client_address, user_agent, mfa_at, relay_id, second_factor, sign_in_review_id, method)
+		VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11, NULLIF($12, ''), $13, $14)`,
 		sess.ID, sess.UserID, digest[:], sess.CSRFToken, sess.CreatedAt, sess.IdleExpiresAt, sess.ExpiresAt,
-		truncate(c.Address, 64), truncate(c.UserAgent, 512), sess.MFAAt, sess.RelayID, sess.SecondFactor, sess.SignInReview)
+		truncate(c.Address, 64), truncate(c.UserAgent, 512), sess.MFAAt, sess.RelayID, sess.SecondFactor, sess.SignInReview, sess.Method)
 	return err
 }
 
@@ -931,7 +998,7 @@ func (s *Service) CompleteMFA(ctx context.Context, p Principal, c Client, method
 	}
 	// The full session comes through the same relay as the partial one.
 	sess.RelayID = p.Session.RelayID
-	sess.SecondFactor = method
+	sess.SecondFactor, sess.Method = method, p.Session.Method
 	if c.Terminal {
 		sess.SecondFactor = FactorTerminal
 	}
@@ -940,7 +1007,7 @@ func (s *Service) CompleteMFA(ctx context.Context, p Principal, c Client, method
 	}
 	// The sign-in rules decide again now that every factor is given
 	// (ADR-0137): a deny ends the partial session.
-	rule, err := s.signInRule(ctx, p.User, "local", nil, c)
+	rule, err := s.signInRule(ctx, p.User, sess.Method, nil, c)
 	if errors.Is(err, ErrInvalidCredentials) {
 		if lerr := s.Logout(ctx, p.Session); lerr != nil {
 			return "", Principal{}, lerr
@@ -988,7 +1055,7 @@ func (s *Service) CompleteMFA(ctx context.Context, p Principal, c Client, method
 		actor := audit.UserActor(p.User.ID, p.User.Username)
 		return appendLogin(ctx, tx, audit.Event{
 			Schema: audit.LoginSucceeded, Org: store.SystemOrgID, Actor: &actor, SessionID: sess.ID.String(),
-			Outcome: audit.Success, Data: relayData(map[string]any{"method": "local", "second_factor": method,
+			Outcome: audit.Success, Data: relayData(map[string]any{"method": sess.Method, "second_factor": method,
 				"replaces_session": p.Session.ID.String(), "source_ip": c.Address}, c),
 		})
 	})
@@ -1051,7 +1118,7 @@ func (s *Service) SecondFactorFailed(ctx context.Context, p Principal, c Client)
 		actor := audit.UserActor(p.User.ID, p.User.Username)
 		return appendLogin(ctx, tx, audit.Event{
 			Schema: audit.LoginFailed, Org: store.SystemOrgID, Actor: &actor, SessionID: p.Session.ID.String(),
-			Outcome: audit.Failure, Data: map[string]any{"method": "local", "reason": "wrong_code", "source_ip": c.Address},
+			Outcome: audit.Failure, Data: map[string]any{"method": p.Session.Method, "reason": "wrong_code", "source_ip": c.Address},
 		})
 	})
 	if err == nil {
@@ -1132,14 +1199,14 @@ func (s *Service) principal(ctx context.Context, cond string, arg any) (Principa
 		err := tx.QueryRow(ctx, `SELECT s.id, s.user_id, s.csrf_token, s.created_at, s.idle_expires_at, s.expires_at, s.last_seen_at,
 				s.mfa_at, EXISTS (SELECT 1 FROM user_totp t WHERE t.user_id = s.user_id AND t.confirmed_at IS NOT NULL), s.relay_id,
 				CASE WHEN s.relay_id IS NULL THEN bastionos_user_portal_only(s.user_id) ELSE false END,
-				COALESCE(s.second_factor, ''), s.sign_in_review_id,
+				COALESCE(s.second_factor, ''), s.method, s.sign_in_review_id,
 				CASE WHEN r.status = 'pending' AND r.expires_at <= $2 THEN 'expired' ELSE COALESCE(r.status, '') END
 			FROM sessions s JOIN users u ON u.id = s.user_id AND u.status = 'active'
 				LEFT JOIN sign_in_reviews r ON r.id = s.sign_in_review_id
 			WHERE `+cond+` AND s.revoked_at IS NULL AND s.expires_at > $2 AND s.idle_expires_at > $2`, // #nosec G202 -- cond is one of the constant conditions of this file, its value bound as $1
 			arg, now).
 			Scan(&p.Session.ID, &p.Session.UserID, &p.Session.CSRFToken, &p.Session.CreatedAt,
-				&p.Session.IdleExpiresAt, &p.Session.ExpiresAt, &lastSeen, &p.Session.MFAAt, &hasTOTP, &p.Session.RelayID, &portalOnly, &p.Session.SecondFactor,
+				&p.Session.IdleExpiresAt, &p.Session.ExpiresAt, &lastSeen, &p.Session.MFAAt, &hasTOTP, &p.Session.RelayID, &portalOnly, &p.Session.SecondFactor, &p.Session.Method,
 				&p.Session.SignInReview, &p.Session.reviewStatus)
 		if err != nil {
 			return err

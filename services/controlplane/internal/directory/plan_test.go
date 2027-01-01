@@ -125,7 +125,12 @@ func TestPlanDisablesGoneUsersAndEnablesReturningOnes(t *testing.T) {
 	if stayChange == nil || stayChange.DisplayName == nil || *stayChange.DisplayName != "New" || stayChange.Email == nil || *stayChange.Email != "" {
 		t.Errorf("update of the staying user = %+v", stayChange)
 	}
-	if got := codes(p); len(got) != 1 || got[0] != "USERNAME_CHANGED uid=stay" {
+	if stayChange == nil || stayChange.Username == nil || *stayChange.Username != "renamed" || len(p.Conflicts) != 0 {
+		t.Errorf("rename = %+v, conflicts %q", stayChange, codes(p))
+	}
+	// Renamed to a name taken here: reported, not applied.
+	st.TakenUsernames["renamed"] = true
+	if got := codes(MakePlan(snap, st, true, false)); len(got) != 1 || got[0] != "USERNAME_CHANGED uid=stay" {
 		t.Errorf("conflicts = %q", got)
 	}
 }
@@ -194,7 +199,7 @@ func TestGroupNameAndUsername(t *testing.T) {
 	for in, want := range map[string]string{
 		"Domain Admins":      "Domain Admins",
 		"  _ops/prod  ":      "ops-prod",
-		"équipe réseau":      "-quipe r-seau"[1:],
+		"équipe réseau":      "equipe reseau",
 		"***":                "",
 		"SG-Linux.Servers_1": "SG-Linux.Servers_1",
 	} {
@@ -202,7 +207,7 @@ func TestGroupNameAndUsername(t *testing.T) {
 			t.Errorf("GroupName(%q) = %q, want %q", in, got, want)
 		}
 	}
-	for in, want := range map[string]string{"JDoe": "jdoe", "j.doe@corp": "j.doe@corp", "has space": "", "": "", "-x": ""} {
+	for in, want := range map[string]string{"JDoe": "jdoe", "j.doe@corp": "j.doe@corp", "Hélène": "helene", "has space": "", "": "", "-x": ""} {
 		if got := Username(in); got != want {
 			t.Errorf("Username(%q) = %q, want %q", in, got, want)
 		}

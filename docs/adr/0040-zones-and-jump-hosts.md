@@ -76,7 +76,8 @@ command records and the recording, and command policies can refuse it.
   - A zone that has assets (`409 ZONE_NOT_EMPTY`).
   - An account that a zone or a past connection uses as its jump, nor
     its asset (`ASSET_IN_USE`, `ACCOUNT_IN_USE`), as for any account
-    with history.
+    with history. Since [ADR-0164](0164-deleting-an-asset-and-its-history.md)
+    the asset can go once no zone uses it (`ASSET_IS_JUMP_HOST`).
 - **API and console.**
   - The API adds `/orgs/{orgId}/zones` (searchable, paginated) and
     `zone_id` on assets, with a filter on the asset list. Zones need the

@@ -6,74 +6,74 @@ appearance settings.
 
 ## 1. Design
 
-The console follows the "Mix 1 · console instrumentée" mockup validated by
-the product owner: everything in IBM Plex Mono (self-hosted from
-`@fontsource/ibm-plex-mono`, OFL; no font CDN on premises), an accent
-colour used for the status line, selections and primary actions,
-counters ("gauges") and character meters, rules instead of cards, and
-keyboard shortcuts shown at the bottom of each screen.
+The console has **one look, dark or light** (product owner, 2026-12-30:
+"plus sobre"; the *Console* and *Classic* layouts of 2026-11-18 are merged
+into it). Everything is in IBM Plex Mono (self-hosted from
+`@fontsource/ibm-plex-mono`, OFL; no font CDN on premises), 13 px on lines
+of 20 px, rules instead of cards.
 
-- **Status line**: product, current organization (a selector when the
-  caller can see several), user, clock, sign-out.
-- **Rail**: the navigation of §1.1 as three-letter codes. Nothing is
-  shown that does not work yet: replays are reached from a session.
-- **User portal**: greeting, quick connect (`account@asset`, opens the web
-  terminal, §8), organizations, session. It uses the same frame as the
-  other screens (status line and rail).
+- **Amber is rare**: the open tab, the main action of a page and the
+  counts that wait for someone. The top bar and the menu are neutral.
+- **Symbols rather than words** for the actions that come back on every
+  page (`components/Icon.tsx`, `IconBtn`): one set of 24 px outlines, each
+  with its name as accessible name and tooltip.
+- **State is a dot**: green for active or connected, red for disabled or
+  refused, with its name for screen readers (`StateDot`).
+- **Categories fold**: menu sections, folders of assets and the tree of
+  the terminal; what is folded stays folded in this browser.
+- Little text: an explanation is at most a small (i) to open.
+
+The frame is a **top bar** (product, fold button, spaces, search, current
+organization, user) and a **menu** of the open space. The menu of the user
+holds the settings, dark or light, the keyboard shortcuts and sign-out.
 
 ### 1.1 Navigation by spaces
 
-Product owner, 2026-11-19: the menu was poorly organised; it must fold
-away, and may borrow the split into views of common bastion consoles
-(organization only, not their look). The menu is split into **spaces**,
-each with its own sections, and a selector goes from one to the other:
+The menu is split into **spaces**, chosen in the top bar:
 
-| Space | Code | Sections and pages |
-| --- | --- | --- |
-| Espace de travail / Workspace | `TRV` | *Se connecter*: my access (`/`), web terminal (new tab), databases; *Outils*: ad hoc commands, shared sessions |
-| Console | `CON` | dashboard; *Ressources*: assets, accounts; *Identités*: users, groups, directories, identity providers; *Contrôle d'accès*: access and command policies; *Système*: licence |
-| Audit | `AUD` | *Activité*: sessions, audit log |
+| Space | Entries |
+| --- | --- |
+| Travail / Work | my access (`/`), web terminal (new tab), to approve, ad hoc commands, shared sessions |
+| Console | dashboard; *Ressources*: assets, accounts, network, discovery; *Personnes*: users, sign-in; *Accès*: rules, approval workflows, compliance; *Installation*: system, panic mode |
+| Audit | overview, sessions, log, detections, audit export |
 
-Settings and the fold switch sit at the foot of every space. There is no
-PAM space yet: it would only hold the accounts page; it can come with
-rotation and discovery (P4).
-
-One model (`web/src/lib/nav.ts`) feeds both layouts, the classic
-breadcrumb and the keys. In the console layout the selector is a row of
-space codes on top of the rail (the open one in reverse video); in the
-classic layout it is a button on top of the side menu that lists the
-spaces with a short description and their key.
+Pages of one subject share one entry and are **tabs** at the top of the
+page (rules: access, commands, masking, clipboard), so 22 entries lead to
+every page. One model (`web/src/lib/nav.ts`) feeds the menu, the tabs, the
+palette and the keys.
 
 Acceptance criteria:
 
 - A page, entry or space shows only when the caller may open it: without
   `assets:read` (or the installation equivalent) only the workspace shows,
-  without a selector; the audit space needs `sessions:read` or
-  `audit:read`. Routes keep their own guards; the server checks every
-  request.
+  without a choice of spaces; the audit space needs `sessions:read` or
+  `audit:read`. An entry opens the first of its tabs the caller may see,
+  and one page alone shows no tabs. Routes keep their own guards; the
+  server checks every request.
 - The open space follows the page (`/admin/sessions…` and `/admin/audit`
-  are Audit, other `/admin…` pages Console, the rest Workspace). Settings
+  are Audit, other `/admin…` pages Console, the rest Work). Settings
   belong to every space: the last space opened stays.
 - Choosing a space opens its first page (never the terminal tab).
-- Folded, the console rail keeps the codes and the classic menu its
-  icons; each entry keeps its name as accessible name and tooltip.
+- Folded, the menu keeps its symbols; each entry keeps its name as
+  accessible name and tooltip.
 - The last space and the folded state are remembered per user, in the
   browser (`localStorage`, key `bastionos.nav.<user id>`); without storage
   the menu opens unfolded on the workspace. They carry no security
   meaning and are not sent to the server.
 - Keys: `g 1`…`g 3` open a space, `g m` folds or unfolds the menu. Single
   keys stay with the pages (`[`/`]` page the asset list).
-- The classic breadcrumb reads space / section / page, with a detail page
-  under its list (*Console / Ressources / Assets / Fiche*).
 
-Screens show only real data from the API. The dashboard counts come from
-`GET /orgs/{orgId}/inventory/summary`; the platform breakdown is computed
-from the first 500 active assets and says so when there are more.
+Screens show only real data from the API.
 
 ## 2. Themes and preferences
 
-Seven interface themes (`amber` default, `slate`, `phosphor`, `paper`,
-`high-contrast`, `classic`, `classic-dark`) and eleven web terminal themes (`bastion` default,
+The interface is **dark** (default) or **light** and follows one preference,
+`ui_theme`: the console writes `amber` for dark and `paper` for light. The
+server still accepts the names of earlier versions, read as the mode they
+were closest to: `classic` as light; `slate`, `phosphor`, `high-contrast`
+and `classic-dark` as dark. Nobody has to choose again after an upgrade.
+
+There are eleven web terminal themes (`bastion` default,
 `amber-phosphor`, `green-phosphor`, `solarized-dark`, `solarized-light`,
 `gruvbox`, `nord`, `dracula`, `tomorrow-night`, `paper`, `high-contrast`),
 plus the language (`auto` follows the browser, `fr`, `en`). Each terminal
@@ -107,76 +107,49 @@ Every colour is a CSS custom property (`web/src/theme.css`); the theme is
 the `data-theme` attribute of `<html>`. Components never use literal
 colours, except the theme previews of the settings screen.
 
-### Two layouts
+### Main pages
 
-The console has two layouts for the same pages, chosen with the theme
-(product owner, 2026-11-18: "une application, deux habillages"):
-
-- **Console** ("Mix 1", the five first themes): amber status line, rail of
-  three-letter codes, IBM Plex Mono, inverse video, character meters.
-- **Classic** (`classic`, light, and `classic-dark`): the console's
-  identity in a conventional frame (product owner, 2026-12-21, v4; amber
-  top bar and Barlow from 2026-11-24, graphite and steel blue before).
-  IBM Plex Mono everywhere, as in the console. A thin amber status bar
-  (product, organization, search, link to the web terminal, theme, clock,
-  name, sign out), a side menu by space and section (§1.1): the spaces as
-  segments in reverse video, each page with its three-letter code and its
-  name, the open one filled in amber, foldable to the codes; it shows only
-  what the caller may open. A breadcrumb above each page, titles in spaced
-  capitals, square corners, 1 px rules, no shadows, panels with an
-  upper-case title strip, dense ruled tables whose head is underlined by a
-  full rule, the selected row in amber, segmented meters, amber main
-  buttons.
-  The user portal and the console share the same frame. The web terminal
-  takes the whole space below the top bar.
-
-A layout switch sits in both top bars (*habillage classique* in the status
-line, *Habillage console* in the classic top bar): it saves the `classic`
-or `amber` theme at once; the other themes stay in Settings → Appearance.
-
-`<html data-skin>` is `console` or `classic`; `web/src/skin-classic.css`
-restyles the shared classes under `.classic`. The layout borrows the
-organization of common bastion consoles (top bar, grouped side menu,
-breadcrumb), not their look or code.
-
-In both layouts the home page is **Mes accès** (`pages/Workspace.tsx`):
-everything the user may open, whatever the protocol, on one page
+**Mes accès** (`pages/Workspace.tsx`) is the home page: everything the
+user may open, whatever the protocol, on one page
 (`GET /orgs/{orgId}/my-access`, evaluated as the gateways would for each
-account and protocol). Each asset is a row with an icon of its kind
-(Linux, Windows, Unix, macOS, network, PostgreSQL, MySQL, MariaDB, SQL
-Server, Oracle, MongoDB, Redis, Kubernetes: `components/AssetIcon.tsx`),
-its name, address and folder, its accounts (the one used last, else the
-first with a shell) and one button per way to open it: **Terminal** and
-**Fichiers** (SSH), **Telnet**, **Bureau RDP** or **Bureau VNC**,
-**Atelier SQL** (the workbench) and **Client natif** (a database token or a kubeconfig, shown
-once). Above the list: recent openings and favourites as tiles (a recent
-reopens in one click, a favourite never opened yet shows its row), a
-search on name, address and tags, and one chip per kind with its count.
-The folder tree narrows the list; the search, kinds and folder are sent
-to the server, which pages by 50, so hundreds of assets never load at
-once. Recents, favourites and the last account of each asset are kept
-per browser. Through an external access portal the list holds only what the web
-terminal opens (SSH, Telnet).
+account and protocol). The assets are listed by folder, each folder
+folding, the favourites first. A row has the symbol of its kind (Linux,
+Windows, Unix, macOS, network, PostgreSQL, MySQL, MariaDB, SQL Server,
+Oracle, MongoDB, Redis, Kubernetes: `components/AssetIcon.tsx`), its name
+and address, its account (a list when there are several; the one used last,
+else the first with a shell) and one symbol per way to open it: terminal,
+files, Telnet, remote desktop, SQL workbench, native client (a database
+token or a kubeconfig, shown once). Above: a search on name, address and
+tags, and one symbol per kind, pressed again to show every kind. A folder
+tree is added beyond 50 assets. The search, kinds and folder are sent to
+the server, which pages by 50, so hundreds of assets never load at once.
+Favourites and the last account of each asset are kept per browser.
+Through an external access portal the list holds only what the web terminal
+opens (SSH, Telnet).
 
 Acceptance criteria: an asset reachable only by RDP, by a database or by
-Kubernetes appears on *Mes accès* with its kind and the matching button;
-an administrator never sees it under *Sans accès pour vous*; the kind
-chips and the search return the server's matches only.
-The classic layout has its own **dashboard** (`pages/ClassicDashboard.tsx`):
-figures (active assets, accounts, sessions online, connections today
-against yesterday, users who connected over the period), connections per
-day over 7 or 30 days with the failed ones apart, recent audit events (in words, see below),
-the sessions online (5 newest), the most used assets and the assets by
-platform, then the control plane's state. The activity comes from
+Kubernetes appears on *Mes accès* with its kind and the matching symbol;
+an administrator never sees it under *Sans accès pour vous*; the kinds
+and the search return the server's matches only.
+
+**Assets** (`pages/Assets.tsx`): the tree of folders, then one line per
+asset: state, kind, name, address, protocols, tags. The two dots above the
+list count the active and the disabled ones and filter on them. A click on
+a row opens its sheet beside the list, a click on the name its page.
+
+The **dashboard** (`pages/Dashboard.tsx`): figures (active assets,
+accounts, connections today against yesterday, users who connected over the
+period), connections per day over 7 or 30 days with the failed ones apart,
+what waits for someone, the sessions online (5 newest) and the control
+plane's state. The activity comes from
 `GET /orgs/{orgId}/connection-activity?days=&tz=`, with days cut in the
 browser's time zone; without `sessions:read` those panels say so and
-nothing is asked. Its **Sessions** page (`pages/ClassicSessions.tsx`)
-puts online and history as tabs of one panel (the online count from the
-activity), a filter on the page shown, user, asset (to the session's
-page), account, origin, start, duration and state per row, replay,
-commands and files as links, and the termination asked in place under
-its row, with its reason; pages go back and forth at the bottom. The
-assets page keeps its shared layout, in the classic styles.
+nothing is asked.
+
+**Sessions** (`pages/Connections.tsx`) puts online and history as tabs of
+one list, with a filter on the page shown; replay, commands and files are
+symbols, and the termination is asked in place under its row, with its
+reason.
 
 ## 3. Front-end structure
 
@@ -229,9 +202,17 @@ whose SSH listens on another port (2222...) is declared in one step. With
 edited (credential type, privileged flag, description; the username is
 fixed). The type is locked while a secret is stored, as the API requires.
 
-"supprimer" asks for a second click. An asset or an account that has
-already been used, or that an access policy names, is refused and the
-console says to disable it instead (`ASSET_IN_USE`, `ACCOUNT_IN_USE`).
+"demander la suppression", on an asset and on its row of *Mes accès*, asks
+for a reason and whether to keep the history, the default, or to erase it.
+Until the decision, the asset shows who asked and when, and nobody can ask
+again; the requester can withdraw it. Who may approve gets "examiner": what
+goes (rules) and what the history holds, what stands in the way (the asset
+still active, a session open, a zone through it), then approve or refuse
+with a comment. "désactiver" needs `assets:disable`. The requests and their
+answers are on *Suppressions d'assets* (`/deletion-requests`)
+([INVENTORY](INVENTORY.md#deleting-an-asset)). "supprimer" on an account
+asks for a second click; an account that has already been used, or that a policy names,
+is refused and the console says to disable it instead (`ACCOUNT_IN_USE`).
 The buttons appear only with the permissions the API asks for
 ([INVENTORY](INVENTORY.md) §3).
 
@@ -268,8 +249,7 @@ dialog is used.
 
 ### Accounts page
 
-"Comptes" (`/admin/accounts`, rail code `CPT`, classic menu under
-Resources) lists every account of the organization next to the folder
+"Comptes" (`/admin/accounts`) lists every account of the organization next to the folder
 tree: a folder narrows the list to its assets and sub-folders, a search
 box filters by asset or account name, and each row says where its secret
 comes from: shared (from a reusable account), own, or none.
@@ -294,8 +274,7 @@ tagged "secret partagé" with a link to it.
 
 ### Directories page
 
-"Annuaires" (`/admin/directories`, rail code `ANN`, classic menu under
-Identities; needs `directories:read` or the installation equivalent)
+"Annuaires" (`/admin/directories`; needs `directories:read` or the installation equivalent)
 configures LDAP and Active Directory synchronization
 ([ADR-0029](../adr/0029-directory-sync.md)). The list on top is short (one
 row per directory: state, kind, address, schedule, last success, last
@@ -329,7 +308,7 @@ minutes, 1, 4 or 24 hours.
 
 ## 5. Access policies
 
-`/admin/policies` (rail `POL`, needs `policies:read` or the installation
+`/admin/policies` (needs `policies:read` or the installation
 equivalent) lists the policies of the organization
 ([ACCESS-POLICIES](ACCESS-POLICIES.md)), with the rule stated above the
 table: a deny wins, no allow means deny, conditions only narrow. Each row
@@ -395,8 +374,9 @@ alerts.
 **À approuver** (`/approvals`, workspace, *Approbations* section) puts
 on one page what waits on the caller: commands held at a terminal,
 connections to an asset or to BastionOS to confirm (time left shown), then
-access requests to approve and access reviews with decisions left. Each
-line is approved in one click; a refusal asks why in a line under it. For
+access requests to approve, asset deletions to examine and access reviews
+with decisions left. Each
+line but a deletion is approved in one click; a refusal asks why in a line under it. For
 who reads sessions, the sessions running now sit beside, each with a link
 to watch it. The menu shows the number waiting (50+ past one page of each
 list), read every 20 s; the full lists and past decisions stay on their
@@ -428,8 +408,7 @@ added to a group, so these screens stay usable with hundreds of each.
 
 ### Command policies
 
-`/admin/command-policies` (rail `CMD`, classic menu Access → Command
-policies; [COMMAND-POLICIES](COMMAND-POLICIES.md)): the policies in the
+`/admin/command-policies` (a tab of the rules; [COMMAND-POLICIES](COMMAND-POLICIES.md)): the policies in the
 order they are tried, searched on the server, with action, match, scope in
 words and protocols; an editor (one pattern per line, the server's reason
 for a refused regular expression shown under the field); and a **test a
@@ -457,7 +436,7 @@ one, or **paste a public key**. It gives the `ssh` command to copy
 
 ## 7. Connections
 
-`/admin/sessions` (rail `SES`, keys `g s`, needs `sessions:read` or the
+`/admin/sessions` (keys `g s`, needs `sessions:read` or the
 installation equivalent) lists the organization's connections
 ([SSH-GATEWAY](SSH-GATEWAY.md) §6): **open** ones by default, refreshed
 every 5 seconds, or the **history**, newest first, a page of 50 at a
@@ -529,11 +508,11 @@ injects `<style>` elements, which the console's Content-Security-Policy
 ## 8. Web terminal
 
 `/terminal` is the terminal space, opened in a new browser tab from the
-menus of both layouts: session tabs on top (shells, files, desktops and
-SQL workbenches alike), recent connections, one tree of every asset the
+menu: session tabs on top (shells, files, desktops and
+SQL workbenches alike), one tree of every asset the
 user may open, whatever the protocol, each with the icon of its kind
-(filed in their nodes), and favourites on the left, the session or asset pane on the
-right, a status line at the bottom, and a connection window (mode,
+(filed in their nodes), the favourites first, on the left, the session or asset pane on
+demand on the right, a status line at the bottom, and a connection window (mode,
 account, built-in or application, connect automatically) on a double
 click ([SSH-WEB-TERMINAL](SSH-WEB-TERMINAL.md)
 §1). `/connect/<account@asset>` opens a shell on the account through the SSH
@@ -561,14 +540,14 @@ own open SSH connections, which can be shared from there.
 
 ## 9. License
 
-`/admin/license` (rail **LIC**, with `installation:license:read`) shows
+`/admin/license` (with `installation:license:read`) shows
 the license status and edition, why premium modules are limited if they
 are, the validity and grace period, the modules, the seats used against
 the license's, a seat overage with the date premium modules would be
-limited, the installation ID and the trust registry version. It says that
+limited and the installation ID. It says that
 the core never depends on the license. With `installation:license:write`
-an administrator imports a license (pasted or chosen as a file, with the
-trust registry when one comes with it; a refusal gives its reason) and
+an administrator imports a license (pasted or chosen as a file, which
+carries its trust registry; a refusal gives its reason) and
 removes it after a confirmation.
 
 ### Assets an administrator cannot open
@@ -590,10 +569,9 @@ open it. None of this grants anything.
 *Console › System › Branding* (`/admin/branding`, `installation:branding:write`):
 display name, logo for light and for dark backgrounds, favicon, accent
 colour, sign-in message, banner (information, warning, critical). The
-accent is previewed live, and a table gives, for each theme, the shade
+accent is previewed live, and a table gives, in dark and in light, the shade
 applied and its contrast ratios (text on the page, text on the accent):
-every text stays at WCAG AA. The branding shows in the status bar or the
-classic top bar, on the sign-in page, in the tab's title and icon. Once the
+every text stays at WCAG AA. The branding shows in the top bar, on the sign-in page, in the tab's title and icon. Once the
 license no longer opens `branding`, the page is read-only and offers only
 "back to BastionOS".
 
@@ -619,8 +597,7 @@ describes it, disables or re-enables it (a disabled group grants nothing),
 adds an active member and removes manual memberships. Access policies
 name these groups as subjects.
 
-The rail shows them as `UTI` and `GRP`; the classic menu groups them under
-*Identités*.
+They are two tabs of the entry *Utilisateurs*.
 
 ### Administrative roles
 
@@ -755,8 +732,7 @@ moment.
 
 - `web/src/App.test.tsx`: sign-in (refused then accepted, portal without
   console link), non-admin kept out of the console, theme applied and
-  saved with the CSRF token, switch to the classic layout and back (side
-  menu by permission, breadcrumb, portal in the same frame),
+  saved with the CSRF token, switch between dark and light,
   `pages/Terminal.test.tsx` "my access" (folder paths, filter, favourite
   card, connect opening the session, recent card, another account), rollback on failure, sign-in page (not a
   restored session) when the session expired while saving, quick
@@ -765,13 +741,11 @@ moment.
   paths built from two pages of nodes, and asset details.
 - `web/src/pages/Identities.test.tsx`: users with their groups, creation
   with an initial password, a short password refused with its reason, a
-  group picked by search in a user's panel, the layout switch of the status line;
-  in the classic layout, a group created and a member added.
+  group picked by search in a user's panel; a group created and a member added.
 - `web/src/pages/Accounts.test.tsx`: a reusable account created, its
   secret sent, then given in the window to a folder (its assets shown as
   picked through it) and to an asset found by name, the picks reviewed
-  and the outcome shown; in the
-  classic layout, every account listed with where its secret comes from.
+  and the outcome shown; every account listed with where its secret comes from.
 - `web/src/pages/Directories.test.tsx`: a directory created with its
   password and the kind's defaults left to the server, tested, previewed
   (conflicts in words) and run; a run stopped by a guard forced after a
@@ -787,12 +761,11 @@ moment.
   they cannot open, with the reason, and the policy editor opens filled
   in; a user who is not an administrator does not, and no asset list is
   asked for.
-- `web/src/pages/ClassicDashboard.test.tsx`: figures, connections per
-  day, sessions online and most used assets, with the browser's time
+- `web/src/pages/Dashboard.test.tsx`: figures, connections per
+  day, sessions online and what waits for someone, with the browser's time
   zone; without `sessions:read` no activity is asked for.
-- `web/src/pages/ClassicSessions.test.tsx`: sessions online with their
-  count, filter, termination with a reason in place, an auditor without
-  the button, history paged.
+- `web/src/components/Nav.test.tsx`: entries, tabs and spaces by
+  permission, sections folded, menu folded to its symbols, keys.
 - `web/src/pages/Policies.test.tsx`: policy list in words, creation from
   the pickers with a taken name shown then accepted, deletion on the
   second click, read-only caller without editor, simulation naming the

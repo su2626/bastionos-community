@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Lefeuvre IT Systems
 
 import { useId, useState, type SyntheticEvent } from 'react';
+import { Choice } from '../components/Panel';
 import { CopyButton, DeleteButton, ErrorLine, Loading } from '../components/ui';
 import {
   LIFETIMES,
@@ -153,20 +154,15 @@ function CreateForm({ onCreated }: { onCreated: (c: ApiTokenCreated) => void }) 
         <span className="d">{t('apitokens.scope')}</span>
         <fieldset className="roles rights" aria-label={t('apitokens.scope')}>
           {choices.map((c) => (
-            <label key={c} className="role-row">
-              <input
-                type="radio"
-                name={`${id}-preset`}
+            <Choice key={c} type="radio" group={`${id}-preset`}
                 value={c}
                 checked={preset === c}
                 onChange={() => {
                   setPreset(c);
                 }}
-              />
-              <b title={[presetHint(c), permsOf(c).filter((p) => p !== 'organization:read').map(permName).join(' · ')].filter(Boolean).join('\n') || undefined}>
-                {presetName(c)}
-              </b>
-            </label>
+              name={presetName(c)}
+              tip={[presetHint(c), permsOf(c).filter((p) => p !== 'organization:read').map(permName).join(' · ')].filter(Boolean).join('\n') || undefined}
+            />
           ))}
         </fieldset>
         {preset === 'custom' &&
@@ -174,9 +170,7 @@ function CreateForm({ onCreated }: { onCreated: (c: ApiTokenCreated) => void }) 
             <fieldset key={g.title} className="roles rights">
               <legend className="d">{t(g.title)}</legend>
               {g.perms.map((p) => (
-                <label key={p} className="role-row">
-                  <input
-                    type="checkbox"
+                <Choice key={p} type="checkbox"
                     checked={picked.has(p)}
                     onChange={(e) => {
                       const on = e.target.checked;
@@ -187,9 +181,9 @@ function CreateForm({ onCreated }: { onCreated: (c: ApiTokenCreated) => void }) 
                         return next;
                       });
                     }}
-                  />
-                  <b title={p}>{permName(p)}</b>
-                </label>
+                  name={permName(p)}
+                  tip={p}
+                />
               ))}
             </fieldset>
           ))}

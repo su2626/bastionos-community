@@ -64,22 +64,14 @@ export function SystemStatus({ after }: { after?: ReactNode } = {}) {
       {checks.length === 0 ? (
         <p className="d">{t('sys.noChecks')}</p>
       ) : (
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">{t('sys.dependency')}</th>
-              <th scope="col">{t('sys.state')}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {checks.map(([name, value]) => (
-              <tr key={name}>
-                <td>{name}</td>
-                <td className={value === 'ok' ? 'go' : 'bad'}>{value}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <ul className="sys-checks" aria-label={t('sys.dependency')}>
+          {checks.map(([name, value]) => (
+            <li key={name}>
+              <span className={`sdot${value === 'ok' ? '' : ' off'}`} aria-hidden="true" />
+              {name} <span className={value === 'ok' ? 'f' : 'bad'}>{value}</span>
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   );

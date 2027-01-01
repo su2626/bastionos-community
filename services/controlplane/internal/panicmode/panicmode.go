@@ -14,6 +14,7 @@ package panicmode
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -274,7 +275,7 @@ func scanInstallation(r pgx.CollectableRow) (Freeze, error) {
 const freezeColumns = `f.id, f.org_id, f.scope, coalesce(f.user_id, '00000000-0000-0000-0000-000000000000'),
 	coalesce(f.asset_id, '00000000-0000-0000-0000-000000000000'), f.reason, f.created_by, f.created_at, f.lifted_at, f.lifted_by,
 	coalesce(f.lift_reason, ''), coalesce(u.username, ''), coalesce(a.name, ''), coalesce(cb.username, ''), coalesce(lb.username, '')
-	FROM panic_freezes f LEFT JOIN users u ON u.id = f.user_id LEFT JOIN assets a ON a.org_id = f.org_id AND a.id = f.asset_id
+	FROM panic_freezes f LEFT JOIN users u ON u.id = f.user_id LEFT JOIN history_assets a ON a.org_id = f.org_id AND a.id = f.asset_id
 	LEFT JOIN users cb ON cb.id = f.created_by LEFT JOIN users lb ON lb.id = f.lifted_by`
 
 func scanFreeze(r pgx.CollectableRow) (Freeze, error) {
@@ -608,16 +609,18 @@ func (s *Store) FreezeInstallation(ctx context.Context, reason string, by Actor,
 	if err = mapError(err); err != nil {
 		return Freeze{}, err
 	}
+	// Started before anything else: once sealed, no secret can be read, even
+	// by a control plane that would answer "allowed". It takes seconds, in
+	// which the gateways' heartbeats end the connections: these are marked
+	// meanwhile, or they would be neither counted nor recorded as ended by
+	// the freeze.
+	sealed := make(chan error, 1)
 	if seal != nil {
-		// Before anything else: from now on no secret can be read, even by
-		// a control plane that would answer "allowed".
-		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-		if err := seal(sctx); err != nil {
-			f.OpenBao, f.OpenBaoError = "seal_failed", err.Error()
-		} else {
-			f.OpenBao = "sealed"
-		}
-		cancel()
+		go func() {
+			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			defer cancel()
+			sealed <- seal(sctx)
+		}()
 	}
 	var orgs []uuid.UUID
 	err = s.db.InSystem(ctx, func(tx pgx.Tx) error {
@@ -639,6 +642,13 @@ func (s *Store) FreezeInstallation(ctx context.Context, reason string, by Actor,
 		})
 		if err != nil && firstErr == nil {
 			firstErr = err
+		}
+	}
+	if seal != nil {
+		if err := <-sealed; err != nil {
+			f.OpenBao, f.OpenBaoError = "seal_failed", err.Error()
+		} else {
+			f.OpenBao = "sealed"
 		}
 	}
 	err = s.db.InSystem(ctx, func(tx pgx.Tx) error {
@@ -666,6 +676,48 @@ func (s *Store) FreezeInstallation(ctx context.Context, reason string, by Actor,
 		return f, err
 	}
 	return f, firstErr
+}
+
+// SealingFreeze returns the active full freeze when it was asked to seal
+// OpenBao too, uuid.Nil otherwise. The freeze's own audit event, written
+// with it, says so.
+func (s *Store) SealingFreeze(ctx context.Context) (uuid.UUID, error) {
+	var id uuid.UUID
+	err := s.db.InOrg(ctx, store.SystemOrgID, func(tx pgx.Tx) error {
+		f, err := activeInstallation(ctx, tx, false)
+		if err != nil || f == nil {
+			return err
+		}
+		// The event is dated by the clock of audit, a moment after the
+		// freeze.
+		rows, err := tx.Query(ctx, `SELECT envelope FROM audit_events
+			WHERE org_id = $1 AND schema = $2 AND time >= $3::timestamptz - interval '1 minute' ORDER BY seq`,
+			store.SystemOrgID, Frozen, f.CreatedAt)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var raw []byte
+			var ev struct {
+				Target map[string]string `json:"target"`
+				Data   struct {
+					OpenBao string `json:"openbao"`
+				} `json:"data"`
+			}
+			if err := rows.Scan(&raw); err != nil {
+				return err
+			}
+			if err := json.Unmarshal(raw, &ev); err != nil {
+				return err
+			}
+			if ev.Target["freeze_id"] == f.ID.String() && ev.Data.OpenBao == "seal" {
+				id = f.ID
+			}
+		}
+		return rows.Err()
+	})
+	return id, err
 }
 
 // LiftInstallationBreakGlass lifts the full freeze without a quorum: the

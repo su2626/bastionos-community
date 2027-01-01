@@ -27,7 +27,9 @@ The directory holds `postgres.dump`, `postgres-roles.sql`, `openbao.snap`,
 `objects.tar`, `secrets.tar.gpg`, `config.tar.gpg` (the configuration,
 encrypted), `logs/<service>.log.gz`, a `MANIFEST` and `MANIFEST.gpg`, and
 `modules/<db>.dump` for each premium module database (ADR-0117).
-`BASTION_BACKUP_PARTS` chooses the content (ADR-0155).
+`BASTION_BACKUP_PARTS` chooses the content (ADR-0155). There is no
+`objects.tar` when the recordings are in a bucket of your own
+([RECORDING-STORAGE](RECORDING-STORAGE.md#backups)).
 
 **The backup is authenticated with the same passphrase.** `MANIFEST` lists
 the SHA-256 of every file of the backup. `MANIFEST.gpg` is that list

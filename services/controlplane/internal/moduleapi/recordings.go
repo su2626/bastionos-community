@@ -140,8 +140,8 @@ func (h *Handler) recordingSession(w http.ResponseWriter, r *http.Request, c cal
 		return tx.QueryRow(ctx, `SELECT c.user_id, u.username, c.account_id, ac.username, c.asset_id, a.name, c.protocol, c.started_at, c.ended_at
 			FROM connections c
 			JOIN users u ON u.id = c.user_id
-			JOIN accounts ac ON ac.org_id = c.org_id AND ac.id = c.account_id
-			JOIN assets a ON a.org_id = c.org_id AND a.id = c.asset_id
+			JOIN history_accounts ac ON ac.org_id = c.org_id AND ac.id = c.account_id
+			JOIN history_assets a ON a.org_id = c.org_id AND a.id = c.asset_id
 			WHERE c.org_id = $1 AND c.id = $2`, c.org, id).Scan(&s.UserID, &s.Username, &s.AccountID, &s.Account, &s.AssetID, &s.Asset,
 			&s.Protocol, &s.StartedAt, &s.EndedAt)
 	})

@@ -3,6 +3,9 @@
 
 import { useState, type SyntheticEvent } from 'react';
 import { useSearchParams } from 'react-router';
+import { IconBtn } from '../components/Icon';
+import { Info } from '../components/Info';
+import { Panel, PanelFoot, Part } from '../components/Panel';
 import { DeleteButton, ErrorLine, Loading } from '../components/ui';
 import {
   authsOf,
@@ -40,9 +43,8 @@ function ClientCertificate({ d, write }: { d: AuditDestination; write: boolean }
   // Flagged a month before it expires.
   const soon = c ? new Date(c.not_after).getTime() - now < 30 * 24 * 3600 * 1000 : false;
   return (
-    <div className="pad" aria-label={t('aexp.clientCert')}>
-      <p>
-        <b>{t('aexp.clientCert')}</b>{' '}
+    <Part title={t('aexp.clientCert')}>
+      <p className={c ? undefined : 'f'}>
         {c ? (
           <>
             <code>{c.subject}</code> · {t('aexp.clientCert.issuer', { issuer: c.issuer })} ·{' '}
@@ -55,6 +57,7 @@ function ClientCertificate({ d, write }: { d: AuditDestination; write: boolean }
       {(set.error ?? remove.error) && <ErrorLine error={set.error ?? remove.error} />}
       {write && (
         <form
+          className="stack"
           onSubmit={(e) => {
             e.preventDefault();
             if (cert && key) set.mutate({ id: d.id, certificate: cert, key }, { onSuccess: () => { setCert(''); setKey(''); } });
@@ -93,7 +96,7 @@ function ClientCertificate({ d, write }: { d: AuditDestination; write: boolean }
           </p>
         </form>
       )}
-    </div>
+    </Part>
   );
 }
 
@@ -217,14 +220,13 @@ function DestinationForm({ dest, onDone }: { dest?: AuditDestination; onDone: (i
             {(orgs.data?.items ?? []).map((o) => <option key={o.id} value={o.slug}>{o.display_name}</option>)}
           </datalist>
         </div>
-        <span className="d">{t('aexp.categories')}</span>
-        <div role="group" aria-label={t('aexp.categories')}>
+        <span className="d">{t('aexp.categories')} <Info text={t('aexp.categoriesHint')} /></span>
+        <div className="checks" role="group" aria-label={t('aexp.categories')}>
           {CATEGORIES.map((c) => (
-            <label key={c} className="chk">
+            <label key={c} className="check">
               <input type="checkbox" checked={cats.includes(c)} onChange={() => { toggle(c); }} /> {t(`aexp.cat.${c}`)}
             </label>
           ))}
-          <p className="f">{t('aexp.categoriesHint')}</p>
         </div>
         {http && (
           <>
@@ -255,7 +257,7 @@ function DestinationForm({ dest, onDone }: { dest?: AuditDestination; onDone: (i
         <label htmlFor={`${idp}-ca`} className="d">{t('aexp.ca')}</label>
         <textarea id={`${idp}-ca`} className="box" rows={3} spellCheck={false} maxLength={65536} placeholder="-----BEGIN CERTIFICATE-----" value={caPem} onChange={(e) => { setCaPem(e.target.value); }} />
         {!dest && (
-          <label className="full chk">
+          <label className="full check">
             <input type="checkbox" checked={fromStart} onChange={(e) => { setFromStart(e.target.checked); }} /> {t('aexp.fromStart')}
           </label>
         )}
@@ -291,107 +293,100 @@ function DestinationPanel({ d, write, onClose }: { d: AuditDestination; write: b
   const active = d.status === 'active';
   const org = d.source_org_id ? (orgs.data?.items.find((o) => o.id === d.source_org_id)?.display_name ?? d.source_org_id) : t('aexp.allOrgs');
   return (
-    <section className="pn" aria-label={d.name}>
-      <div className="sec">
-        <b>{d.name}</b>
-        <span className="r actions">
-          {write && <button type="button" className="btn" onClick={() => { setEditing(true); }}>{t('common.edit')}</button>}
-          <button type="button" className="btn" onClick={onClose}>{t('common.close')}</button>
-        </span>
-      </div>
-      {error && <ErrorLine error={error} />}
+    <Panel label={d.name} title={d.name} state={<Health d={d} />} acts={write && <IconBtn id="edit" label={t('common.edit')} onClick={() => { setEditing(true); }} />} onClose={onClose}>
+      {error && <Part><ErrorLine error={error} /></Part>}
       {d.failing_since && (
-        <p className="pad bad" role="alert">
+        <p className="part bad" role="alert">
           {t('aexp.failingSince', { at: fmt.dateTime(d.failing_since) })} {d.last_error}
         </p>
       )}
-      <div className="kv">
-        <span>{t('aexp.state')}</span>
-        <span><Health d={d} /></span>
-        <span>{t('aexp.kind')}</span>
-        <span>{t(`aexp.kind.${d.kind}`)}</span>
-        <span>{t('aexp.endpoint')}</span>
-        <span><code>{d.endpoint}</code></span>
-        <span>{t('aexp.org')}</span>
-        <span>{org}</span>
-        <span>{t('aexp.categories')}</span>
-        <span>{d.categories.length ? d.categories.map((c) => t(`aexp.cat.${c}`)).join(', ') : t('aexp.allEvents')}</span>
-        <span>{t('aexp.auth')}</span>
-        <span>
-          {t(`aexp.auth.${d.auth}`)}
-          {d.username ? ` · ${d.username}` : ''}
-          {d.auth !== 'none' && (d.has_secret ? ` · ${t('aexp.secretSet')}` : <span className="bad"> · {t('aexp.secretMissing')}</span>)}
-        </span>
-        {d.tenant && (<><span>{t('aexp.tenant')}</span><span>{d.tenant}</span></>)}
-        {(d.kind === 'elasticsearch' || d.kind === 'opensearch') && (<><span>{t('aexp.index')}</span><span><code>{(d.index || 'bastionos-audit') + '-*'}</code></span></>)}
-        <span>{t('aexp.lastDelivery')}</span>
-        <span>{d.last_delivery_at ? fmt.dateTime(d.last_delivery_at) : '—'}</span>
-        <span>{t('aexp.delivered')}</span>
-        <span>{fmt.number(d.delivered)}</span>
-        <span>{t('aexp.backlog')}</span>
-        <span className={d.backlog > 0 ? 'bad' : ''}>{fmt.number(d.backlog)}</span>
-        <span>{t('aexp.lastError')}</span>
-        <span>{d.last_error ? `${d.last_error_at ? fmt.dateTime(d.last_error_at) : ''} ${d.last_error}` : '—'}</span>
-        <span>{t('aexp.startAt')}</span>
-        <span>{fmt.dateTime(d.start_at)}</span>
-      </div>
+      <Part>
+        <div className="kv">
+          <span>{t('aexp.kind')}</span>
+          <span>{t(`aexp.kind.${d.kind}`)}</span>
+          <span>{t('aexp.endpoint')}</span>
+          <span><code>{d.endpoint}</code></span>
+          <span>{t('aexp.org')}</span>
+          <span>{org}</span>
+          <span>{t('aexp.categories')}</span>
+          <span>{d.categories.length ? d.categories.map((c) => t(`aexp.cat.${c}`)).join(', ') : t('aexp.allEvents')}</span>
+          <span>{t('aexp.auth')}</span>
+          <span>
+            {t(`aexp.auth.${d.auth}`)}
+            {d.username ? ` · ${d.username}` : ''}
+            {d.auth !== 'none' && (d.has_secret ? ` · ${t('aexp.secretSet')}` : <span className="bad"> · {t('aexp.secretMissing')}</span>)}
+          </span>
+          {d.tenant && (<><span>{t('aexp.tenant')}</span><span>{d.tenant}</span></>)}
+          {(d.kind === 'elasticsearch' || d.kind === 'opensearch') && (<><span>{t('aexp.index')}</span><span><code>{(d.index || 'bastionos-audit') + '-*'}</code></span></>)}
+          <span>{t('aexp.lastDelivery')}</span>
+          <span>{d.last_delivery_at ? fmt.dateTime(d.last_delivery_at) : '—'}</span>
+          <span>{t('aexp.delivered')}</span>
+          <span>{fmt.number(d.delivered)}</span>
+          <span>{t('aexp.backlog')}</span>
+          <span className={d.backlog > 0 ? 'bad' : ''}>{fmt.number(d.backlog)}</span>
+          <span>{t('aexp.lastError')}</span>
+          <span>{d.last_error ? `${d.last_error_at ? fmt.dateTime(d.last_error_at) : ''} ${d.last_error}` : '—'}</span>
+          <span>{t('aexp.startAt')}</span>
+          <span>{fmt.dateTime(d.start_at)}</span>
+        </div>
+      </Part>
+      {write && d.auth !== 'none' && (
+        <Part title={t(`aexp.secret.${d.auth}`)}>
+          <form
+            className="inline-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (secret) setSec.mutate({ id: d.id, secret }, { onSuccess: () => { setSecret(''); } });
+            }}
+          >
+            {d.auth === 'creds' ? (
+              <textarea
+                className="box"
+                rows={4}
+                spellCheck={false}
+                aria-label={t('aexp.secret.creds')}
+                placeholder="-----BEGIN NATS USER JWT-----"
+                maxLength={4096}
+                value={secret}
+                onChange={(e) => { setSecret(e.target.value); }}
+              />
+            ) : (
+              <input
+                type="password"
+                className="box"
+                aria-label={t(`aexp.secret.${d.auth}`)}
+                placeholder={t(`aexp.secret.${d.auth}`)}
+                autoComplete="new-password"
+                maxLength={4096}
+                value={secret}
+                onChange={(e) => { setSecret(e.target.value); }}
+              />
+            )}
+            <button type="submit" className="btn" disabled={!secret || setSec.isPending}>{t('aexp.setSecret')}</button>
+          </form>
+        </Part>
+      )}
       <ClientCertificate d={d} write={write} />
       {write && (
-        <div className="pad">
-          {d.auth !== 'none' && (
-            <form
-              className="actions"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (secret) setSec.mutate({ id: d.id, secret }, { onSuccess: () => { setSecret(''); } });
-              }}
-            >
-              {d.auth === 'creds' ? (
-                <textarea
-                  className="box"
-                  rows={4}
-                  spellCheck={false}
-                  aria-label={t('aexp.secret.creds')}
-                  placeholder="-----BEGIN NATS USER JWT-----"
-                  maxLength={4096}
-                  value={secret}
-                  onChange={(e) => { setSecret(e.target.value); }}
-                />
-              ) : (
-                <input
-                  type="password"
-                  className="box"
-                  aria-label={t(`aexp.secret.${d.auth}`)}
-                  placeholder={t(`aexp.secret.${d.auth}`)}
-                  autoComplete="new-password"
-                  maxLength={4096}
-                  value={secret}
-                  onChange={(e) => { setSecret(e.target.value); }}
-                />
-              )}
-              <button type="submit" className="btn" disabled={!secret || setSec.isPending}>{t('aexp.setSecret')}</button>
-            </form>
-          )}
-          <p className="actions">
-            <button type="button" className="btn" disabled={test.isPending} onClick={() => { test.mutate(d.id); }}>{t('aexp.test')}</button>
-            <button
-              type="button"
-              className="btn"
-              disabled={update.isPending}
-              onClick={() => { update.mutate({ id: d.id, body: { status: active ? 'disabled' : 'active' } }); }}
-            >
-              {active ? t('aexp.disable') : t('aexp.enable')}
-            </button>
-            <DeleteButton label={t('common.delete')} confirm={t('aexp.deleteConfirm')} busy={del.isPending} onDelete={() => { del.mutate(d.id, { onSuccess: onClose }); }} />
-          </p>
+        <PanelFoot>
+          <button type="button" className="btn" disabled={test.isPending} onClick={() => { test.mutate(d.id); }}>{t('aexp.test')}</button>
+          <button
+            type="button"
+            className="btn"
+            disabled={update.isPending}
+            onClick={() => { update.mutate({ id: d.id, body: { status: active ? 'disabled' : 'active' } }); }}
+          >
+            {active ? t('aexp.disable') : t('aexp.enable')}
+          </button>
+          <DeleteButton label={t('common.delete')} confirm={t('aexp.deleteConfirm')} busy={del.isPending} onDelete={() => { del.mutate(d.id, { onSuccess: onClose }); }} />
           {test.data && (
             <p role="status" className={test.data.delivered ? 'go' : 'bad'}>
               {test.data.delivered ? t('aexp.testOk') : t('aexp.testFailed', { error: test.data.error ?? '' })}
             </p>
           )}
-        </div>
+        </PanelFoot>
       )}
-    </section>
+    </Panel>
   );
 }
 

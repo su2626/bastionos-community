@@ -211,6 +211,9 @@ fi
 
 objects=false; bao=false
 [ -s "$in/objects.tar" ] && defined seaweedfs && objects=true
+if [ -s "$in/objects.tar" ] && ! $objects; then
+  log "WARNING: this backup holds recordings (objects.tar), but this installation has no bundled object storage: they are not restored. To get them back, restore on an installation with the bundled storage, then run bastionos recordings storage s3"
+fi
 [ -s "$in/openbao.snap" ] && defined openbao && bao=true
 psql() { pgx psql -U bastionos -d bastionos -v ON_ERROR_STOP=1 -q "$@"; }
 status() { "${compose[@]}" exec -T openbao bao status -format=json 2>/dev/null || true; }

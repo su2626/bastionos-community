@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -51,7 +52,7 @@ type State struct {
 	// Memberships are the directory-sourced memberships of linked users.
 	Memberships map[Pair]bool
 	// TakenUsernames are usernames already in use, among those the
-	// snapshot would create.
+	// snapshot would create or rename to.
 	TakenUsernames map[string]bool
 	// GroupNames maps lower-case names of the organization's groups to
 	// their IDs.
@@ -88,6 +89,7 @@ type NewUser struct {
 	Username    string
 	DisplayName string
 	Email       string
+	Principal   string
 }
 
 // UserChange updates a linked user: its profile when DisplayName or Email
@@ -98,6 +100,9 @@ type UserChange struct {
 	DN          string
 	DisplayName *string
 	Email       *string
+	// Username is the new name of a user the directory renamed.
+	Username  *string
+	Principal string
 	// Adopt links a user a deleted directory released, with the flag of
 	// that link.
 	Adopt          bool
@@ -155,7 +160,7 @@ func (p Plan) Counts(snap Snapshot) Counts {
 		Disabled: len(p.Disable), Enabled: len(p.Enable), MembersAdded: len(p.AddMembers),
 		MembersRemoved: len(p.RemoveMembers), Conflicts: len(p.Conflicts)}
 	for _, u := range p.Update {
-		if u.DisplayName != nil || u.Email != nil {
+		if u.DisplayName != nil || u.Email != nil || u.Username != nil {
 			c.Updated++
 		}
 	}
@@ -214,10 +219,11 @@ func cleanEmail(s string) string {
 	return s
 }
 
-// GroupName turns a directory group name into a BastionOS group name, or
+// GroupName turns a directory group name into a BastionOS group name
+// (accents dropped, anything else that has no place in one a dash), or
 // "" when nothing usable is left.
 func GroupName(s string) string {
-	s = badGroupRE.ReplaceAllString(cleanText(s, 256), "-")
+	s = badGroupRE.ReplaceAllString(iam.FoldAccents(cleanText(s, 256)), "-")
 	s = strings.TrimLeft(s, " ._-")
 	if len(s) > 128 {
 		s = s[:128]
@@ -232,8 +238,18 @@ func GroupName(s string) string {
 // Username normalizes a directory username, or returns "" when BastionOS
 // cannot use it.
 func Username(s string) string {
-	s = strings.ToLower(strings.TrimSpace(s))
+	s = iam.FoldUsername(s)
 	if !usernameRE.MatchString(s) {
+		return ""
+	}
+	return s
+}
+
+// Principal normalizes a userPrincipalName like a typed username, or
+// returns "" when it is not one.
+func Principal(s string) string {
+	s = iam.FoldUsername(s)
+	if i := strings.LastIndexByte(s, '@'); i <= 0 || i == len(s)-1 || len(s) > 512 || strings.ContainsFunc(s, unicode.IsControl) {
 		return ""
 	}
 	return s
@@ -287,12 +303,20 @@ func MakePlan(snap Snapshot, st State, createGroups, force bool) Plan {
 				display = username
 			}
 			p.Create = append(p.Create, NewUser{ExternalID: e.ExternalID, DN: e.DN, Username: username,
-				DisplayName: display, Email: cleanEmail(e.Email)})
+				DisplayName: display, Email: cleanEmail(e.Email), Principal: Principal(e.Principal)})
 		} else {
+			ch := UserChange{ExternalID: e.ExternalID, UserID: linked.UserID, DN: e.DN, Adopt: linked.Adopt, DisabledBySync: linked.DisabledBySync,
+				Principal: Principal(e.Principal)}
 			if username != "" && username != linked.Username {
-				conflict(ConflictUsernameChanged, subject)
+				// Renamed in the directory. A name freed by this very run is
+				// taken at the next one.
+				if names[username] || st.TakenUsernames[username] {
+					conflict(ConflictUsernameChanged, subject)
+				} else {
+					names[username] = true
+					ch.Username = &username
+				}
 			}
-			ch := UserChange{ExternalID: e.ExternalID, UserID: linked.UserID, DN: e.DN, Adopt: linked.Adopt, DisabledBySync: linked.DisabledBySync}
 			display := cleanText(e.DisplayName, 200)
 			if display == "" {
 				display = linked.Username

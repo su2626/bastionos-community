@@ -112,7 +112,7 @@ describe('access policies', () => {
     const user = userEvent.setup();
     renderApp('/admin/policies');
     const name = await screen.findByRole('link', { name: 'access-workflow req-1' });
-    expect(within(name.closest('tr') as HTMLElement).getByText('accordée par une demande d’accès')).toBeInTheDocument();
+    expect(within(name.closest('tr') as HTMLElement).getByRole('img', { name: 'accordée par une demande d’accès' })).toBeInTheDocument();
     await user.click(name);
     const view = await screen.findByRole('region', { name: /access-workflow req-1/ });
     expect(within(view).queryByLabelText('nom')).not.toBeInTheDocument();
@@ -320,6 +320,7 @@ describe('access policies', () => {
     ]);
     const user = userEvent.setup();
     renderApp('/admin/policies');
+    await user.click(await screen.findByRole('button', { name: 'simuler un accès' }));
     const sim = await screen.findByRole('form', { name: 'simuler un accès' });
     await choose(user, await within(sim).findByRole('combobox', { name: 'utilisateur' }), 'bob', 'bob (Bob)');
     await choose(user, await within(sim).findByRole('combobox', { name: 'asset' }), 'prd-web-01');
@@ -334,7 +335,8 @@ describe('access policies', () => {
     await waitFor(() => {
       expect(screen.queryByRole('form', { name: 'règle no root at night' })).not.toBeInTheDocument();
     });
-    expect(within(await screen.findByRole('form', { name: 'simuler un accès' })).queryByRole('status')).not.toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: 'simuler un accès' }));
+    expect(within(screen.getByRole('form', { name: 'simuler un accès' })).queryByRole('status')).not.toBeInTheDocument();
   });
 
   it('simulates an access and names the policy that decided', async () => {
@@ -346,6 +348,7 @@ describe('access policies', () => {
     ]);
     const user = userEvent.setup();
     renderApp('/admin/policies');
+    await user.click(await screen.findByRole('button', { name: 'simuler un accès' }));
     const form = await screen.findByRole('form', { name: 'simuler un accès' });
     // Read-only callers get neither the create button nor the editor.
     expect(screen.queryByRole('link', { name: /nouvelle règle/ })).not.toBeInTheDocument();

@@ -4,7 +4,7 @@ Status: mandatory product specification. This entire baseline belongs to Communi
 
 Implemented (ADR-0029): LDAP/LDAPS and Active Directory **synchronization** of users and groups, per organization: TLS required (LDAPS or StartTLS, optional pinned CA), up to four fallback servers tried in order when one cannot be reached (LDAP high availability, below), bind password in OpenBao, paged searches with Active Directory ranged members, users linked by `entryUUID`/`objectGUID`, nested groups, directory memberships kept apart from manual ones, disabled or departed accounts disabled with their sessions revoked, connection test, dry run, manual and scheduled runs with their history, conflicts recorded, mass-disable and empty-answer guards, group mapping, deletion at any time (a directory that ran is retired, its users disabled and taken back if it is added again, ADR-0115). API: `/orgs/{org}/directories` ([API-AND-EVENTS](../architecture/API-AND-EVENTS.md)).
 
-Implemented (ADR-0030): **login of directory users** by LDAP bind. The user is found again by immutable identifier within the scope, checked enabled, then bound with the password given. There is no local hash and no plaintext or empty-password bind, and login fails closed when the directory is disabled or unreachable. Refusals are audited with their reason.
+Implemented (ADR-0030): **login of directory users** by LDAP bind. The user is found again by immutable identifier within the scope, checked enabled, then bound with the password given. There is no local hash and no plaintext or empty-password bind, and login fails closed when the directory is disabled or unreachable. Refusals are audited with their reason. With Active Directory, expired and locked accounts are refused by password and by SSH key, the user is told when their password has to be changed, and the last attempts before the domain's lockout are never used from BastionOS. Connected users are checked with their directory every minute, between two runs.
 
 Implemented (ADR-0031): **OpenID Connect single sign-on**, per organization. Authorization code with PKCE, state, nonce and a browser binding, single-use login rows, ID token signature, issuer, audience and expiry checked, keys fetched again on rotation. Users are linked by `(provider, sub)` and created on first login when allowed (never linked by username or e-mail). Groups come from a claim through a mapping (source `sso`), and the client secret is kept in OpenBao. The second factor is delegated to the provider or asked locally, per provider. Users of a provider have no local password. API: `/auth/sso/*`, `/orgs/{org}/identity-providers`. Configuration: `BASTION_PUBLIC_URL` (the console's address, for the redirect URI; empty turns single sign-on off) and `BASTION_SSO_ALLOW_HTTP_ISSUERS` (demonstration only).
 
@@ -60,6 +60,21 @@ Acceptance criteria: a first server refusing connections and a second one answer
 lead to the third; a refused bind stops there; a stalled first server leaves time for the second
 (`directory/dial_test.go`); the list is stored, read back, changed and emptied, and an invalid one changes
 nothing (`directory/fallback_test.go`).
+
+## A server that DNS does not know
+
+The control plane resolves directory servers with the DNS of its host. When that DNS does not know
+the domain controllers (a separate network, a test domain), give their addresses in `.env` and apply:
+`BASTION_DIRECTORY_HOSTS=dc1.corp.example=192.0.2.10,dc2.corp.example=192.0.2.11`. The directory keeps
+its name in `url`, which its certificate must carry.
+
+## Keycloak and other OpenID Connect providers
+
+Checked with Keycloak 26.8, in OpenID Connect and SAML.
+
+- **A certificate of a private authority.** Put the authority (PEM) on the host, set its path in `.env` as `BASTION_SSO_CA_FILE=/etc/bastionos/sso-ca.crt`, and apply. Helm: a ConfigMap with the key `ca.crt`, named in `controlplane.ssoCAConfigMap`.
+- **A user disabled at the provider.** With the scope `offline_access`, asked by default of new providers, they lose their sessions, tokens and connections within about a minute, and their SSH keys at once. For a provider created before, add `offline_access` to its scopes; each user is covered from their next sign-in. In Keycloak the user needs the realm role `offline_access`, which is in the default roles. SAML does not allow it: disable the user in BastionOS too.
+- **Accents.** `gaëlle` becomes `gaelle`; the display name keeps its accents.
 
 ## SCIM provisioning
 

@@ -1,0 +1,20 @@
+# Everything included (ADR-0146) with an existing reverse proxy in front
+# of the console (BASTION_TLS_MODE=proxy): that proxy may be pointed at the
+# virtual IP. The load balancer (ADR-0147) takes the console's port on it
+# and passes each request to a host whose control plane is ready; without
+# it, the port answered on the host that holds the address, a standby
+# included. The console listens on this host's own address (and on the
+# loopback), which still reaches this host alone.
+services:
+  controlplane:
+    environment:
+      BASTION_HA_BALANCED_PORTS: web=${BASTION_WEB_PORT:-8081},ssh=${BASTION_SSH_PORT:-2222},rdp=${BASTION_RDP_PORT:-3389},postgresql=${BASTION_PG_PORT:-15432},mysql=${BASTION_MYSQL_PORT:-13306},redis=${BASTION_REDIS_PORT:-16379},mongodb=${BASTION_MONGODB_PORT:-17017},kubernetes=${BASTION_KUBERNETES_PORT:-16443},sqlserver=${BASTION_SQLSERVER_PORT:-11433},oracle=${BASTION_ORACLE_PORT:-12484},connector=${BASTION_CONNECTOR_PORT:-8022}
+      # The load balancer adds the address of its own client to
+      # X-Forwarded-For: the full hosts are proxies to pass over, then the
+      # operator's.
+      BASTION_TRUSTED_PROXIES: web,tls,relay-entry,${BASTION_HA_FULL_ADDRESSES:?set BASTION_HA_FULL_ADDRESSES to the full hosts' addresses}${BASTION_TRUSTED_PROXIES:+,${BASTION_TRUSTED_PROXIES}}
+
+  web:
+    ports: !override
+      - "127.0.0.1:${BASTION_WEB_PORT:-8081}:8080"
+      - "${BASTION_HA_ADDRESS}:${BASTION_WEB_PORT:-8081}:8080"

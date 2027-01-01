@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -102,6 +104,22 @@ type TransferItem struct {
 	Outcome   string    `json:"outcome"`
 	StartedAt time.Time `json:"started_at"`
 	EndedAt   time.Time `json:"ended_at"`
+	// Copy is set on both sides of a copy between two file browsers.
+	Copy *TransferCopy `json:"copy,omitempty"`
+}
+
+// TransferCopy ties one side of a copy to the other: the ID both sides
+// report, and the other side's connection and file.
+type TransferCopy struct {
+	ID         string `json:"id"`
+	Connection string `json:"connection_id"`
+	Path       string `json:"path"`
+}
+
+// copyMark says that operations at path are a side of a copy.
+type copyMark struct {
+	path string
+	copy *TransferCopy
 }
 
 // outcomeStarted is the outcome of the report made before a request
@@ -112,6 +130,7 @@ const outcomeStarted = "started"
 type sftpOp struct {
 	typ     byte
 	id      string // of its reports, when op is not ""
+	copy    *TransferCopy
 	op      string // reported operation, "" when the request is not reported
 	path    string
 	target  string
@@ -121,12 +140,14 @@ type sftpOp struct {
 	write   bool  // an open for writing
 	alters  bool  // an open that creates or truncates
 	dir     bool  // an opendir
+	part    bool  // a step of the replacement under way, not reported alone
 	started time.Time
 }
 
 // sftpFile is a handle the target gave.
 type sftpFile struct {
 	id, op      string // the open's reported operation and the ID of its reports
+	copy        *TransferCopy
 	path        string
 	dir         bool
 	read, write bool
@@ -135,6 +156,8 @@ type sftpFile struct {
 	wroteBytes  int64 // bytes the target confirmed written
 	readFailed  bool  // a read failed (other than at the end of the file)
 	writeFailed bool  // a write failed
+	interrupted bool  // the user stopped it before its end
+	part        bool  // opened by a step of the replacement under way
 	started     time.Time
 }
 
@@ -150,6 +173,9 @@ func (s *sftpRelay) transfers(f *sftpFile, outcome string) []TransferItem {
 		if failed && outcome == "ok" {
 			return "failed"
 		}
+		if f.interrupted && outcome == "ok" {
+			return "interrupted"
+		}
 		return outcome
 	}
 	if f.read && (read || !f.write) {
@@ -157,6 +183,9 @@ func (s *sftpRelay) transfers(f *sftpFile, outcome string) []TransferItem {
 	}
 	if f.write && (f.wroteBytes > 0 || f.writeFailed || f.alters || !read) {
 		out = append(out, s.item("upload", f.path, "", f.wroteBytes, or(f.writeFailed), f.started))
+	}
+	for i := range out {
+		out[i].Copy = f.copy
 	}
 	if f.id == "" {
 		return out
@@ -191,7 +220,33 @@ type sftpRelay struct {
 	mu      sync.Mutex
 	pending map[uint32]sftpOp
 	handles map[string]*sftpFile
+	repl    *sftpReplace
+	copies  map[string]copyMark // by operation: "download", "upload"
 	ended   bool
+}
+
+// Copying marks what follows of operation op at path as a side of the copy
+// c, until it is called with nil.
+func (s *sftpRelay) Copying(op, path string, c *TransferCopy) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c == nil {
+		delete(s.copies, op)
+		return
+	}
+	if s.copies == nil {
+		s.copies = map[string]copyMark{}
+	}
+	s.copies[op] = copyMark{path, c}
+}
+
+// copyOf is the copy the operation op at path is a side of, if any (s.mu
+// held).
+func (s *sftpRelay) copyOf(op, path string) *TransferCopy {
+	if m, ok := s.copies[op]; ok && m.path == path {
+		return m.copy
+	}
+	return nil
 }
 
 func newSFTPRelay(g Grant, channel int, report func(TransferItem) error, log *slog.Logger, toClient, toServer io.Writer) *sftpRelay {
@@ -298,13 +353,22 @@ func (s *sftpRelay) item(op, path, target string, bytes int64, outcome string, s
 		TargetPath: target, Bytes: bytes, Outcome: outcome, StartedAt: started.UTC(), EndedAt: time.Now().UTC()}
 }
 
+// denied is the report of a refused operation.
+func (s *sftpRelay) denied(op, path, target string) TransferItem {
+	it := s.item(op, path, target, 0, "denied", time.Now())
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	it.Copy = s.copyOf(op, path)
+	return it
+}
+
 // deny reports a refused operation (when op is not "") and answers it.
 func (s *sftpRelay) deny(id uint32, op, path, target string) error {
 	if op != "" {
 		if target != "" {
 			target = cleanPath(target)
 		}
-		if err := s.report(s.item(op, path, target, 0, "denied", time.Now())); err != nil {
+		if err := s.report(s.denied(op, path, target)); err != nil {
 			return fmt.Errorf("%w: %w", errSFTPAudit, err)
 		}
 	}
@@ -346,11 +410,35 @@ func (s *sftpRelay) FromClient(r io.Reader) error {
 			return err
 		}
 		if forward {
+			if typ == fxpOpen {
+				buf = s.closed(id, buf)
+			}
 			if _, err := s.toServer.Write(buf); err != nil {
 				return err
 			}
 		}
 	}
+}
+
+// closed is the open request pkt, made to create the file with mode 0600
+// when it is the one that keeps a replacement's new content: were it open to
+// others even for a moment, whoever opened it then would read all that is
+// written later. The SFTP client has no way to ask for it.
+func (s *sftpRelay) closed(id uint32, pkt []byte) []byte {
+	s.mu.Lock()
+	part := s.pending[id].part
+	s.mu.Unlock()
+	rd := &reader{b: pkt[9:]} // length, type, id
+	path := rd.str()
+	flags := rd.u32()
+	if !part || rd.bad || flags&fxfExcl == 0 {
+		return pkt
+	}
+	out := slices.Clone(pkt[:9+4+len(path)+4])
+	out = binary.BigEndian.AppendUint32(out, 0x4) // SSH_FILEXFER_ATTR_PERMISSIONS
+	out = binary.BigEndian.AppendUint32(out, 0o600)
+	binary.BigEndian.PutUint32(out, uint32(len(out)-4)) //nolint:gosec // shorter than sftpMaxPacket
+	return out
 }
 
 // check decides one request: forward it (and remember it), or answer it
@@ -477,8 +565,12 @@ func (s *sftpRelay) check(id uint32, typ byte, rd *reader) (bool, error) {
 		s.mu.Unlock()
 		return false, s.writeClient(status(id, fxFailure, "Too many requests"))
 	}
+	if op.op != "" && s.repl.covers(op) {
+		op.op, op.part = "", true
+	}
 	if op.op != "" {
 		op.id = uuid.Must(uuid.NewV7()).String()
+		op.copy = s.copyOf(op.op, op.path)
 	}
 	s.pending[id] = op
 	s.mu.Unlock()
@@ -487,7 +579,7 @@ func (s *sftpRelay) check(id uint32, typ byte, rd *reader) (bool, error) {
 		// cannot be recorded never runs. The channel ends, and End
 		// reports the request as interrupted if it still can.
 		it := s.item(op.op, op.path, cleanTarget(op.target), 0, outcomeStarted, op.started)
-		it.ID = op.id
+		it.ID, it.Copy = op.id, op.copy
 		if err := s.report(it); err != nil {
 			return false, fmt.Errorf("%w: %w", errSFTPAudit, err)
 		}
@@ -565,12 +657,12 @@ func (s *sftpRelay) update(op sftpOp, typ byte, rd *reader) []TransferItem {
 		if typ == fxpHandle {
 			h := rd.str()
 			if !rd.bad {
-				s.handles[h] = &sftpFile{id: op.id, op: op.op, path: op.path, dir: op.dir, read: op.read, write: op.write,
-					alters: op.alters, started: op.started}
+				s.handles[h] = &sftpFile{id: op.id, copy: op.copy, op: op.op, path: op.path, dir: op.dir, read: op.read, write: op.write,
+					alters: op.alters, part: op.part, started: op.started}
 			}
 			return nil
 		}
-		if op.dir {
+		if op.dir || op.op == "" {
 			return nil
 		}
 		return []TransferItem{s.endOf(op, "failed")}
@@ -599,6 +691,10 @@ func (s *sftpRelay) update(op sftpOp, typ byte, rd *reader) []TransferItem {
 		if f == nil || f.dir {
 			return nil
 		}
+		if f.part {
+			s.repl.wrote(f)
+			return nil
+		}
 		outcome := "ok"
 		if typ != fxpStatus || code != fxOK {
 			outcome = "failed"
@@ -619,10 +715,105 @@ func (s *sftpRelay) update(op sftpOp, typ byte, rd *reader) []TransferItem {
 // same ID.
 func (s *sftpRelay) endOf(op sftpOp, outcome string) TransferItem {
 	it := s.item(op.op, op.path, cleanTarget(op.target), 0, outcome, op.started)
+	it.Copy = op.copy
 	if op.id != "" {
 		it.ID = op.id
 	}
 	return it
+}
+
+// Interrupt marks the open files at path as stopped by the user before
+// their end: closing them reports them interrupted, not ok.
+func (s *sftpRelay) Interrupt(path string) {
+	path = cleanPath(path)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, f := range s.handles {
+		if !f.dir && f.path == path {
+			f.interrupted = true
+		}
+	}
+}
+
+// sftpReplace is the replacement of a file by the file browser: several
+// requests to the target (a file beside it, its rights, the renames) that
+// amount to one upload, reported once under the name the user gave.
+type sftpReplace struct {
+	id, path string
+	// real is the file replaced, links followed; names are the paths beside
+	// it that the gateway chose, which nothing else uses.
+	real    string
+	names   []string
+	copy    *TransferCopy
+	bytes   int64
+	started time.Time
+}
+
+// covers reports whether op is a step of the replacement. The browser runs
+// one transfer at a time: an open for writing meanwhile is the
+// replacement's.
+func (r *sftpReplace) covers(op sftpOp) bool {
+	if r == nil {
+		return false
+	}
+	return (op.typ == fxpOpen && op.write) || slices.Contains(r.names, op.path) ||
+		(op.path == r.real && slices.Contains(r.names, op.target))
+}
+
+func (r *sftpReplace) wrote(f *sftpFile) {
+	if r != nil {
+		r.bytes += f.wroteBytes
+	}
+}
+
+// replaced is the report of the end of the replacement, which it forgets
+// (s.mu held).
+func (s *sftpRelay) replaced(outcome string) TransferItem {
+	r := s.repl
+	s.repl = nil
+	it := s.item("upload", r.path, "", r.bytes, outcome, r.started)
+	it.ID, it.Copy = r.id, r.copy
+	return it
+}
+
+// Replace begins the replacement of the file at path, found at real: it is
+// checked and reported as an upload of path, before the target sees any of
+// it. EndReplace ends it.
+func (s *sftpRelay) Replace(path, real string, names ...string) error {
+	if !s.upload {
+		if err := s.report(s.denied("upload", path, "")); err != nil {
+			return fmt.Errorf("%w: %w", errSFTPAudit, err)
+		}
+		return fs.ErrPermission
+	}
+	r := &sftpReplace{id: uuid.Must(uuid.NewV7()).String(), path: path, real: real, names: names, started: time.Now()}
+	s.mu.Lock()
+	r.copy = s.copyOf("upload", path)
+	s.mu.Unlock()
+	it := s.item("upload", path, "", 0, outcomeStarted, r.started)
+	it.ID, it.Copy = r.id, r.copy
+	if err := s.report(it); err != nil {
+		return fmt.Errorf("%w: %w", errSFTPAudit, err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.repl = r
+	return nil
+}
+
+// EndReplace reports how the replacement ended.
+func (s *sftpRelay) EndReplace(outcome string) error {
+	s.mu.Lock()
+	if s.repl == nil {
+		s.mu.Unlock()
+		return nil // the channel ended, and reported it
+	}
+	it := s.replaced(outcome)
+	s.mu.Unlock()
+	if err := s.report(it); err != nil {
+		return fmt.Errorf("%w: %w", errSFTPAudit, err)
+	}
+	return nil
 }
 
 // End reports what the channel ended in the middle of: files still open,
@@ -637,7 +828,9 @@ func (s *sftpRelay) End() {
 	s.ended = true
 	var open []TransferItem
 	for _, f := range s.handles {
-		if !f.dir {
+		if f.part {
+			s.repl.wrote(f)
+		} else if !f.dir {
 			open = append(open, s.transfers(f, "interrupted")...)
 		}
 	}
@@ -645,6 +838,9 @@ func (s *sftpRelay) End() {
 		if op.op != "" {
 			open = append(open, s.endOf(op, "interrupted"))
 		}
+	}
+	if s.repl != nil {
+		open = append(open, s.replaced("interrupted"))
 	}
 	clear(s.handles)
 	clear(s.pending)

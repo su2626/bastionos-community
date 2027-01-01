@@ -3,6 +3,9 @@
 
 import { useRef, useState, type ReactNode, type SyntheticEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
+import { IconBtn } from '../components/Icon';
+import { Info } from '../components/Info';
+import { Panel, PanelFoot, Part } from '../components/Panel';
 import { DeleteButton, ErrorLine, Loading } from '../components/ui';
 import { useKeys } from '../lib/keys';
 import { useT } from '../lib/i18n';
@@ -105,11 +108,7 @@ function Holders({ org, row }: { org: string; row: Row }) {
   const users = new Map((members.data?.items ?? []).map((u) => [u.id, u]));
   const gs = new Map((groups.data?.items ?? []).map((g) => [g.id, g]));
   return (
-    <div className="holders">
-      <div className="sec">
-        <b>{t('roles.holders')}</b>
-        <span className="d">{mine.length}</span>
-      </div>
+    <Part title={t('roles.holders')} count={mine.length}>
       {mine.length === 0 ? (
         <p className="f">{t('roles.noHolder')}</p>
       ) : (
@@ -130,7 +129,7 @@ function Holders({ org, row }: { org: string; row: Row }) {
           })}
         </ul>
       )}
-    </div>
+    </Part>
   );
 }
 
@@ -554,64 +553,37 @@ export function RolesPage() {
                 }}
               />
             ) : (
-              <section className="pn" aria-label={selected.name}>
-                <div className="sec">
-                  <b>{selected.name}</b>
-                  <span className="r actions">
-                    {write && selected.custom && (
-                      <>
-                        <button
-                          type="button"
-                          className="btn"
-                          onClick={() => {
-                            setParams({ r: selected.key, m: 'edit' }, { replace: true });
-                          }}
-                        >
-                          {t('common.edit')}
-                        </button>
-                        <DeleteButton
-                          label={t('common.delete')}
-                          confirm={t('roles.deleteConfirm')}
-                          busy={del.isPending}
-                          onDelete={() => {
-                            del.mutate(selected.custom?.id ?? '', {
-                              onSuccess: () => {
-                                open();
-                              },
-                            });
-                          }}
-                        />
-                      </>
-                    )}
-                    {write && (
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => {
-                          setParams({ r: selected.key, m: 'from' }, { replace: true });
-                        }}
-                      >
-                        {t('roles.startFrom')}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => {
-                        open();
-                      }}
-                    >
-                      {t('common.close')}
-                    </button>
-                  </span>
-                </div>
-                {del.isError && <ErrorLine error={del.error} />}
-                {selected.custom && selected.custom.bindings > 0 && write && <p className="f">{t('roles.inUse')}</p>}
-                {!selected.custom && <p className="f">{t('roles.builtInNote')}</p>}
-                {selected.hint && <p>{selected.hint}</p>}
-                <Rights perms={selected.perms} />
+              <Panel
+                label={selected.name}
+                title={selected.name}
+                acts={
+                  write && selected.custom && <IconBtn id="edit" label={t('common.edit')} onClick={() => { setParams({ r: selected.key, m: 'edit' }, { replace: true }); }} />
+                }
+                onClose={() => { open(); }}
+              >
+                {selected.hint && <Part><p>{selected.hint}</p></Part>}
+                <Part title={t('roles.rights')} count={selected.perms.length} info={selected.custom ? undefined : t('roles.builtInNote')}>
+                  <Rights perms={selected.perms} />
+                </Part>
                 <Holders org={id} row={selected} />
-              </section>
+                {write && (
+                  <PanelFoot>
+                    <button type="button" className="btn" onClick={() => { setParams({ r: selected.key, m: 'from' }, { replace: true }); }}>
+                      {t('roles.startFrom')}
+                    </button>
+                    {selected.custom && (
+                      <DeleteButton
+                        label={t('common.delete')}
+                        confirm={t('roles.deleteConfirm')}
+                        busy={del.isPending}
+                        onDelete={() => { del.mutate(selected.custom?.id ?? '', { onSuccess: () => { open(); } }); }}
+                      />
+                    )}
+                    {selected.custom && selected.custom.bindings > 0 && <Info text={t('roles.inUse')} />}
+                    {del.isError && <ErrorLine error={del.error} />}
+                  </PanelFoot>
+                )}
+              </Panel>
             ))}
         </div>
       )}

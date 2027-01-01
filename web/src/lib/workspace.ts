@@ -65,6 +65,11 @@ export function useFavorites(org: string) {
   return { favs, toggle };
 }
 
+/** The folders of the tree that are shut. */
+export function useClosedNodes(org: string) {
+  return useStored<string[]>(org, 'closed', []);
+}
+
 /** The mode and account a double click opens directly, by asset ID. */
 export function useAutoConnect(org: string) {
   const [auto, set] = useStored<Record<string, { mode: Mode; account: string }>>(org, 'auto', {});

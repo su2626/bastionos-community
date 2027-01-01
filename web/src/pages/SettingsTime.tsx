@@ -60,7 +60,7 @@ function Form({ settings, editable }: { settings: TimeSync; editable: boolean })
       </div>
       <div className="install-choice" role="radiogroup" aria-label={t('time.title')}>
         {MODES.map((m) => (
-          <label key={m}>
+          <label key={m} className="check">
             <input type="radio" name="time-mode" checked={mode === m} disabled={!editable} onChange={() => { pick(m); }} />{' '}
             {t(`time.mode.${m}`)}
           </label>

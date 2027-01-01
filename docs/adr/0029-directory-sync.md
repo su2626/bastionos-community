@@ -33,6 +33,19 @@ hundreds of users and groups.
   (`entryUUID`, `objectGUID` formatted as a GUID) in `directory_users`. A
   new directory user whose username is taken is a recorded conflict, never
   a link. A user belongs to one directory at most.
+- **Names** (amended 2026-12-30). Usernames and group names are ASCII here:
+  accented Latin letters lose their accents ("Hélène" is `helene`, "Équipe
+  réseau" is `Equipe reseau`), as Active Directory itself compares account
+  names. Two entries that then have one name are a conflict. A group already
+  brought in keeps its name. A user renamed in the directory is renamed here
+  at the next run, unless the new name is taken (`USERNAME_CHANGED`); the
+  application cannot write a username otherwise
+  (`bastionos_rename_directory_user`, migration 0113).
+- **Bind account and address** (amended 2026-12-30). With Active Directory,
+  the bind account may be written `user@domain` or `DOMAIN\user`.
+  `BASTION_DIRECTORY_HOSTS` (`name=address`, separated by commas) gives the
+  address of servers that DNS does not know where the control plane runs;
+  the certificate is still checked against the name.
 - **A run is a diff.** It reads the scope (paged searches; Active
   Directory's ranged `member` values followed), loads what BastionOS holds,
   computes a plan (a pure function, unit-tested), and applies it in one
@@ -69,6 +82,22 @@ hundreds of users and groups.
   installation-wide lock as the IAM changes, in the applying transaction.
 - Permissions: `directories:read` (admin, auditor) and `directories:write`
   (admin), or the installation permissions on organizations.
+- **Expired Active Directory accounts** (amended 2026-12-30). An account
+  whose `accountExpires` is past is disabled like one marked disabled, and
+  enabled again by a run once its date is extended. A locked account stays
+  enabled: the lock ends by itself.
+- **Between two runs** (amended 2026-12-30), each control plane asks every
+  active directory, each minute, about the linked users who hold something
+  that works without their password: a session, an API or database token, an
+  open connection. One who left the scope, or is disabled or expired there,
+  is disabled at once, with the same guards as a run. The directory is not
+  contacted when nobody is connected; a directory that fails, or whose scope
+  no longer answers anyone, changes nobody. A run may be hours away, or not
+  scheduled.
+- **Disabling ends API tokens too** (amended 2026-12-30), as when an
+  administrator disables the user (ADR-0141): enabling the user again does
+  not bring them back. Registered SSH keys stay and are refused meanwhile
+  (ADR-0161).
 
 ## Consequences
 

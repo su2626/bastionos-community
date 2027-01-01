@@ -105,6 +105,10 @@ services:
     environment:
       <<: *ha-s3
       BASTION_NODE: ${BASTION_NODE:?set BASTION_NODE to this host's name}
+      # Without postgres, which has no name on this network here: asked of
+      # the site's DNS, a missing answer would refuse every target. It stays
+      # in BASTION_TARGET_DENY_IF_PRESENT, which holds nothing back.
+      BASTION_TARGET_DENY: ${BASTION_TARGET_DENY:-valkey,web,ssh-gateway,db-gateway,web-browser}
       BASTION_TARGET_DENY_FILE: /etc/bastionos-ha/target-deny
     volumes:
       - ha-vip:/etc/bastionos-ha:ro
@@ -113,6 +117,7 @@ services:
     environment:
       <<: *ha-s3
       BASTION_NODE: ${BASTION_NODE:?set BASTION_NODE to this host's name}
+      BASTION_TARGET_DENY: ${BASTION_TARGET_DENY:-valkey,web,ssh-gateway,db-gateway}
       BASTION_TARGET_DENY_FILE: /etc/bastionos-ha/target-deny
     volumes:
       - ha-vip:/etc/bastionos-ha:ro

@@ -81,7 +81,9 @@ draws the desktop on canvases and sends the keys and the mouse.
   recording whose header says `bastion_kind: "guacamole"` and the size in
   pixels: the console replays it with guacamole-common-js's `SessionRecording`.
   A recording that cannot be written ends the desktop (`recording_failed`).
-  Keys typed are not in the recording; guacd draws what they do.
+  Keys typed are not in the recording; guacd draws what they do. The
+  position of the pointer is added (30/12/2026): guacd does not send it to
+  the user who moves it, and a replay kept its pointer in a corner.
 - **Limits, said plainly.** Command policies do not apply to a desktop: it
   has no command lines. A desktop has no live view and cannot be shared yet;
   an administrator ends it by termination like any session. File transfers to

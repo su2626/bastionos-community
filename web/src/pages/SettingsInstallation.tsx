@@ -54,6 +54,7 @@ function Form({
   const next = mode === 'gateway' ? undefined : mode === 'never' ? 0 : seconds;
   const changed = next !== limit || seal !== settings.openbao_seal_allowed;
   // Why sealing cannot be allowed on this installation, if it cannot.
+  const self = settings.openbao_self_unsealing === true;
   const noSeal = !settings.openbao_configured ? t('install.seal.noOpenBao') : (settings.openbao_seal_refusal ?? '');
 
   const submit = (e: SyntheticEvent) => {
@@ -70,7 +71,7 @@ function Form({
       <p className="f">{t('install.lossHint')}</p>
       <div className="install-choice" role="radiogroup" aria-label={t('install.loss')}>
         {(['gateway', 'never', 'custom'] as const).map((m) => (
-          <label key={m}>
+          <label key={m} className="check">
             <input type="radio" name="loss-mode" checked={mode === m} disabled={!editable} onChange={() => { setMode(m); }} />{' '}
             {t(`install.loss.${m}`)}
           </label>
@@ -110,8 +111,8 @@ function Form({
         {t('install.seal.allow')}
       </label>
       {noSeal !== '' && <p className="f">{noSeal}</p>}
-      {seal && noSeal === '' && <p className="callout">{t('install.seal.warning')}</p>}
-      {seal && settings.openbao_seal_permitted === false && <p className="callout bad">{t('install.seal.noRight')}</p>}
+      {seal && noSeal === '' && <p className="callout">{t(self ? 'install.seal.warningSelf' : 'install.seal.warning')}</p>}
+      {seal && settings.openbao_seal_permitted === false && <p className="callout bad">{t(self ? 'install.seal.noRightSelf' : 'install.seal.noRight')}</p>}
 
       {editable ? (
         <div className="install-save">

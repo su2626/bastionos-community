@@ -3,6 +3,8 @@
 
 import { useState, type SyntheticEvent } from 'react';
 import { useSearchParams } from 'react-router';
+import { IconBtn } from '../components/Icon';
+import { Panel, PanelFoot, Part } from '../components/Panel';
 import { DeleteButton, ErrorLine, Loading } from '../components/ui';
 import { useDebounced } from '../lib/debounce';
 import { useDateFormat, useT } from '../lib/i18n';
@@ -141,41 +143,32 @@ function RelayPanel({ org, relay, write, onClose }: { org: string; relay: Relay;
   const error = update.error ?? del.error;
   const active = relay.status === 'active';
   return (
-    <section className="pn" aria-label={relay.name}>
-      <div className="sec">
-        <b>{relay.name}</b>
-        <span className="r actions">
-          {write && <button type="button" className="btn" onClick={() => { setEditing(true); }}>{t('common.edit')}</button>}
-          <button type="button" className="btn" onClick={onClose}>{t('common.close')}</button>
-        </span>
-      </div>
-      {error && <ErrorLine error={error} />}
+    <Panel label={relay.name} title={relay.name} state={<State relay={relay} />} acts={write && <IconBtn id="edit" label={t('common.edit')} onClick={() => { setEditing(true); }} />} onClose={onClose}>
+      {error && <Part><ErrorLine error={error} /></Part>}
       {relay.key_mismatch_at && (
-        <p className="pad bad" role="alert">{t('relays.mismatchHint', { at: fmt.dateTime(relay.key_mismatch_at) })}</p>
+        <p className="part bad" role="alert">{t('relays.mismatchHint', { at: fmt.dateTime(relay.key_mismatch_at) })}</p>
       )}
-      <div className="kv">
-        <span>{t('relays.state')}</span>
-        <span><State relay={relay} /></span>
-        <span>{t('relays.address')}</span>
-        <span><code>{relay.address}</code></span>
-        <span>{t('relays.hostKey')}</span>
-        <span><code>{relay.host_key}</code></span>
-        <span>{t('relays.publicName')}</span>
-        <span>{relay.public_name ? <code>{relay.public_name}</code> : <span className="f">—</span>}</span>
-        {relay.sso_redirect_uri && (
-          <>
-            <span>{t('relays.ssoRedirect')}</span>
-            <span><code>{relay.sso_redirect_uri}</code></span>
-          </>
-        )}
-        <span>{t('relays.connections')}</span>
-        <span>{relay.connections}</span>
-        <span>{t('assets.description')}</span>
-        <span>{relay.description || <span className="f">—</span>}</span>
-        <span>{t('assets.updated')}</span>
-        <span>{fmt.dateTime(relay.updated_at)}</span>
-      </div>
-      <div className="wrap">
+      <Part>
+        <div className="kv">
+          <span>{t('relays.address')}</span>
+          <span><code>{relay.address}</code></span>
+          <span>{t('relays.hostKey')}</span>
+          <span><code>{relay.host_key}</code></span>
+          <span>{t('relays.publicName')}</span>
+          <span>{relay.public_name ? <code>{relay.public_name}</code> : <span className="f">—</span>}</span>
+          {relay.sso_redirect_uri && (
+            <>
+              <span>{t('relays.ssoRedirect')}</span>
+              <span><code>{relay.sso_redirect_uri}</code></span>
+            </>
+          )}
+          <span>{t('assets.description')}</span>
+          <span>{relay.description || <span className="f">—</span>}</span>
+          <span>{t('assets.updated')}</span>
+          <span>{fmt.dateTime(relay.updated_at)}</span>
+        </div>
+      </Part>
+      <Part title={t('relays.links')} count={relay.links.length} info={t('relays.install')}>
         <table aria-label={t('relays.links')}>
           <thead>
             <tr>
@@ -197,24 +190,21 @@ function RelayPanel({ org, relay, write, onClose }: { org: string; relay: Relay;
             ))}
           </tbody>
         </table>
-      </div>
-      <div className="pad">
-        <p className="f">{t('relays.install')}</p>
-        {write && (
-          <p className="actions">
-            <button
-              type="button"
-              className="btn"
-              disabled={update.isPending}
-              onClick={() => { update.mutate({ id: relay.id, body: { status: active ? 'disabled' : 'active' } }); }}
-            >
-              {active ? t('relays.disable') : t('relays.enable')}
-            </button>
-            <DeleteButton label={t('common.delete')} confirm={t('relays.deleteConfirm')} busy={del.isPending} onDelete={() => { del.mutate(relay.id, { onSuccess: onClose }); }} />
-          </p>
-        )}
-      </div>
-    </section>
+      </Part>
+      {write && (
+        <PanelFoot>
+          <button
+            type="button"
+            className="btn"
+            disabled={update.isPending}
+            onClick={() => { update.mutate({ id: relay.id, body: { status: active ? 'disabled' : 'active' } }); }}
+          >
+            {active ? t('relays.disable') : t('relays.enable')}
+          </button>
+          <DeleteButton label={t('common.delete')} confirm={t('relays.deleteConfirm')} busy={del.isPending} onDelete={() => { del.mutate(relay.id, { onSuccess: onClose }); }} />
+        </PanelFoot>
+      )}
+    </Panel>
   );
 }
 

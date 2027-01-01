@@ -21,7 +21,6 @@ beforeEach(() => {
 afterEach(() => {
   localStorage.clear();
   delete document.documentElement.dataset.theme;
-  delete document.documentElement.dataset.skin;
 });
 
 describe('sign-in', () => {
@@ -66,56 +65,86 @@ describe('sign-in', () => {
   });
 });
 
-describe('preferences', () => {
-  it('switches to the classic layout and back', async () => {
+describe('session ended by the server', () => {
+  const ended = 'Votre session a été fermée. Reconnectez-vous ou contactez votre administrateur.';
+
+  it('says so on the sign-in page, then forgets it once signed in again', async () => {
+    let open = true;
     fakeServer([
-      on('GET', '/auth/session', () => ({ status: 200, body: sessionInfo({ preferences: { ui_theme: 'amber', terminal_theme: 'bastion', locale: 'fr', terminal_suggestions: true } }) })),
+      on('GET', '/auth/session', () => (open ? { status: 200, body: sessionInfo() } : unauthorized)),
+      on('POST', '/auth/login', () => {
+        open = true;
+        return { status: 200, body: sessionInfo() };
+      }),
+      on('POST', '/auth/logout', () => ({ status: 204 })),
       orgs,
       adminPerms,
-      on('GET', `/orgs/${ORG.id}/my-targets`, () => ({ status: 200, body: { truncated: false, nodes: [], assets: [] } })),
-      on('PATCH', '/me/preferences', (c) => ({
-        status: 200,
-        body: { ui_theme: 'amber', terminal_theme: 'bastion', locale: 'fr', ...(c.body as object) },
-      })),
+      on('PATCH', '/me/preferences', () => {
+        open = false;
+        return unauthorized;
+      }),
     ]);
     const user = userEvent.setup();
     renderApp('/settings');
-    const ui = await screen.findByRole('radiogroup', { name: 'thème de l’interface' });
-    expect(screen.getByRole('navigation', { name: 'navigation de la console' })).toHaveClass('rail');
-    await user.click(within(ui).getByRole('radio', { name: /classique sombre/ }));
-    await waitFor(() => {
-      expect(document.documentElement.dataset.skin).toBe('classic');
-    });
-    // The side menu shows the open space (the workspace by default) and the settings.
-    const menu = screen.getByRole('navigation', { name: 'navigation de la console' });
-    expect(menu).toHaveClass('cside');
-    expect(within(menu).getAllByRole('link').map((a) => a.querySelector('.lb')?.textContent)).toEqual([
-      'Mes accès',
-      'Terminal web',
-      'Bases de données',
-      'Commandes ad hoc',
-      'Sessions partagées',
-      'À approuver',
-      'Commandes à valider',
-      'Connexions à confirmer',
-      'Paramètres',
+    await user.click(await screen.findByRole('button', { name: /Alice Martin/ }));
+    await user.click(screen.getByRole('button', { name: 'Passer en clair' }));
+    expect(await screen.findByText(ended)).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('identifiant'), 'alice');
+    await user.type(screen.getByLabelText('mot de passe'), 'correct horse');
+    await user.click(screen.getByRole('button', { name: /se connecter/ }));
+    await user.click(await screen.findByRole('button', { name: /Alice Martin/ }));
+    await user.click(screen.getByRole('button', { name: 'déconnexion' }));
+    expect(await screen.findByLabelText('identifiant')).toBeInTheDocument();
+    expect(screen.queryByText(ended)).not.toBeInTheDocument();
+  });
+
+  it('says so when reading the session again finds it closed', async () => {
+    let open = true;
+    fakeServer([
+      on('GET', '/auth/session', () => (open ? { status: 200, body: sessionInfo() } : unauthorized)),
+      orgs,
+      adminPerms,
+      on('PATCH', '/me/preferences', () => {
+        open = false;
+        return { status: 500, body: { type: 'about:blank', title: 'Internal error', status: 500, code: 'INTERNAL' } };
+      }),
     ]);
-    expect(within(menu).getByText('Outils')).toBeInTheDocument();
-    expect(within(menu).getByRole('link', { name: 'Paramètres' })).toHaveAttribute('aria-current', 'page');
-    const crumbs = screen.getByRole('navigation', { name: 'fil d’Ariane' });
-    expect(crumbs.textContent).toBe('Accueil/Paramètres');
-    expect(screen.getByText('Alice Martin')).toBeInTheDocument();
-    // The portal home becomes "Mes accès".
-    await user.click(within(menu).getByRole('link', { name: 'Mes accès' }));
-    expect(await screen.findByRole('heading', { name: 'Mes accès' })).toBeInTheDocument();
-    expect(screen.getByRole('navigation', { name: 'fil d’Ariane' }).textContent).toBe('Espace de travail/Se connecter/Mes accès');
-    // And back to the console layout.
-    await user.click(within(screen.getByRole('navigation', { name: 'navigation de la console' })).getByRole('link', { name: 'Paramètres' }));
-    await user.click(within(await screen.findByRole('radiogroup', { name: 'thème de l’interface' })).getByRole('radio', { name: /ambre/ }));
+    const user = userEvent.setup();
+    renderApp('/settings');
+    await user.click(await screen.findByRole('button', { name: /Alice Martin/ }));
+    await user.click(screen.getByRole('button', { name: 'Passer en clair' }));
+    expect(await screen.findByText(ended)).toBeInTheDocument();
+  });
+
+  it('says nothing to a visitor who was not signed in', async () => {
+    fakeServer([on('GET', '/auth/session', () => unauthorized)]);
+    renderApp('/');
+    expect(await screen.findByLabelText('identifiant')).toBeInTheDocument();
+    expect(screen.queryByText(ended)).not.toBeInTheDocument();
+  });
+});
+
+describe('preferences', () => {
+  it('switches between dark and light from the menu of the user', async () => {
+    const calls = fakeServer([
+      on('GET', '/auth/session', () => ({ status: 200, body: sessionInfo() })),
+      orgs,
+      adminPerms,
+      on('PATCH', '/me/preferences', (c) => ({ status: 200, body: { ui_theme: 'amber', terminal_theme: 'bastion', locale: 'fr', ...(c.body as object) } })),
+    ]);
+    const user = userEvent.setup();
+    renderApp('/settings');
+    await user.click(await screen.findByRole('button', { name: /Alice Martin/ }));
+    await user.click(screen.getByRole('button', { name: 'Passer en clair' }));
     await waitFor(() => {
-      expect(document.documentElement.dataset.skin).toBe('console');
+      expect(document.documentElement.dataset.theme).toBe('light');
     });
-    expect(screen.getByRole('navigation', { name: 'navigation de la console' })).toHaveClass('rail');
+    expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({ ui_theme: 'paper' });
+    await user.click(await screen.findByRole('button', { name: 'Passer en sombre' }));
+    await waitFor(() => {
+      expect(document.documentElement.dataset.theme).toBe('dark');
+    });
   });
 
   it('applies the stored theme and saves a new one with the CSRF token', async () => {
@@ -132,13 +161,13 @@ describe('preferences', () => {
     renderApp('/settings');
     const ui = await screen.findByRole('radiogroup', { name: 'thème de l’interface' });
     await waitFor(() => {
-      expect(document.documentElement.dataset.theme).toBe('slate');
+      expect(document.documentElement.dataset.theme).toBe('dark');
     });
-    expect(within(ui).getByRole('radio', { name: /ardoise/ })).toHaveAttribute('aria-checked', 'true');
+    expect(within(ui).getByRole('radio', { name: /sombre/i })).toHaveAttribute('aria-checked', 'true');
 
-    await user.click(within(ui).getByRole('radio', { name: /papier/ }));
+    await user.click(within(ui).getByRole('radio', { name: /clair/i }));
     await waitFor(() => {
-      expect(document.documentElement.dataset.theme).toBe('paper');
+      expect(document.documentElement.dataset.theme).toBe('light');
     });
     const patch = calls.find((c) => c.method === 'PATCH');
     expect(patch?.body).toEqual({ ui_theme: 'paper' });
@@ -166,13 +195,13 @@ describe('preferences', () => {
     renderApp('/settings');
     const ui = await screen.findByRole('radiogroup', { name: 'thème de l’interface' });
     const term = screen.getByRole('radiogroup', { name: 'thème du terminal' });
-    await user.click(within(ui).getByRole('radio', { name: /papier/ }));
+    await user.click(within(ui).getByRole('radio', { name: /clair/i }));
     await user.click(within(term).getByRole('radio', { name: /dracula/ }));
     await waitFor(() => {
       expect(calls.filter((c) => c.method === 'PATCH')).toHaveLength(2);
     });
     await new Promise((r) => setTimeout(r, 100));
-    expect(document.documentElement.dataset.theme).toBe('paper');
+    expect(document.documentElement.dataset.theme).toBe('light');
     expect(within(term).getByRole('radio', { name: /dracula/ })).toHaveAttribute('aria-checked', 'true');
   });
 
@@ -191,11 +220,11 @@ describe('preferences', () => {
     renderApp('/settings');
     const ui = await screen.findByRole('radiogroup', { name: 'thème de l’interface' });
     const term = screen.getByRole('radiogroup', { name: 'thème du terminal' });
-    await user.click(within(ui).getByRole('radio', { name: /papier/ }));
+    await user.click(within(ui).getByRole('radio', { name: /clair/i }));
     await user.click(within(term).getByRole('radio', { name: /dracula/ }));
     await new Promise((r) => setTimeout(r, 150));
     await waitFor(() => {
-      expect(document.documentElement.dataset.theme).toBe('amber');
+      expect(document.documentElement.dataset.theme).toBe('dark');
     });
     expect(within(term).getByRole('radio', { name: /dracula/ })).toHaveAttribute('aria-checked', 'false');
   });
@@ -210,10 +239,10 @@ describe('preferences', () => {
     const user = userEvent.setup();
     renderApp('/settings');
     const ui = await screen.findByRole('radiogroup', { name: 'thème de l’interface' });
-    await user.click(within(ui).getByRole('radio', { name: /phosphore/ }));
+    await user.click(within(ui).getByRole('radio', { name: /clair/i }));
     expect(await screen.findByRole('alert')).toBeInTheDocument();
     await waitFor(() => {
-      expect(document.documentElement.dataset.theme).toBe('amber');
+      expect(document.documentElement.dataset.theme).toBe('dark');
     });
   });
   it('returns to the sign-in page when the session expired while saving', async () => {
@@ -230,7 +259,7 @@ describe('preferences', () => {
     const user = userEvent.setup();
     renderApp('/settings');
     const ui = await screen.findByRole('radiogroup', { name: 'thème de l’interface' });
-    await user.click(within(ui).getByRole('radio', { name: /phosphore/ }));
+    await user.click(within(ui).getByRole('radio', { name: /clair/i }));
     // The rollback must not bring the expired session back.
     expect(await screen.findByLabelText('identifiant')).toBeInTheDocument();
     expect(screen.queryByRole('radiogroup', { name: 'thème de l’interface' })).not.toBeInTheDocument();
@@ -301,9 +330,13 @@ describe('assets', () => {
     renderApp('/admin/assets');
     const row = (await screen.findByText('prd-web-01')).closest('tr');
     expect(row).not.toBeNull();
-    expect(within(row as HTMLElement).getByText('production/web')).toBeInTheDocument();
     expect(within(row as HTMLElement).getByText('ssh:22')).toBeInTheDocument();
-    await user.click(screen.getByText('prd-web-01'));
+    expect(within(row as HTMLElement).getByRole('img', { name: 'actif' })).toBeInTheDocument();
+    // The row opens its sheet beside the list, the name its page.
+    await user.click(within(row as HTMLElement).getByText('ssh:22'));
+    const sheet = screen.getByRole('complementary', { name: 'prd-web-01' });
+    expect(within(sheet).getByText('production / web')).toBeInTheDocument();
+    await user.click(within(row as HTMLElement).getByRole('link', { name: 'prd-web-01' }));
     expect(await screen.findByText(/Aucun compte sur cet asset/)).toBeInTheDocument();
   });
 });

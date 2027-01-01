@@ -8,7 +8,9 @@
 # Enterprise archive is fetched. Real Compose files and volume; the
 # archive itself, the images and the final apply are stubs. Then `bastionos
 # upgrade` on the witness, which has no control plane: the new bundle must
-# reach it. Needs Docker. CLI names another command file to try.
+# reach it. The witness receives only its own files: the internal CA, the
+# certificate made under its name and OpenBao's unseal key; it must start and
+# upgrade with them alone. Needs Docker. CLI names another command file to try.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 t=$(mktemp -d)
@@ -32,6 +34,11 @@ chmod +x "$h/bastionos"
 
 # The first host's files, then what a joining host receives of them.
 "$h/scripts/dev-secrets.sh" >/dev/null
+mkdir "$h/deploy/compose/.secrets/ha-nodes"
+echo w-cert >"$h/deploy/compose/.secrets/ha-nodes/w.pem"
+echo w-key >"$h/deploy/compose/.secrets/ha-nodes/w.key"
+tar -C "$h/deploy/compose" -cf "$t/witness.tar" .secrets/internal-tls/ca.pem \
+  .secrets/ha-nodes/w.pem .secrets/ha-nodes/w.key .secrets/openbao_unseal_key
 cat >"$h/deploy/compose/.env" <<ENV
 COMPOSE_PROJECT_NAME=$project
 BASTION_VERSION=1.6.3
@@ -70,18 +77,37 @@ echo "ok: a new machine fetches the archive and starts"
 
 # The witness: its own Compose file, the shared .env of an Enterprise host.
 rm -f "$t/applied"
+rm -rf "$h/deploy/compose/.secrets"
+tar -C "$h/deploy/compose" -xf "$t/witness.tar"
 cat >>"$h/deploy/compose/.env" <<ENV
 BASTION_NODE=w
 BASTION_HA_BUNDLED=yes
 BASTION_HA_ADDRESS=192.0.2.3
 BASTION_HA_NODES=a=192.0.2.1,b=192.0.2.2,w=192.0.2.3
 BASTION_HA_WITNESS=w=192.0.2.3
+BASTION_HA_FIRST=a
 BASTION_HA_ETCD_JOIN=https://192.0.2.1:2379
 BASTION_HA_OPENBAO_PEERS=192.0.2.1,192.0.2.2,192.0.2.3
 BASTION_REGISTRY=registry.invalid/bastionos
 COMPOSE_FILE=compose.ha-witness.yaml
 ENV
 [ -z "${WITNESS_EDITION:-}" ] || sed -i "s/^BASTION_EDITION=.*/BASTION_EDITION=$WITNESS_EDITION/" "$h/deploy/compose/.env"
+LANG=C BASTION_HOME="$h" T="$t" bash -c '
+  src=$(sed "s/^main \"\$@\"; exit \$?$//" "$T/cli")
+  eval "$src"
+  need_installed() { :; }
+  check_prerequisites() { :; }
+  pull_images() { :; }
+  ha_firewall_auto() { :; }
+  link_command() { :; }
+  ntp_units() { :; }
+  compose_loud() { compose config -q && echo "$*" >"$T/applied"; }
+  cmd_join_finish' >"$t/out" 2>&1 || { cat "$t/out" >&2; fail "join-finish on a new witness"; }
+grep -q "^up " "$t/applied" 2>/dev/null || { cat "$t/out" >&2; fail "join-finish did not start the witness"; }
+[ "$(cat "$h/deploy/compose/.secrets/ha-node.key")" = w-key ] || fail "the witness does not use its own certificate"
+rm -f "$t/applied"
+echo "ok: a new witness starts with its own files only"
+
 echo old >"$h/deploy/compose/openbao/ha.sh"
 LANG=C BASTION_HOME="$h" T="$t" SRC="$PWD" bash -c '
   src=$(sed "s/^main \"\$@\"; exit \$?$//" "$T/cli")

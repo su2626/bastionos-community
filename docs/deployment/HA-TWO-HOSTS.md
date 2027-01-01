@@ -24,7 +24,7 @@ these ports to the rest of the network with nftables (table
 removes it on a machine and keeps it off.
 
 1. On A, an Enterprise installation (license imported, edition
-   Enterprise), with the bundled OpenBao:
+   Enterprise), with the bundled OpenBao or with your own (see below):
 
        sudo bastionos ha init a=10.0.0.11 b=10.0.0.12 w=10.0.0.13
 
@@ -56,14 +56,35 @@ the active host; with Ultimate both hosts serve, each client staying on
 one. The services listen on each host's own address, which still reaches
 that host alone.
 It balances the SSH, RDP, database and site gateway ports, and the
-console's 443 and 80 when BastionOS serves HTTPS itself; with an existing
-reverse proxy (`BASTION_TLS_MODE=proxy`), point that proxy at both full
-hosts.
+console's 443 and 80 when BastionOS serves HTTPS itself. With an existing
+reverse proxy (`BASTION_TLS_MODE=proxy`), it balances the console's plain
+port (`BASTION_WEB_PORT`) instead: point that proxy at the virtual IP. Each
+request goes to a host whose control plane is ready.
 
 Rehearse with `docker stop`, then a hard power-off, of the active host,
 and check that a session opens through the VIP and that the data written
 just before is there. `scripts/ha-bundled-drill.sh` repeats the database,
 OpenBao and storage failovers on one machine.
+
+### With your own OpenBao
+
+`bastionos ha init` also works on an installation that uses your OpenBao
+([Using an existing OpenBao](DEPLOYMENT-AND-HA.md#using-an-existing-openbao)).
+BastionOS then replicates PostgreSQL and the storage on the three
+machines, and OpenBao stays yours:
+
+- BastionOS runs no OpenBao on its hosts and adds no node to yours. The
+  witness runs etcd and a small health service in its place; ports 8200
+  and 8201 need not be open between the two full hosts.
+- BastionOS knows one address (`BASTION_OPENBAO_ADDR`). If your OpenBao is
+  a cluster, put it behind one address that follows its active node (load
+  balancer or virtual IP), with a certificate valid for that address.
+- A single OpenBao server is a single point of failure for new sessions:
+  while it is out of reach the open sessions go on, new ones that need a
+  secret are refused, and everything resumes by itself when it answers
+  again. A failover between A and B still works meanwhile.
+- All three machines, the witness included, must reach it. Unsealing it
+  after a restart is yours to do.
 
 ## Your own services
 
@@ -241,6 +262,24 @@ afterwards: the schema is shared.
 
 The witness takes each version too, first: `sudo bastionos upgrade X.Y.Z`
 there fetches the deployment files and its images only.
+
+### A witness that joined before 1.6.6
+
+Until 1.6.5 a witness received all the shared secrets of the cluster
+(database and storage passwords, keys of the other machines) and uses almost
+none. Once it runs 1.6.6, list on the witness what it does not need, with
+its own name in place of `W`:
+
+```sh
+cd /var/dck/bastionos/deploy/compose/.secrets
+sudo find . -type f ! -path ./internal-tls/ca.pem ! -path ./openbao_unseal_key \
+  ! -path './ha-node.*' ! -path './ha-nodes/W.*' ! -path ./postgres_ca.pem
+```
+
+Check the list, then run the same command with `-delete` at its end. Never
+run it on a full host, nor on a witness that still runs 1.6.5: its upgrade
+needs these files. Deleting them does not undo what was read before: renew
+the secrets that someone else may have read on this machine.
 
 ### From 1.6.0 to 1.6.3, with everything included
 

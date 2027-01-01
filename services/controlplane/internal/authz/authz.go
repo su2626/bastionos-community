@@ -45,8 +45,16 @@ const (
 	RolesWrite   Permission = "roles:write"
 	AuditRead    Permission = "audit:read"
 	// Inventory (EP-INV-01): nodes and assets, and the accounts on them.
-	AssetsRead    Permission = "assets:read"
-	AssetsWrite   Permission = "assets:write"
+	AssetsRead  Permission = "assets:read"
+	AssetsWrite Permission = "assets:write"
+	// Disabling and re-enabling an asset, which its deletion asks first
+	// (ADR-0165).
+	AssetsDisable Permission = "assets:disable"
+	// Approving the deletion of an asset, with its accounts and their
+	// secrets (anyone who sees it may ask, ADR-0165), and erasing its
+	// sessions, recordings and commands with it (ADR-0164).
+	AssetsDelete  Permission = "assets:delete"
+	HistoryErase  Permission = "history:erase"
 	AccountsRead  Permission = "accounts:read"
 	AccountsWrite Permission = "accounts:write"
 	// Account secrets (EP-SEC-02): store and remove, never read.
@@ -155,15 +163,15 @@ var (
 	memberPerms = []Permission{OrgRead}
 	rolePerms   = map[Role][]Permission{
 		RoleOrgAdmin: {OrgRead, OrgUpdate, MembersRead, MembersWrite, GroupsRead, GroupsWrite, RolesRead, RolesWrite, AuditRead,
-			AssetsRead, AssetsWrite, AccountsRead, AccountsWrite, SecretsWrite, SecretsExport, PoliciesRead, PoliciesWrite, SessionsRead, SessionsTerminate, SessionsMonitor, RecordingsRead,
+			AssetsRead, AssetsWrite, AssetsDisable, AssetsDelete, HistoryErase, AccountsRead, AccountsWrite, SecretsWrite, SecretsExport, PoliciesRead, PoliciesWrite, SessionsRead, SessionsTerminate, SessionsMonitor, RecordingsRead,
 			RecordingsExport, DirectoriesRead, DirectoriesWrite, IdentityProvidersRead, IdentityProvidersWrite, PanicFreeze, PanicLift,
 			AccessRequestsRead, AccessRequestsConfigure, ComplianceRead, ComplianceManage, SecurityRead, SecurityManage},
 		RoleOrgAuditor: {OrgRead, MembersRead, GroupsRead, RolesRead, AuditRead, AssetsRead, AccountsRead, PoliciesRead, SessionsRead, RecordingsRead,
 			DirectoriesRead, IdentityProvidersRead, AccessRequestsRead, ComplianceRead, SecurityRead},
-		RoleOrgOperator: {OrgRead, AssetsRead, AssetsWrite, AccountsRead, AccountsWrite, SecretsWrite},
+		RoleOrgOperator: {OrgRead, AssetsRead, AssetsWrite, AssetsDisable, AccountsRead, AccountsWrite, SecretsWrite},
 		RoleOrgAccessManager: {OrgRead, MembersRead, GroupsRead, GroupsWrite, AssetsRead, AccountsRead, PoliciesRead, PoliciesWrite,
 			AccessRequestsRead, AccessRequestsConfigure, ComplianceRead, ComplianceManage},
-		RoleOrgSupervisor: {OrgRead, MembersRead, AssetsRead, SessionsRead, SessionsTerminate, SessionsMonitor, RecordingsRead, SecurityRead},
+		RoleOrgSupervisor: {OrgRead, MembersRead, AssetsRead, AssetsDelete, SessionsRead, SessionsTerminate, SessionsMonitor, RecordingsRead, SecurityRead},
 		// A responder acts on what Security Intelligence finds.
 		RoleOrgResponder: {OrgRead, MembersRead, AssetsRead, PanicFreeze, SecurityRead, SecurityManage},
 	}

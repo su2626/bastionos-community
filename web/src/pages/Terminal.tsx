@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Lefeuvre IT Systems
 
-import { useEffect, useId, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent, type ReactNode, type SyntheticEvent } from 'react';
+import { useEffect, useId, useRef, useState, type DragEvent, type KeyboardEvent, type SyntheticEvent } from 'react';
 import { useSearchParams } from 'react-router';
 import { AssetIcon } from '../components/AssetIcon';
+import { Icon, IconBtn } from '../components/Icon';
 import { NoAccessList } from '../components/NoAccess';
+import { Pop } from '../components/Pop';
+import { BrandLink, OrgPick, UserMenu } from '../components/TopBar';
 import type { DesktopState } from '../components/RemoteDesktop';
+import { Divider } from '../components/Divider';
 import { FileBrowser } from '../components/FileBrowser';
 import { SharePanel } from '../components/SharePanel';
+import { TabMenu } from '../components/TabMenu';
 import { ErrorLine, Loading } from '../components/ui';
 import { WebTerminal, type TermState, type Typed } from '../components/WebTerminal';
 import { Info } from '../components/Info';
@@ -16,6 +21,7 @@ import { kindName } from '../lib/access';
 import { ORACLE_SERVICE, protocolName, useNewDatabaseToken } from '../lib/databases';
 import { useRdpFile } from '../lib/desktop';
 import { useDateFormat, useT } from '../lib/i18n';
+import { askShortcuts } from '../lib/shortcuts';
 import type { Key } from '../lib/messages';
 import { credentialKey } from '../lib/secrets';
 import { useSession, useUpdatePreferences } from '../lib/session';
@@ -30,6 +36,7 @@ import {
   notMember,
   protocolOf,
   treeRows,
+  type TreeRow,
   useAllAccess,
   useMyTargets,
   type Mode,
@@ -39,10 +46,9 @@ import {
 } from '../lib/targets';
 import type { SessionState } from '../lib/useWorkbench';
 import { TERMINAL_THEMES, type TerminalTheme, type TerminalThemeInfo } from '../lib/themes';
-import { closed, EQUAL, focused, LAYOUTS, neighbour, place, put, relayout, share, show, single, SLOTS, splitKey, tracks, type Layout, type Sizes, type Split } from '../lib/split';
+import { closed, focused, LAYOUTS, neighbour, place, put, relayout, show, single, splitKey, tracks, type Layout, type Sizes, type Split } from '../lib/split';
 import { stateLine } from '../lib/termstate';
-import { useAutoConnect, useFavorites, useRecent, useSavedSplit } from '../lib/workspace';
-import { TargetForm } from './Connect';
+import { useAutoConnect, useClosedNodes, useFavorites, useRecent, useSavedSplit } from '../lib/workspace';
 import { Issued } from './Databases';
 import { DesktopView } from './Desktops';
 import { Workbench } from './Workbench';
@@ -143,14 +149,12 @@ function fromWorkbench(s: SessionState, target: string): TermState {
   return { kind: 'connecting' };
 }
 
-/** The icon of a tab's asset, and its state as a dot. */
+/** The icon of a tab's asset; a dot when its session is not open. */
 function TabMark({ tab }: { tab: Pick<Tab, 'platform' | 'state'> }) {
   return (
     <>
-      <span className={`dot ${tab.state.kind === 'open' ? 'go' : tab.state.kind === 'connecting' ? 'd' : 'bad'}`} aria-hidden="true">
-        ●
-      </span>
-      <AssetIcon platform={tab.platform} size={14} />
+      <AssetIcon platform={tab.platform} size={15} />
+      {tab.state.kind !== 'open' && <span className={`sdot${tab.state.kind === 'connecting' ? ' wait' : ' off'}`} aria-hidden="true" />}
     </>
   );
 }
@@ -392,25 +396,32 @@ function ConnectDialog({
             {t('common.cancel')} <kbd>{t('trm.esc')}</kbd>
           </button>
         </div>
-        <p className="f">{t('trm.autoHint')}</p>
       </form>
     </div>
   );
 }
 
-/** The tree of what the user may open, with a filter and keyboard moves. */
+/** The favourites, the first category of the tree. */
+const FAVORITES = 'fav';
+
+/** The tree of what the user may open, favourites first, with a filter and keyboard moves. */
 function TargetTree({
+  org,
   data,
   selected,
   favs,
+  live,
   onSelect,
   onOpen,
   onChoose,
   onFav,
 }: {
+  org: string;
   data: MyTargets;
   selected: string;
   favs: readonly string[];
+  /** The assets with a session open. */
+  live: ReadonlySet<string>;
   onSelect: (asset: MyTargetAsset) => void;
   onOpen: (asset: MyTargetAsset) => void;
   onChoose: (asset: MyTargetAsset) => void;
@@ -418,9 +429,17 @@ function TargetTree({
 }) {
   const t = useT();
   const [filter, setFilter] = useState('');
-  const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
+  const [shut, setShut] = useClosedNodes(org);
+  const closed = new Set(shut);
   const [cursor, setCursor] = useState('');
-  const rows = treeRows(data, filter, closed);
+  const starred = filter.trim() ? [] : data.assets.filter((a) => favs.includes(a.id)).sort((a, b) => a.name.localeCompare(b.name));
+  const favOpen = !closed.has(FAVORITES);
+  const rows: TreeRow[] = [
+    ...(starred.length > 0 ? [{ kind: 'node' as const, id: FAVORITES, name: t('trm.favorites'), depth: 0, count: starred.length, open: favOpen }] : []),
+    // An asset is in its folder too: its line here has an ID of its own.
+    ...(favOpen ? starred.map((a) => ({ kind: 'asset' as const, id: `${FAVORITES}-${a.id}`, asset: a, depth: 1 })) : []),
+    ...treeRows(data, filter, closed),
+  ];
   const at = Math.max(
     rows.findIndex((r) => r.id === (cursor || selected)),
     0,
@@ -430,7 +449,7 @@ function TargetTree({
     const next = new Set(closed);
     if (open ?? next.has(id)) next.delete(id);
     else next.add(id);
-    setClosed(next);
+    setShut([...next]);
   };
   const onKey = (e: KeyboardEvent) => {
     const move = (i: number) => {
@@ -475,20 +494,21 @@ function TargetTree({
   };
   return (
     <div className="ws-tree">
-      <div className="filter">
-        <span aria-hidden="true">/</span>
+      <label className="ws-find">
+        <Icon id="inspect" size={15} />
         <input
+          type="search"
           value={filter}
           onChange={(e) => { setFilter(e.target.value); }}
           placeholder={t('trm.filter')}
           aria-label={t('trm.filterLabel')}
           maxLength={200}
         />
-      </div>
+      </label>
       {data.assets.length === 0 ? (
-        <p className="d pad">{t('trm.none')}</p>
+        <p className="d ws-note">{t('trm.none')}</p>
       ) : rows.length === 0 ? (
-        <p className="d pad">{t('assets.noMatch')}</p>
+        <p className="d ws-note">{t('assets.noMatch')}</p>
       ) : (
         <ul
           className="tree"
@@ -508,16 +528,16 @@ function TargetTree({
                 aria-expanded={r.open}
                 aria-selected={false}
                 className={`tree-node${current?.id === r.id ? ' at' : ''}`}
-                style={{ paddingLeft: `${String(r.depth * 14 + 6)}px` }}
+                style={{ paddingLeft: `${String(r.depth * 14 + 12)}px` }}
                 onClick={() => {
                   setCursor(r.id);
                   if (!filter) toggle(r.id);
                 }}
               >
-                <span className="f" aria-hidden="true">
-                  {r.open ? '▾' : '▸'}
-                </span>{' '}
-                <span>{r.name}/</span> <span className="f">{r.count}</span>
+                <Icon id={r.open ? 'down' : 'right'} size={12} />
+                {r.id === FAVORITES && <Icon id="star" size={12} />}
+                <span className={`tree-t${r.id === FAVORITES ? ' cap' : ''}`}>{r.name}</span>
+                <span className="n">{r.count}</span>
               </li>
             ) : (
               <li
@@ -525,9 +545,10 @@ function TargetTree({
                 id={`tr-${r.id}`}
                 role="treeitem"
                 aria-level={r.depth + 1}
-                aria-selected={r.id === selected}
-                className={`tree-asset${r.id === selected ? ' sel' : ''}${current?.id === r.id ? ' at' : ''}`}
-                style={{ paddingLeft: `${String(r.depth * 14 + 20)}px` }}
+                aria-selected={r.asset.id === selected}
+                className={`tree-asset${r.asset.id === selected ? ' sel' : ''}${current?.id === r.id ? ' at' : ''}`}
+                style={{ paddingLeft: `${String(r.depth * 14 + 14)}px` }}
+                title={r.asset.address}
                 onClick={() => {
                   setCursor(r.id);
                   onSelect(r.asset);
@@ -540,45 +561,122 @@ function TargetTree({
                 }}
               >
                 <AssetIcon platform={r.asset.platform} label={kindName(r.asset.platform, t)} size={15} />
-                <span className="b">{r.asset.name}</span> <span className="d">{r.asset.address}</span>
+                <span className="tree-t">{r.asset.name}</span>
+                {live.has(r.asset.id) && <span className="sdot" role="img" aria-label={t('trm.connected')} title={t('trm.connected')} />}
                 <button
                   type="button"
-                  className={`star${favs.includes(r.id) ? ' on' : ''}`}
+                  className={`star-btn${favs.includes(r.asset.id) ? ' on' : ''}`}
                   tabIndex={-1}
-                  aria-label={t(favs.includes(r.id) ? 'trm.unfav' : 'trm.fav', { asset: r.asset.name })}
+                  title={t(favs.includes(r.asset.id) ? 'trm.unfav' : 'trm.fav', { asset: r.asset.name })}
+                  aria-label={t(favs.includes(r.asset.id) ? 'trm.unfav' : 'trm.fav', { asset: r.asset.name })}
                   onClick={(e) => {
                     e.stopPropagation();
                     onFav(r.asset);
                   }}
                   onDoubleClick={(e) => { e.stopPropagation(); }}
                 >
-                  {favs.includes(r.id) ? '★' : '☆'}
+                  <Icon id="star" size={13} />
                 </button>
               </li>
             ),
           )}
         </ul>
       )}
-      {data.truncated && <p className="f pad">{t('trm.truncated')}</p>}
+      {data.truncated && <p className="f ws-note">{t('trm.truncated')}</p>}
     </div>
   );
 }
 
-/** A titled part of a side pane that folds. */
-function Section({ title, count, children, grow, folded }: { title: string; count?: number; children: ReactNode; grow?: boolean; folded?: boolean }) {
-  const [open, setOpen] = useState(!folded);
+interface RecentTarget {
+  a: MyTargetAsset;
+  c: MyTargetAccount;
+  mode: Mode;
+}
+
+/** How many assets the search of the new session page shows. */
+const FOUND = 8;
+
+/**
+ * The page of a new tab: a search over everything the user may open,
+ * account@asset included, and the recent connections until one types.
+ */
+function NewSession({ data, recents, onQuick, onOpen }: { data: MyTargets; recents: readonly RecentTarget[]; onQuick: (asset: MyTargetAsset) => void; onOpen: (asset: MyTargetAsset, mode: Mode, account: MyTargetAccount) => void }) {
+  const t = useT();
+  const [text, setText] = useState('');
+  const typed = text.trim().toLowerCase();
+  const cutAt = typed.lastIndexOf('@');
+  const account = cutAt > 0 ? typed.slice(0, cutAt) : '';
+  const q = typed.slice(cutAt + 1);
+  const found = typed
+    ? data.assets
+        .filter((a) => a.name.toLowerCase().includes(q) || a.address.toLowerCase().includes(q))
+        // What is typed whole first, then what starts with it.
+        .sort((a, b) => rank(a.name, q) - rank(b.name, q) || a.name.localeCompare(b.name))
+        .slice(0, FOUND)
+    : [];
+  const go = (a: MyTargetAsset) => {
+    const named = account ? modesOf(a).flatMap((m) => accountsFor(a, m).filter((c) => c.username.toLowerCase() === account && allows(c, m)).map((c) => ({ m, c })))[0] : undefined;
+    if (named) onOpen(a, named.m, named.c);
+    else onQuick(a);
+  };
   return (
-    <section className={`ws-sec${grow && open ? ' grow' : ''}`} aria-label={title}>
-      <button type="button" className="ws-sec-head" aria-expanded={open} onClick={() => { setOpen(!open); }}>
-        <span className="f" aria-hidden="true">
-          {open ? '▾' : '▸'}
-        </span>{' '}
-        {title}
-        {count !== undefined && <span className="f r">{count}</span>}
-      </button>
-      {open && children}
-    </section>
+    <>
+      <form
+        className="ns-find"
+        role="search"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const first = found[0];
+          if (first) go(first);
+        }}
+      >
+        <Icon id="inspect" size={18} />
+        <input type="search" value={text} autoCapitalize="off" autoComplete="off" spellCheck={false} maxLength={200} placeholder={t('trm.find')} aria-label={t('trm.find')} onChange={(e) => { setText(e.target.value); }} />
+      </form>
+      {typed ? (
+        found.length === 0 ? (
+          <p className="d ns-none" role="status">{t('assets.noMatch')}</p>
+        ) : (
+          <ul className="ns-list">
+            {found.map((a) => (
+              <li key={a.id}>
+                <button type="button" onClick={() => { go(a); }}>
+                  <AssetIcon platform={a.platform} label={kindName(a.platform, t)} size={17} />
+                  <span>{a.name}</span>
+                  <span className="f end">{a.address}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )
+      ) : (
+        recents.length > 0 && (
+          <section aria-label={t('trm.recent')}>
+            <h2 className="ns-h">
+              <Icon id="clock" size={14} />
+              <span>{t('trm.recent')}</span>
+            </h2>
+            <ul className="ns-list">
+              {recents.map((r) => (
+                <li key={`${r.mode}:${r.c.id}@${r.a.id}`}>
+                  <button type="button" onClick={() => { onOpen(r.a, r.mode, r.c); }}>
+                    <AssetIcon platform={r.a.platform} size={17} />
+                    <span>{`${r.c.username}@${r.a.name}`}</span>
+                    <span className="f end">{r.mode.toUpperCase()}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )
+      )}
+    </>
   );
+}
+
+function rank(name: string, q: string): number {
+  const n = name.toLowerCase();
+  return n === q ? 0 : n.startsWith(q) ? 1 : 2;
 }
 
 /**
@@ -592,10 +690,8 @@ function ThemePick() {
   const current = TERMINAL_THEMES.find((th) => th.id === session.preferences.terminal_theme) ?? TERMINAL_THEMES[0];
   return (
     <>
-      <div className="ws-pane-head">
-        <label htmlFor="trm-theme">{t('settings.terminalTheme')}</label>
-      </div>
-      <div className="ws-info ws-theme">
+      <div className="ws-theme">
+        <label htmlFor="trm-theme" className="d">{t('settings.terminalTheme')}</label>
         <select
           id="trm-theme"
           className="box"
@@ -618,16 +714,14 @@ function ThemePick() {
         )}
         {update.isError && <ErrorLine error={update.error} />}
       </div>
-      <div className="ws-info">
-        <label className="check" title={t('settings.suggestHint')}>
-          <input
-            type="checkbox"
-            checked={session.preferences.terminal_suggestions}
-            onChange={(e) => { update.mutate({ terminal_suggestions: e.target.checked }); }}
-          />
-          {t('settings.suggest')}
-        </label>
-      </div>
+      <label className="check" title={t('settings.suggestHint')}>
+        <input
+          type="checkbox"
+          checked={session.preferences.terminal_suggestions}
+          onChange={(e) => { update.mutate({ terminal_suggestions: e.target.checked }); }}
+        />
+        {t('settings.suggest')}
+      </label>
     </>
   );
 }
@@ -676,14 +770,11 @@ function SessionPanel({
     const s = tab.state;
     return (
       <>
-        <div className="ws-pane-head">{t('trm.session')}</div>
+        <div className="ws-pane-head">
+          <TabMark tab={tab} />
+          <b>{tabName(tab)}</b>
+        </div>
         <div className="ws-info">
-          <div className="ws-title">
-            <TabMark tab={tab} />{' '}
-            <b>
-              {tabName(tab)}
-            </b>
-          </div>
           <div className="kv">
             <span>{t('trm.asset')}</span>
             <span>{asset?.name ?? tab.asset}</span>
@@ -715,10 +806,10 @@ function SessionPanel({
             )}
           </div>
         </div>
-        <div className="ws-pane-head">{t('trm.monitoring')}</div>
-        <p className="f ws-info">{t('trm.monitoringSoon')}</p>
-        {(tab.mode === 'ssh' || tab.mode === 'telnet') && <ThemePick />}
-        <div className="ws-pane-head">{t('trm.sharing')}</div>
+        <div className="ws-pane-head">
+          <Icon id="shares" />
+          <b className="cap">{t('trm.sharing')}</b>
+        </div>
         {s.kind === 'open' && s.connection && (tab.mode === 'ssh' || tab.mode === 'telnet') && org ? (
           <div className="ws-info">
             <SharePanel org={org.id} connection={s.connection} />
@@ -731,10 +822,7 @@ function SessionPanel({
   }
   if (!asset) {
     return (
-      <>
-        <div className="ws-pane-head">{t('trm.assetPane')}</div>
-        <p className="d ws-info">{t('trm.noSession')}</p>
-      </>
+      <p className="d ws-info">{t('trm.noSession')}</p>
     );
   }
   const modes = shownModes(asset).filter((m): m is Mode => m !== 'native');
@@ -742,11 +830,11 @@ function SessionPanel({
   const ports = (asset.access ?? []).map((p) => `${protocolLabel(p.protocol)} ${String(p.port)}`);
   return (
     <section aria-label={t('trm.card', { asset: asset.name })}>
-      <div className="ws-pane-head">{t('trm.assetPane')}</div>
+      <div className="ws-pane-head">
+        <AssetIcon platform={asset.platform} size={16} />
+        <b>{asset.name}</b>
+      </div>
       <div className="ws-info">
-        <div className="ws-title">
-          <AssetIcon platform={asset.platform} size={16} /> <b>{asset.name}</b>
-        </div>
         <div className="kv">
           <span>{t('assets.address')}</span>
           <span>{asset.address}</span>
@@ -785,75 +873,14 @@ function SessionPanel({
   );
 }
 
-/** Waves from a point: the broadcast (ADR-0148), in the colour of the text. */
-function CastIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
-      <circle cx="3" cy="7" r="1.4" fill="currentColor" stroke="none" />
-      <path d="M6 4.2a4 4 0 0 1 0 5.6M8.6 2.4a6.6 6.6 0 0 1 0 9.2M11.2 0.8a9 9 0 0 1 0 12.4" />
-    </svg>
-  );
-}
-
 /** The role of a tab in the broadcast, on the tab. */
 function CastMark({ role }: { role: 'source' | 'target' | '' }) {
   const t = useT();
   if (!role) return null;
   return (
     <span className={`cast-mark ${role}`} title={t(role === 'source' ? 'trm.cast.source' : 'trm.cast.target')}>
-      {role === 'source' ? <CastIcon /> : '›'}
+      {role === 'source' ? <Icon id="cast" size={14} /> : '›'}
     </span>
-  );
-}
-
-/** The menu of a tab, at the pointer; Escape, a click elsewhere or a choice closes it. */
-function TabMenu({ label, x, y, items, onClose }: { label: string; x: number; y: number; items: { label: string; run: () => void; sep?: boolean }[]; onClose: () => void }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    ref.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
-    const away = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) onClose();
-    };
-    document.addEventListener('mousedown', away);
-    return () => { document.removeEventListener('mousedown', away); };
-  }, [onClose]);
-  // Kept inside the window.
-  const left = Math.min(x, window.innerWidth - 240);
-  const top = Math.min(y, window.innerHeight - 40 - items.length * 30);
-  return (
-    <div
-      ref={ref}
-      className="tab-menu"
-      role="menu"
-      aria-label={label}
-      style={{ left: Math.max(0, left), top: Math.max(0, top) }}
-      onKeyDown={(e) => {
-        const all = [...(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
-        const at = all.indexOf(document.activeElement as HTMLElement);
-        if (e.key === 'Escape' || e.key === 'Tab') {
-          e.preventDefault();
-          onClose();
-        } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-          e.preventDefault();
-          all[(at + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length]?.focus();
-        }
-      }}
-    >
-      {items.map((it, i) => (
-        <button
-          key={it.label}
-          type="button"
-          role="menuitem"
-          className={it.sep && i > 0 ? 'sep' : undefined}
-          onClick={() => {
-            onClose();
-            it.run();
-          }}
-        >
-          {it.label}
-        </button>
-      ))}
-    </div>
   );
 }
 
@@ -896,7 +923,7 @@ function CastDialog({
         }}
       >
         <div className="dialog-head">
-          <CastIcon />
+          <Icon id="cast" size={14} />
           <b id={title}>{t('trm.cast.title', { source: tabName(source) })}</b>
           <Info text={t('trm.cast.info')} />
           <button type="button" className="x r" aria-label={t('common.close')} onClick={onClose}>
@@ -940,25 +967,29 @@ function CastDialog({
   );
 }
 
-/** The four layouts drawn as their panes, in the colour of the text. */
-function LayoutIcon({ layout }: { layout: Layout }) {
-  const n = SLOTS[layout];
+/** The bar of the terminal space when there is no session to show yet. */
+function PlainBar() {
   return (
-    <svg width="16" height="12" viewBox="0 0 16 12" aria-hidden="true" focusable="false">
-      <rect x="0.5" y="0.5" width="15" height="11" fill="none" stroke="currentColor" />
-      {(layout === 'cols' || n === 4) && <line x1="8" y1="0.5" x2="8" y2="11.5" stroke="currentColor" />}
-      {(layout === 'rows' || n === 4) && <line x1="0.5" y1="6" x2="15.5" y2="6" stroke="currentColor" />}
-    </svg>
+    <header className="ws-bar">
+      <div className="ws-brand">
+        <BrandLink />
+      </div>
+      <div className="ws-end">
+        <OrgPick />
+        <UserMenu compact />
+      </div>
+    </header>
   );
 }
 
 /**
- * The terminal space (EP-SSH-02): on the left the recent connections, the
- * tree of the assets the user may open and the favourites; in the middle
- * one tab per open session; on the right the active session, or the
- * selected asset; at the bottom a status line. A double click opens the
- * remembered choice, or the window that picks the mode and the account;
- * a right click always opens that window. Reopening the same asset, mode
+ * The terminal space (EP-SSH-02): one bar for the product, the tabs (one
+ * per open session), the layout and the user; on the left the tree of the
+ * assets the user may open, the favourites first; at the bottom the line
+ * of the active session with its actions; on the right, on demand, its
+ * details, or the selected asset. A double click opens the remembered
+ * choice, or the window that picks the mode and the account; a right
+ * click always opens that window. Reopening the same asset, mode
  * and account brings its tab back. The middle can be cut in two or four
  * panes (lib/split.ts), each showing a tab with its own connection.
  */
@@ -970,6 +1001,10 @@ function Workspace({ org, theme, user, data }: { org: string; theme: TerminalThe
   const { favs, toggle } = useFavorites(org);
   const { auto, remember } = useAutoConnect(org);
   const byId = new Map(data.assets.map((a) => [a.id, a]));
+  // Whose files a file browser may show beside its own.
+  const withFiles = data.assets
+    .flatMap((a) => accountsFor(a, 'sftp').filter((c) => allows(c, 'sftp')).map((c) => ({ account: c.username, asset: a.name })))
+    .sort((a, b) => a.asset.localeCompare(b.asset) || a.account.localeCompare(b.account));
   // Arriving with ?asset=…&account=… (from "my access") opens that session;
   // with ?asset=… alone, the connection window.
   const [params, setParams] = useSearchParams();
@@ -1150,15 +1185,31 @@ function Workspace({ org, theme, user, data }: { org: string; theme: TerminalThe
     const account = asset && accountsFor(asset, r.mode).find((c) => c.id === r.account);
     return asset && account && allows(account, r.mode) ? [{ ...r, a: asset, c: account }] : [];
   });
-  const favorites = favs.flatMap((id) => byId.get(id) ?? []);
-  const connected = tabs.filter((x) => x.state.kind === 'open').length;
+  const live = new Set(tabs.filter((x) => x.state.kind === 'open').map((x) => x.assetId));
+  const line = current && stateLine(t, current.state);
+  const over = current && (current.state.kind === 'ended' || current.state.kind === 'refused');
+  // The files of the asset under the same account, one click away from its shell.
+  const files = (() => {
+    const asset = current && isShell(current.mode) ? byId.get(current.assetId) : undefined;
+    const account = asset && accountsFor(asset, 'sftp').find((c) => c.username === current?.account && allows(c, 'sftp'));
+    return asset && account ? () => { open(asset, 'sftp', account); } : undefined;
+  })();
+  const again = (key: string) => {
+    update(key, (y) => ({ ...y, attempt: y.attempt + 1, state: { kind: 'connecting' } }));
+  };
+  const blank = () => {
+    setZoom(false);
+    setSplit((sp) => show(sp, ''));
+    setFocusAsk((n) => n + 1);
+  };
 
   return (
     <div className={`ws${left ? '' : ' no-left'}${right ? '' : ' no-right'}`}>
-      <div className="ws-tabs">
-        <button type="button" className="ws-toggle" aria-pressed={left} aria-label={t('trm.toggleTree')} title={t('trm.toggleTree')} onClick={() => { setLeft(!left); }}>
-          ◧
-        </button>
+      <header className="ws-bar">
+        <div className="ws-brand">
+          <BrandLink />
+          <IconBtn id="side" label={t('trm.toggleTree')} aria-pressed={left} onClick={() => { setLeft(!left); }} />
+        </div>
         <div className="sess-tabs" role="tablist" aria-label={t('trm.sessions')}>
           {tabs.map((x) => (
             <span
@@ -1194,125 +1245,70 @@ function Workspace({ org, theme, user, data }: { org: string; theme: TerminalThe
                 {MODE_TAG[x.mode] && <span className="f sess-mode">{MODE_TAG[x.mode]}</span>}
                 {roleOf(cast, x.key) && <CastMark role={roleOf(cast, x.key)} />}
               </button>
-              <button type="button" className="x" aria-label={t('trm.closeTab', { target: tabName(x) })} onClick={() => { close(x.key); }}>
-                ×
+              <button type="button" className="x" title={t('trm.menu.close')} aria-label={t('trm.closeTab', { target: tabName(x) })} onClick={() => { close(x.key); }}>
+                <Icon id="x" size={12} />
               </button>
             </span>
           ))}
-          <button
-            type="button"
-            className="sess-new"
-            aria-label={t('trm.newTab')}
-            title={t('trm.newTabHint')}
-            aria-pressed={active === ''}
-            onClick={() => {
-              setZoom(false);
-              setSplit((sp) => show(sp, ''));
-              setFocusAsk((n) => n + 1);
-            }}
-          >
-            +
-          </button>
         </div>
-        <button
-          type="button"
-          className={`ws-layout ws-cast${cast ? ' on' : ''}`}
-          aria-pressed={cast !== null}
-          aria-label={t('trm.cast.button')}
-          title={cast ? t('trm.cast.stop') : current && isShell(current.mode) ? t('trm.cast.button') : t('trm.cast.notTerm')}
-          disabled={!cast && !(current && isShell(current.mode))}
-          onClick={() => {
-            if (cast) setCast(null);
-            else if (current) setPicking({ source: current.key, targets: [] });
-          }}
-        >
-          <CastIcon />
-        </button>
-        <div className="ws-layouts" role="group" aria-label={t('trm.layout')}>
-          {LAYOUTS.map((l, i) => (
-            <button
-              key={l}
-              type="button"
-              className="ws-layout"
-              aria-pressed={split.layout === l}
-              aria-label={t(`trm.layout.${l}`)}
-              title={`${t(`trm.layout.${l}`)} · Ctrl+${t('trm.shift')}+${String(i + 1)}`}
-              onClick={() => { cut(l); }}
-            >
-              <LayoutIcon layout={l} />
-            </button>
-          ))}
+        <IconBtn id="plus" label={t('trm.newTab')} className={`sess-new${active === '' ? ' on' : ''}`} aria-pressed={active === ''} onClick={blank} />
+        <div className="ws-end">
+          <Pop label={t('trm.layout')} className="ws-pop" button={({ open: shown, toggle: flip }) => <IconBtn id={split.layout} label={t('trm.layout')} aria-expanded={shown} onClick={flip} />}>
+            {(shut) => (
+              <>
+                <div className="pop-row" role="group" aria-label={t('trm.layout')}>
+                  {LAYOUTS.map((l, i) => (
+                    <button
+                      key={l}
+                      type="button"
+                      className={`ib big${split.layout === l ? ' on' : ''}`}
+                      aria-pressed={split.layout === l}
+                      aria-label={t(`trm.layout.${l}`)}
+                      title={`${t(`trm.layout.${l}`)} · Ctrl+${t('trm.shift')}+${String(i + 1)}`}
+                      onClick={() => {
+                        shut();
+                        cut(l);
+                      }}
+                    >
+                      <Icon id={l} size={20} />
+                    </button>
+                  ))}
+                  <IconBtn
+                    id="keys"
+                    size={20}
+                    className="big end"
+                    label={t('trm.keys')}
+                    onClick={() => {
+                      shut();
+                      askShortcuts();
+                    }}
+                  />
+                </div>
+                <ThemePick />
+              </>
+            )}
+          </Pop>
+          <OrgPick />
+          <UserMenu compact />
         </div>
-        <button type="button" className="ws-toggle" aria-pressed={right} aria-label={t('trm.togglePanel')} title={t('trm.togglePanel')} onClick={() => { setRight(!right); }}>
-          ◨
-        </button>
-      </div>
+      </header>
 
       {left && (
         <aside className="ws-left">
-          <Section title={t('trm.recent')} count={recents.length}>
-            {recents.length === 0 ? (
-              <p className="f ws-list-empty">{t('trm.noRecent')}</p>
-            ) : (
-              <ul className="ws-list">
-                {recents.map((r) => (
-                  <li key={`${r.mode}:${r.account}@${r.asset}`}>
-                    <button type="button" onClick={() => { open(r.a, r.mode, r.c); }} title={t('trm.open')}>
-                      <AssetIcon platform={r.a.platform} size={14} />{' '}
-                      <span className="b">
-                        {r.c.username}@{r.a.name}
-                      </span>{' '}
-                      <span className="f">{r.mode.toUpperCase()}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </Section>
-          <Section title={t('trm.tree')} count={data.assets.length} grow>
-            <TargetTree
-              data={data}
-              selected={selected}
-              favs={favs}
-              onSelect={(a) => { setSelected(a.id); }}
-              onOpen={quick}
-              onChoose={choose}
-              onFav={(a) => { toggle(a.id); }}
-            />
-          </Section>
-          <Section title={t('trm.favorites')} count={favorites.length}>
-            {favorites.length === 0 ? (
-              <p className="f ws-list-empty">{t('trm.noFavorites')}</p>
-            ) : (
-              <ul className="ws-list">
-                {favorites.map((a) => (
-                  <li key={a.id}>
-                    <button
-                      type="button"
-                      onClick={() => { setSelected(a.id); }}
-                      onDoubleClick={() => { quick(a); }}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        choose(a);
-                      }}
-                    >
-                      <AssetIcon platform={a.platform} size={14} />{' '}
-                      <span className="b">{a.name}</span> <span className="d">{a.address}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </Section>
+          <TargetTree
+            org={org}
+            data={data}
+            selected={selected}
+            favs={favs}
+            live={live}
+            onSelect={(a) => { setSelected(a.id); }}
+            onOpen={quick}
+            onChoose={choose}
+            onFav={(a) => { toggle(a.id); }}
+          />
           <div className="ws-foot">
-            <NoAccessList org={org} className="ws-noacc" />
+            <NoAccessList org={org} />
           </div>
-          <Section title={t('trm.keys')} folded>
-            <div className="ws-help">
-              <p className="f ws-hint">{t('trm.hint')}</p>
-              <p className="f ws-hint">{t('trm.splitHint')}</p>
-            </div>
-          </Section>
         </aside>
       )}
 
@@ -1330,9 +1326,7 @@ function Workspace({ org, theme, user, data }: { org: string; theme: TerminalThe
         )}
         {!many && !current && (
           <div className="ws-empty pane slot-0" data-pane={split.focus} tabIndex={-1} role="region" aria-label={t('trm.newTab')}>
-            {tabs.length > 0 ? <h2 className="ws-empty-title">{t('trm.newTab')}</h2> : <p className="d">{t('trm.noneOpen')}</p>}
-            <p className="d">{t('trm.empty')}</p>
-            <TargetForm />
+            <NewSession data={data} recents={recents} onQuick={quick} onOpen={open} />
             <OpenSessions title={t('trm.openElsewhere')} tabs={tabs} verb="trm.showHere" onPick={(k) => { setSplit((sp) => show(sp, k)); setFocusAsk((n) => n + 1); }} />
           </div>
         )}
@@ -1372,17 +1366,11 @@ function Workspace({ org, theme, user, data }: { org: string; theme: TerminalThe
             // in a dead source must not run unseen on the targets.
             if (s.kind === 'ended' || s.kind === 'refused') setCast((c) => without(c, x.key));
           };
-          // Hide and disconnect, after the session's own tools.
-          const own = (
+          // One session alone has its actions in the line at the bottom; beside others, each pane has its own.
+          const own = many && (
             <>
-              {many && (
-                <button type="button" className="btn" title={t('trm.hideHint')} onClick={() => { setSplit((sp) => ({ ...sp, panes: sp.panes.map((k) => (k === x.key ? '' : k)) })); }}>
-                  {t('trm.hide')}
-                </button>
-              )}
-              <button type="button" className="btn kill" onClick={() => { close(x.key); }}>
-                {t('trm.disconnect')}
-              </button>
+              <IconBtn id="min" label={t('trm.hide')} title={t('trm.hideHint')} onClick={() => { setSplit((sp) => ({ ...sp, panes: sp.panes.map((k) => (k === x.key ? '' : k)) })); }} />
+              <IconBtn id="power" label={t('trm.disconnect')} className="kill" onClick={() => { close(x.key); }} />
             </>
           );
           return (
@@ -1414,43 +1402,42 @@ function Workspace({ org, theme, user, data }: { org: string; theme: TerminalThe
                 />
               ) : (
                 <>
-                  <div className="webterm-bar">
-                    {many && (
-                      <b className="pane-name">
-                        {tabName(x)}
-                      </b>
-                    )}
-                    <span className={line.tone} role="status">
-                      {line.text}
-                    </span>
-                    {cast && roleOf(cast, x.key) === 'source' && (
-                      <span className="cast-chip" title={t('trm.cast.chipHint', { n: cast.targets.length })}>
-                        <CastIcon />
-                        {t('trm.cast.chip', { n: cast.targets.length })}
-                        <button type="button" className="x" aria-label={t('trm.cast.stop')} title={t('trm.cast.stop')} onClick={() => { setCast(null); }}>
-                          ×
-                        </button>
+                  {many && (
+                    <div className="webterm-bar">
+                      <TabMark tab={x} />
+                      <b className="pane-name">{tabName(x)}</b>
+                      <span className={x.state.kind === 'open' ? 'sr-only' : `pane-state ${line.tone}`} role="status">
+                        {line.text}
                       </span>
-                    )}
-                    {cast && roleOf(cast, x.key) === 'target' && (
-                      <span className="cast-chip tgt">
-                        {t('trm.cast.target')}
-                        <button type="button" className="x" aria-label={t('trm.cast.leave')} title={t('trm.cast.leave')} onClick={() => { setCast((c) => without(c, x.key)); }}>
-                          ×
-                        </button>
-                      </span>
-                    )}
-                    <span className="r actions">
-                      {done && (
-                        <button type="button" className="btn" onClick={() => { update(x.key, (y) => ({ ...y, attempt: y.attempt + 1, state: { kind: 'connecting' } })); }}>
-                          {t('term.reconnect')}
-                        </button>
+                      {cast && roleOf(cast, x.key) === 'source' && (
+                        <span className="cast-chip" title={t('trm.cast.chipHint', { n: cast.targets.length })}>
+                          <Icon id="cast" size={14} />
+                          {t('trm.cast.chip', { n: cast.targets.length })}
+                          <button type="button" className="x" aria-label={t('trm.cast.stop')} title={t('trm.cast.stop')} onClick={() => { setCast(null); }}>
+                            <Icon id="x" size={11} />
+                          </button>
+                        </span>
                       )}
-                      {own}
-                    </span>
-                  </div>
+                      {cast && roleOf(cast, x.key) === 'target' && (
+                        <span className="cast-chip tgt">
+                          {t('trm.cast.target')}
+                          <button type="button" className="x" aria-label={t('trm.cast.leave')} title={t('trm.cast.leave')} onClick={() => { setCast((c) => without(c, x.key)); }}>
+                            <Icon id="x" size={11} />
+                          </button>
+                        </span>
+                      )}
+                      <span className="end pane-acts">
+                        {done && (
+                          <button type="button" className="btn" onClick={() => { again(x.key); }}>
+                            {t('term.reconnect')}
+                          </button>
+                        )}
+                        {own}
+                      </span>
+                    </div>
+                  )}
                   {x.mode === 'sftp' ? (
-                    <FileBrowser key={x.attempt} org={org} account={x.account} asset={x.asset} attempt={x.attempt} onState={follow} />
+                    <FileBrowser key={x.attempt} org={org} account={x.account} asset={x.asset} attempt={x.attempt} peers={withFiles.filter((p) => p.account !== x.account || p.asset !== x.asset)} onState={follow} />
                   ) : (
                     <WebTerminal
                       org={org}
@@ -1490,21 +1477,56 @@ function Workspace({ org, theme, user, data }: { org: string; theme: TerminalThe
         </aside>
       )}
 
-      <div className="ws-status" aria-label={t('trm.statusLine')}>
-        <span>{t('trm.signedIn', { name: user })}</span>
-        <span>{current ? `${current.account}@${current.asset}` : '—'}</span>
-        {current && <span>{current.mode.toUpperCase()}</span>}
-        {many && <span>{t('trm.paneCount', { n: split.panes.filter(Boolean).length, of: split.panes.length })}</span>}
-        {zoom && <span className="hi">{t('trm.zoomed')}</span>}
+      <div className="ws-status" role="group" aria-label={t('trm.statusLine')}>
+        {current && line && (
+          <>
+            <span className={`sdot${current.state.kind === 'open' ? '' : current.state.kind === 'connecting' ? ' wait' : ' off'}`} aria-hidden="true" />
+            {/* Beside others, each pane says its own state. */}
+            <span className={current.state.kind === 'refused' ? 'bad' : undefined} {...(many ? {} : { role: 'status' })}>
+              {current.state.kind === 'open' ? t('term.open', { target: tabName(current) }) : line.text}
+            </span>
+            {over && !isApp(current.mode) && !many && (
+              <button type="button" className="btn" onClick={() => { again(current.key); }}>
+                {t('term.reconnect')}
+              </button>
+            )}
+            {current.state.kind === 'open' && (
+              <>
+                <span className="f" title={t('trm.duration')}>
+                  <Elapsed since={current.state.since} />
+                </span>
+                {current.state.recorded && (
+                  <span className="ws-rec" title={t('trm.recorded')}>
+                    REC
+                  </span>
+                )}
+              </>
+            )}
+          </>
+        )}
+        {zoom && split.panes.length > 1 && <span className="hi">{t('trm.zoomed')}</span>}
         {cast && (
           <span className="hi">
             {t('trm.cast.status', { source: tabName(tabs.find((x) => x.key === cast.source) ?? { asset: '?', account: '?', n: 1 }), n: cast.targets.length })}
           </span>
         )}
-        <span className="r">{t('trm.tabCount', { n: tabs.length })}</span>
-        <span className={connected > 0 ? 'go' : ''}>{t('trm.connectedCount', { n: connected })}</span>
-        <span className="f" title={t('trm.soon')}>
-          {t('trm.transfers')}
+        <span className="end ws-acts">
+          {files && <IconBtn id="folder" label={t('trm.files')} onClick={files} />}
+          {current?.state.kind === 'open' && isShell(current.mode) && <IconBtn id="shares" label={t('trm.share')} onClick={() => { setRight(true); }} />}
+          <IconBtn
+            id="cast"
+            label={t(cast ? 'trm.cast.stop' : 'trm.cast.button')}
+            title={cast ? t('trm.cast.stop') : current && isShell(current.mode) ? t('trm.cast.button') : t('trm.cast.notTerm')}
+            className={cast ? 'pri' : ''}
+            aria-pressed={cast !== null}
+            disabled={!cast && !(current && isShell(current.mode))}
+            onClick={() => {
+              if (cast) setCast(null);
+              else if (current) setPicking({ source: current.key, targets: [] });
+            }}
+          />
+          <IconBtn id="det" label={t('trm.togglePanel')} className={right ? 'on' : ''} aria-pressed={right} onClick={() => { setRight(!right); }} />
+          {current && !many && <IconBtn id="power" label={t('trm.disconnect')} className="kill" onClick={() => { close(current.key); }} />}
         </span>
       </div>
 
@@ -1516,7 +1538,7 @@ function Workspace({ org, theme, user, data }: { org: string; theme: TerminalThe
         const account = asset && accountsFor(asset, x.mode).find((c) => c.username === x.account);
         const items: { label: string; run: () => void; sep?: boolean }[] = [];
         if (asset && account && allows(account, x.mode)) items.push({ label: t('trm.menu.duplicate'), run: () => { open(asset, x.mode, account); } });
-        if (!isApp(x.mode)) items.push({ label: t('trm.menu.reconnect'), run: () => { update(x.key, (y) => ({ ...y, attempt: y.attempt + 1, state: { kind: 'connecting' } })); } });
+        if (!isApp(x.mode)) items.push({ label: t('trm.menu.reconnect'), run: () => { again(x.key); } });
         if (isShell(x.mode)) {
           if (role === 'source') {
             items.push({ label: t('trm.cast.targets'), run: () => { setPicking({ source: x.key, targets: cast?.targets ?? [] }); }, sep: true });
@@ -1565,92 +1587,19 @@ function Workspace({ org, theme, user, data }: { org: string; theme: TerminalThe
   );
 }
 
-/**
- * The line between two panes. Drag it to share the space differently,
- * double click it to share it equally again; with the keys, the arrows
- * move it and Home brings it back to the middle.
- */
-function Divider({
-  axis,
-  value,
-  main,
-  onMove,
-}: {
-  axis: 'col' | 'row';
-  value: number;
-  main: { current: HTMLDivElement | null };
-  /** keep: the move is over, remember it. */
-  onMove: (f: number, keep: boolean) => void;
-}) {
-  const t = useT();
-  const drag = useRef(false);
-  const at = (e: PointerEvent) => {
-    const r = main.current?.getBoundingClientRect();
-    if (!r?.width || !r.height) return value;
-    return share(axis === 'col' ? (e.clientX - r.left) / r.width : (e.clientY - r.top) / r.height);
-  };
-  const pct = Math.round(value * 100);
-  // The drag follows the pointer outside the divider. Not every
-  // environment has pointer capture (jsdom): the drag still works over it.
-  const capture = (e: PointerEvent<HTMLDivElement>, on: boolean) => {
-    const el: Partial<Pick<HTMLElement, 'setPointerCapture' | 'releasePointerCapture'>> = e.currentTarget;
-    if (on) el.setPointerCapture?.(e.pointerId);
-    else el.releasePointerCapture?.(e.pointerId);
-  };
-  return (
-    <div
-      role="separator"
-      aria-orientation={axis === 'col' ? 'vertical' : 'horizontal'}
-      aria-label={t(axis === 'col' ? 'trm.dividerCol' : 'trm.dividerRow')}
-      aria-valuemin={15}
-      aria-valuemax={85}
-      aria-valuenow={pct}
-      title={t('trm.dividerHint')}
-      tabIndex={0}
-      className={`ws-divider ${axis}`}
-      style={axis === 'col' ? { left: `${String(value * 100)}%` } : { top: `${String(value * 100)}%` }}
-      onPointerDown={(e) => {
-        if (e.button !== 0) return;
-        e.preventDefault();
-        drag.current = true;
-        capture(e, true);
-      }}
-      onPointerMove={(e) => {
-        if (drag.current) onMove(at(e), false);
-      }}
-      onPointerUp={(e) => {
-        if (!drag.current) return;
-        drag.current = false;
-        capture(e, false);
-        onMove(at(e), true);
-      }}
-      onPointerCancel={() => {
-        drag.current = false;
-        onMove(value, true);
-      }}
-      onDoubleClick={() => { onMove(EQUAL[axis], true); }}
-      onKeyDown={(e) => {
-        const back = axis === 'col' ? 'ArrowLeft' : 'ArrowUp';
-        const forth = axis === 'col' ? 'ArrowRight' : 'ArrowDown';
-        if (e.ctrlKey || e.altKey || e.metaKey) return;
-        if (e.key === back || e.key === forth) onMove(share(value + (e.key === back ? -0.05 : 0.05)), true);
-        else if (e.key === 'Home') onMove(EQUAL[axis], true);
-        else return;
-        e.preventDefault();
-        e.stopPropagation();
-      }}
-    />
-  );
-}
-
 function TerminalSpace({ org, theme, user }: { org: string; theme: TerminalThemeInfo; user: string }) {
   const t = useT();
   // Everything the user may open, whatever the protocol, in one tree.
   const all = useAllAccess(org);
   // Telnet targets (ADR-0074): whether each offers SSH too, for the command of an SSH client.
   const telnet = useMyTargets(org, 'telnet');
-  if (all.isPending || telnet.isPending) return <Loading />;
-  if (all.isError) return notMember(all.error) ? <p className="d">{t('acc.notMember')}</p> : <ErrorLine error={all.error} />;
+  if (all.isPending || telnet.isPending || all.isError)
+    return (
+      <>
+        <PlainBar />
+        <div className="ws-empty">{!all.isError ? <Loading /> : notMember(all.error) ? <p className="d">{t('acc.notMember')}</p> : <ErrorLine error={all.error} />}</div>
+      </>
+    );
   return <Workspace org={org} theme={theme} user={user} data={fromAccess(all.data, telnet.data)} />;
 }
 
@@ -1662,7 +1611,10 @@ export function TerminalPage() {
     <>
       <h1 className="sr-only">{t('term.title')}</h1>
       {!org || !theme ? (
-        <p className="d pad">{t('home.noOrg')}</p>
+        <>
+          <PlainBar />
+          <p className="d ws-empty">{t('home.noOrg')}</p>
+        </>
       ) : (
         <TerminalSpace key={org.id} org={org.id} theme={theme} user={session.user.username} />
       )}

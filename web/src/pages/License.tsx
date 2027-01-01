@@ -12,7 +12,7 @@ import { useSession } from '../lib/session';
 /** Where the core's source is published (AGPL-3.0 §13, ADR-0118). */
 const SOURCE_URL = 'https://github.com/su2626/bastionos-community';
 
-/** A text field that a file can fill: license and registry files are text. */
+/** A text field that a file can fill: license files are text. */
 function FileText({ id, label, value, onChange }: { id: string; label: string; value: string; onChange: (v: string) => void }) {
   const t = useT();
   const [tooLarge, setTooLarge] = useState(false);
@@ -142,10 +142,6 @@ function Status({ st }: { st: LicenseState }) {
         <code>{st.installation_id}</code>
       </div>
       <div className="set">
-        <span className="d">{t('license.registry')}</span>
-        <span>{st.registry_version ? `v${String(st.registry_version)}` : '—'}</span>
-      </div>
-      <div className="set">
         <span className="d">{t('license.source')}</span>
         <span>
           {t('license.sourceLicense')} ·{' '}
@@ -161,8 +157,8 @@ function Status({ st }: { st: LicenseState }) {
 /**
  * A bundle holds both documents, as the body of PUT /system/license
  * ({"license": "…", "registry": "…"}, what "controlplane license dev"
- * prints, ADR-0081): it fills both fields. A license envelope has no such
- * string fields, so it is left as it is.
+ * prints, ADR-0081): they are sent apart. A license envelope has no such
+ * string fields, so it is sent as it is, and so is a trust registry alone.
  */
 function splitBundle(text: string): { license: string; registry?: string } | undefined {
   try {
@@ -185,7 +181,6 @@ export function LicensePage() {
   const imp = useImportLicense();
   const remove = useRemoveLicense();
   const [license, setLicense] = useState('');
-  const [registry, setRegistry] = useState('');
   const [confirm, setConfirm] = useState(false);
 
   const refusal = imp.error instanceof ApiError && imp.error.code === 'LICENSE_REFUSED' ? imp.error.reason : undefined;
@@ -214,24 +209,10 @@ export function LicensePage() {
               onSubmit={(e) => {
                 e.preventDefault();
                 if (!license.trim()) return;
-                imp.mutate(
-                  { license: license.trim(), ...(registry.trim() ? { registry: registry.trim() } : {}) },
-                  { onSuccess: () => { setLicense(''); setRegistry(''); } },
-                );
+                imp.mutate(splitBundle(license) ?? { license: license.trim() }, { onSuccess: () => { setLicense(''); } });
               }}
             >
-              <FileText
-                id="lic-file"
-                label={t('license.file')}
-                value={license}
-                onChange={(v) => {
-                  const b = splitBundle(v);
-                  setLicense(b ? b.license : v);
-                  if (b?.registry !== undefined) setRegistry(b.registry);
-                }}
-              />
-              <FileText id="lic-registry" label={t('license.registryFile')} value={registry} onChange={setRegistry} />
-              <p className="full f">{t('license.registryNote')}</p>
+              <FileText id="lic-file" label={t('license.file')} value={license} onChange={setLicense} />
               <div className="full">
                 <button type="submit" className="btn" disabled={imp.isPending || !license.trim()}>
                   {t('license.importGo')}

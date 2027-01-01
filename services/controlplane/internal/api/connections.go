@@ -499,7 +499,23 @@ func (s *Server) ListMyAccess(ctx context.Context, req apigen.ListMyAccessReques
 	if err != nil {
 		return nil, err
 	}
-	return apigen.ListMyAccess200JSONResponse(s.myAccess(a, false)), nil
+	out := s.myAccess(a, false)
+	if s.Inventory != nil {
+		ids := make([]uuid.UUID, len(out.Items))
+		for i, x := range out.Items {
+			ids[i] = x.Id
+		}
+		pending, err := s.Inventory.PendingDeletions(ctx, req.OrgId, p.User.ID, ids)
+		if err != nil {
+			return nil, err
+		}
+		for i := range out.Items {
+			if r, ok := pending[out.Items[i].Id]; ok {
+				out.Items[i].PendingDeletion = toAPIPendingDeletion(r, p.User.ID)
+			}
+		}
+	}
+	return apigen.ListMyAccess200JSONResponse(out), nil
 }
 
 // myAccess shapes access for my-access and members/{userId}/access; rules

@@ -93,3 +93,38 @@ func TestSecretRemovalIsBrowserOnly(t *testing.T) {
 		}
 	}
 }
+
+// Changing or moving where session recordings are stored is a console
+// operation: a deliberate ban keeps API tokens from erasing recordings
+// (history:erase is not token-grantable), so the recording-storage
+// mutations must not be reachable by pointing the sink at another bucket
+// and moving everything there. Reading the current storage stays open.
+func TestRecordingStorageMutationIsBrowserOnly(t *testing.T) {
+	spec, err := apigen.GetSpec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := spec.Paths.Find("/installation/recording-storage")
+	if store == nil || store.Put == nil || store.Get == nil {
+		t.Fatal("/installation/recording-storage: not in the contract")
+	}
+	if !browserOnly(store.Put) {
+		t.Error("PUT recording-storage is open to API tokens")
+	}
+	if browserOnly(store.Get) {
+		t.Error("GET recording-storage must stay open to API tokens")
+	}
+	if test := spec.Paths.Find("/installation/recording-storage/test"); test == nil || test.Post == nil || !browserOnly(test.Post) {
+		t.Error("POST recording-storage/test is open to API tokens")
+	}
+	move := spec.Paths.Find("/installation/recording-storage/move")
+	if move == nil || move.Post == nil || move.Delete == nil {
+		t.Fatal("/installation/recording-storage/move: not in the contract")
+	}
+	if !browserOnly(move.Post) {
+		t.Error("POST recording-storage/move is open to API tokens")
+	}
+	if !browserOnly(move.Delete) {
+		t.Error("DELETE recording-storage/move is open to API tokens")
+	}
+}

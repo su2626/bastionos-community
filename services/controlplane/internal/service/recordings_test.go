@@ -50,6 +50,8 @@ func (m *memObjects) Delete(_ context.Context, key string) error {
 	return nil
 }
 
+func (m *memObjects) Erase(ctx context.Context, key string) error { return m.Delete(ctx, key) }
+
 func (m *memObjects) Get(_ context.Context, key string) (io.ReadCloser, int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

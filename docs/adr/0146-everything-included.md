@@ -87,7 +87,43 @@ repeats the database, OpenBao and storage failovers in Compose.
 - A hard loss of the active host costs about a minute (Patroni's leader
   TTL, then the lease); a clean stop costs seconds.
 - Operators with their own PostgreSQL, OpenBao and storage keep
-  `compose.ha-hosts.yaml` (ADR-0143); `ha init` refuses an external
-  OpenBao.
+  `compose.ha-hosts.yaml` (ADR-0143). `ha init` refused an external
+  OpenBao until the amendment below.
 - Not covered: HAProxy spreading the load in Ultimate across two hosts;
   premium modules with their own databases follow the shared PostgreSQL.
+
+## Amended 2026-12-31: three machines with the operator's OpenBao
+
+Asked by the product owner for operators who already run an OpenBao
+([ADR-0018](0018-external-openbao.md)) and still want BastionOS to
+replicate PostgreSQL and the storage on three machines.
+
+- `bastionos ha init` accepts an installation whose OpenBao is external.
+  `compose.ha-bundled-external-openbao.yaml` is added after
+  `compose.ha-bundled.yaml`: the services keep the operator's address and
+  CA, no bundled OpenBao runs on the hosts, and ports 8200 and 8201 are not
+  used between them. The shared files are published in the operator's
+  OpenBao as before (ADR-0144).
+- OpenBao stays the operator's: one address in `BASTION_OPENBAO_ADDR`, so
+  a cluster must sit behind one address that follows its active node (a
+  load balancer or a virtual IP). BastionOS adds no node to it and does
+  not unseal it.
+- The witness runs etcd and a small health service
+  (`compose.ha-witness-external-openbao.yaml`, `bastionos-witness-health`
+  in the `ha-node` image) in place of OpenBao. It answers
+  `/v1/sys/health` on port 8200 with the host's certificate and the
+  `X-BastionOS-Version` header, 200 while the local etcd is healthy, so
+  the page's sixth check and the version check work unchanged. The control
+  planes verify the witness with the internal CA, not with the CA of the
+  operator's OpenBao.
+- While the operator's OpenBao is out of reach, the open sessions go on,
+  new ones that need a secret are refused, and a failover between the
+  hosts still works; everything resumes by itself when it answers again.
+
+Rehearsed on three machines with an OpenBao 2.7 outside them (Shamir
+seal, private CA), alone then as a Raft cluster of three behind one
+address, and with the recordings in an external S3 bucket (ADR-0163):
+install, `ha init`, joins from the console, six checks out of six, real
+SSH and PostgreSQL sessions through the virtual IP, clean and hard
+failovers, loss and return of OpenBao, loss of the cluster's active node.
+

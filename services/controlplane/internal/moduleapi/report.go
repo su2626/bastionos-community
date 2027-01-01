@@ -229,8 +229,8 @@ func (h *Handler) evidenceConnections(w http.ResponseWriter, r *http.Request, c 
 				coalesce((SELECT array_agg(p.name ORDER BY p.name) FROM access_policies p WHERE p.org_id = c.org_id AND p.id = ANY(c.policies)), '{}')
 			FROM connections c
 			JOIN users u ON u.id = c.user_id
-			JOIN accounts ac ON ac.org_id = c.org_id AND ac.id = c.account_id
-			JOIN assets a ON a.org_id = c.org_id AND a.id = c.asset_id
+			JOIN history_accounts ac ON ac.org_id = c.org_id AND ac.id = c.account_id
+			JOIN history_assets a ON a.org_id = c.org_id AND a.id = c.asset_id
 			WHERE c.org_id = $1 AND c.started_at IS NOT NULL AND c.started_at >= $2 AND c.started_at < $3
 			  AND (c.started_at, c.id) > ($4, $5)
 			ORDER BY c.started_at, c.id LIMIT $6`, c.org, from, to, afterAt, afterID, limit+1)

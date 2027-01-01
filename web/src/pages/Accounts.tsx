@@ -8,6 +8,9 @@ import { SecretForm } from '../components/SecretForm';
 import { credentialKey, credentialTypeOf, noSecret, secretBody, type CredentialType, type SecretInput } from '../lib/secrets';
 import { AssignTemplate } from '../components/AssignTemplate';
 import { NodeTree } from '../components/NodeTree';
+import { IconBtn } from '../components/Icon';
+import { Info } from '../components/Info';
+import { Panel, PanelFoot, Part } from '../components/Panel';
 import { DeleteButton, ErrorLine, Loading, StatusLabel } from '../components/ui';
 import { useDebounced } from '../lib/debounce';
 import { useDateFormat, useT } from '../lib/i18n';
@@ -372,77 +375,72 @@ function TemplatePanel({ template }: { template: AccountTemplate }) {
   const [secret, setSecret] = useState(false);
   const [assigning, setAssigning] = useState(false);
   return (
-    <section className="pn idn-panel" aria-label={template.name}>
-      <div className="sec">
-        <b>{template.name}</b>
-        <StatusLabel status={template.status} />
-        <span className="r">
-          <button type="button" className="btn" aria-label={t('common.close')} onClick={() => { setParams({ tab: 'templates' }, { replace: true }); }}>×</button>
-        </span>
-      </div>
-      <div className="kv">
-        <span className="d">{t('accounts.username')}</span>
-        <span className="b">{template.username}</span>
-        <span className="d">{t('accounts.type')}</span>
-        <span>{t(credentialKey(template.credential_type))}{template.privileged ? ` · ${t('accounts.privileged')}` : ''}</span>
-        <span className="d">{t('acct.secret')}</span>
-        <span>
-          {perAsset ? (
-            t('acct.strategyPerAsset')
-          ) : template.has_secret ? (
-            t('acct.secretSet', { at: template.secret_updated_at ? fmt.dateTime(template.secret_updated_at) : '' })
-          ) : (
-            <span className="hi">{t('acct.none')}</span>
-          )}
-        </span>
-        {perAsset && (
-          <>
-            <span className="d">{t('acct.pushVia')}</span>
-            <span className="b">{template.push_via || t('acct.pushViaAuto')}</span>
-          </>
-        )}
-        {template.credential_type === 'password' && (
-          <>
-            <span className="d">{t('acct.rules')}</span>
-            <span>{rulesSummary(t, template.password_rules)}</span>
-          </>
-        )}
-        <span className="d">{t('acct.madeFrom')}</span>
-        <span>{t('acct.following', { n: template.accounts, following: template.following })}</span>
-      </div>
-      {settings && <TemplateSettings org={p.org} template={template} secrets={p.secrets} onDone={() => { setSettings(false); }} />}
-      {p.secrets && !perAsset && (
-        secret ? (
-          <SecretForm org={p.org} account={template} template onDone={() => { setSecret(false); }} />
-        ) : (
-          <div className="actions pad-top">
-            <button type="button" className="btn" onClick={() => { setSecret(true); }}>
-              {template.has_secret ? t('acct.changeSecret') : t('acct.setSecret')}
-            </button>
-            <span className="f">{t('acct.secretHint')}</span>
-          </div>
-        )
-      )}
-      <div className="sec pad-top">
-        <b>{t('acct.madeFrom')}</b> <span className="d">{template.accounts}</span>
-        {p.write && (
-          <span className="r">
-            <button type="button" className="btn pri" disabled={template.status !== 'active'} title={template.status !== 'active' ? t('acct.disabledHint') : undefined} onClick={() => { setAssigning(true); }}>
-              {t('assign.open')}
-            </button>
+    <Panel
+      label={template.name}
+      title={template.name}
+      state={<StatusLabel status={template.status} />}
+      acts={p.write && !settings && <IconBtn id="edit" label={t('acct.settings')} onClick={() => { setSettings(true); }} />}
+      onClose={() => { setParams({ tab: 'templates' }, { replace: true }); }}
+    >
+      <Part>
+        <div className="kv">
+          <span className="d">{t('accounts.username')}</span>
+          <span className="b">{template.username}</span>
+          <span className="d">{t('accounts.type')}</span>
+          <span>{t(credentialKey(template.credential_type))}{template.privileged ? ` · ${t('accounts.privileged')}` : ''}</span>
+          <span className="d">{t('acct.secret')}</span>
+          <span>
+            {perAsset ? (
+              t('acct.strategyPerAsset')
+            ) : template.has_secret ? (
+              t('acct.secretSet', { at: template.secret_updated_at ? fmt.dateTime(template.secret_updated_at) : '' })
+            ) : (
+              <span className="hi">{t('acct.none')}</span>
+            )}
           </span>
+          {perAsset && (
+            <>
+              <span className="d">{t('acct.pushVia')}</span>
+              <span className="b">{template.push_via || t('acct.pushViaAuto')}</span>
+            </>
+          )}
+          {template.credential_type === 'password' && (
+            <>
+              <span className="d">{t('acct.rules')}</span>
+              <span>{rulesSummary(t, template.password_rules)}</span>
+            </>
+          )}
+          <span className="d">{t('acct.madeFrom')}</span>
+          <span>{t('acct.following', { n: template.accounts, following: template.following })}</span>
+        </div>
+        {settings && <TemplateSettings org={p.org} template={template} secrets={p.secrets} onDone={() => { setSettings(false); }} />}
+        {p.secrets && !perAsset && (
+          secret ? (
+            <SecretForm org={p.org} account={template} template onDone={() => { setSecret(false); }} />
+          ) : (
+            <div className="actions with-info">
+              <button type="button" className="btn" onClick={() => { setSecret(true); }}>
+                {template.has_secret ? t('acct.changeSecret') : t('acct.setSecret')}
+              </button>
+              <Info text={t('acct.secretHint')} />
+            </div>
+          )
         )}
-      </div>
-      <Assigned org={p.org} template={template} />
+      </Part>
+      <Part
+        title={t('acct.madeFrom')}
+        count={template.accounts}
+        acts={p.write && (
+          <button type="button" className="btn" disabled={template.status !== 'active'} title={template.status !== 'active' ? t('acct.disabledHint') : undefined} onClick={() => { setAssigning(true); }}>
+            {t('assign.open')}
+          </button>
+        )}
+      >
+        <Assigned org={p.org} template={template} />
+      </Part>
       {assigning && <AssignTemplate org={p.org} template={template} onClose={() => { setAssigning(false); }} />}
       {p.write && (
-        <div className="actions pad-top danger">
-          <span className="d">{t('acct.manage')}</span>
-          {!settings && (
-            <button type="button" className="btn" onClick={() => { setSettings(true); }}>
-              {t('acct.settings')}
-            </button>
-          )}
+        <PanelFoot>
           <button
             type="button"
             className="btn"
@@ -459,11 +457,11 @@ function TemplatePanel({ template }: { template: AccountTemplate }) {
               onDelete={() => { del.mutate(template.id, { onSuccess: () => { setParams({ tab: 'templates' }, { replace: true }); } }); }}
             />
           )}
-        </div>
+          {update.isError && <ErrorLine error={update.error} />}
+          {del.isError && <ErrorLine error={del.error} />}
+        </PanelFoot>
       )}
-      {update.isError && <ErrorLine error={update.error} />}
-      {del.isError && <ErrorLine error={del.error} />}
-    </section>
+    </Panel>
   );
 }
 

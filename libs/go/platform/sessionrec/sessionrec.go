@@ -33,6 +33,12 @@ import (
 // while object storage or the control plane cannot take them (ADR-0039).
 const DefaultPatience = 15 * time.Minute
 
+// DefaultUploadPatience is how long the gateways retry an upload: a
+// storage chosen in the console may be on the other side of an Internet
+// link (ADR-0163, ADR-0166). The encrypted file waits on the gateway's
+// disk meanwhile, across restarts too.
+const DefaultUploadPatience = 24 * time.Hour
+
 // DataKeys gives recording data keys (openbao.Client).
 type DataKeys interface {
 	RecordingDataKey(ctx context.Context, org string) (openbao.DataKey, error)
@@ -57,18 +63,34 @@ type Report struct {
 	SHA256        string    `json:"sha256,omitempty"`
 	StartedAt     time.Time `json:"started_at"`
 	EndedAt       time.Time `json:"ended_at"`
+	// StorageID names the storage chosen in the console the recording was
+	// sent to (ADR-0166); empty for the installation's own.
+	StorageID string `json:"storage_id,omitempty"`
+}
+
+// Storages tells where a recording is to be stored now (ADR-0166): the
+// uploader, and the storage's id, empty for the installation's own.
+type Storages interface {
+	Current(ctx context.Context) (Uploader, string, error)
 }
 
 // Recorder records to temporary files in Dir, then uploads to Objects.
 type Recorder struct {
 	Keys    DataKeys
 	Objects Uploader
-	CP      Reporter
-	Dir     string // temporary files; os.TempDir() when empty
-	Log     *slog.Logger
+	// Storages, when set, is asked before each upload; Objects then serves
+	// only what it answers.
+	Storages Storages
+	CP       Reporter
+	Dir      string // temporary files; os.TempDir() when empty
+	Log      *slog.Logger
 	// Patience is how long a recording's report is retried while the
 	// control plane cannot record it (DefaultPatience when 0).
 	Patience time.Duration
+	// UploadPatience is how long an upload is retried while object storage
+	// cannot take it (Patience when 0): longer for a bucket on the other
+	// side of an Internet link.
+	UploadPatience time.Duration
 	// Transient tells whether a failed report may pass (the control plane
 	// could not be reached, or failed): it is retried. Any error is, when
 	// nil.
@@ -353,6 +375,9 @@ func (p *pendingRecording) settle() {
 		first = 2 * time.Second
 	}
 	patience := p.r.patience()
+	if p.r.UploadPatience > 0 {
+		patience = p.r.UploadPatience
+	}
 	try := p.upload
 	warn := func(attempt int, err error) {
 		p.log.Warn("session recording upload failed, retrying", "attempt", attempt, "error", err.Error())
@@ -396,6 +421,12 @@ func (p *pendingRecording) uploaded(err error) {
 	p.report()
 }
 
+// uploadTimeout bounds one attempt: 5 minutes, or what the recording takes
+// at 256 KiB/s (2 Mbit/s), whichever is longer.
+func uploadTimeout(size int64) time.Duration {
+	return max(5*time.Minute, time.Duration(size/(256<<10))*time.Second)
+}
+
 // upload puts the file in object storage, once.
 func (p *pendingRecording) upload() error {
 	f, err := os.Open(p.path) // #nosec G304 -- a file the recorder created in its own directory
@@ -403,9 +434,19 @@ func (p *pendingRecording) upload() error {
 		return fmt.Errorf("recording file: %w", err)
 	}
 	defer func() { _ = f.Close() }()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), uploadTimeout(p.Report.Size))
 	defer cancel()
-	return p.r.Objects.Put(ctx, p.key(), f, p.Report.Size, "application/octet-stream")
+	to, id := p.r.Objects, ""
+	if p.r.Storages != nil {
+		if to, id, err = p.r.Storages.Current(ctx); err != nil {
+			return err
+		}
+	}
+	if err := to.Put(ctx, p.key(), f, p.Report.Size, "application/octet-stream"); err != nil {
+		return err
+	}
+	p.Report.StorageID = id
+	return nil
 }
 
 // report tells the control plane about the recording: without its row,

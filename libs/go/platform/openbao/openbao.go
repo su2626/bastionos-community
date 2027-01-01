@@ -38,6 +38,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -78,8 +79,14 @@ type Config struct {
 	ClientKeyFile  string
 	StartupTimeout time.Duration
 
+	// Nodes are the base URLs of the cluster's nodes, when the deployment
+	// knows them (BASTION_OPENBAO_NODES). A full freeze seals each of them
+	// (ADR-0047). Without them, or when OpenBao lists more, its own list
+	// is used.
+	Nodes []string
+
 	// AllowSeal adds sys/seal to the control plane's policy, for an
-	// OpenBao dedicated to BastionOS (ADR-0047). Only the policy command
+	// OpenBao no other application uses (ADR-0047). Only the policy command
 	// sets it: the preflight check never requires it.
 	AllowSeal bool
 }
@@ -153,6 +160,19 @@ func Load(l *config.Loader) *Config {
 	default:
 		l.Fail("BASTION_OPENBAO_ADDR: must start with http:// or https://")
 	}
+	if u != nil && u.Host != "" {
+		for n := range strings.SplitSeq(l.String("OPENBAO_NODES", ""), ",") {
+			if n = strings.TrimSpace(n); n == "" {
+				continue
+			}
+			node, err := nodeURL(n, u)
+			if err != nil {
+				l.Fail("BASTION_OPENBAO_NODES: %v", err)
+				continue
+			}
+			c.Nodes = append(c.Nodes, node)
+		}
+	}
 	if c.AuthMethod != "" && !slices.Contains(AuthMethods, c.AuthMethod) {
 		l.Fail("BASTION_OPENBAO_AUTH_METHOD: must be one of %s", strings.Join(AuthMethods, ", "))
 	}
@@ -183,6 +203,32 @@ func Load(l *config.Loader) *Config {
 		}
 	}
 	return c
+}
+
+// nodeURL returns the base URL of a node given as a URL or as an address,
+// which takes the scheme and the port of base. The scheme is always base's:
+// a node is trusted the way the configured address is.
+func nodeURL(s string, base *url.URL) (string, error) {
+	if !strings.Contains(s, "://") {
+		if ip := net.ParseIP(s); ip != nil || !strings.Contains(s, ":") {
+			port := base.Port()
+			if port == "" {
+				s = base.Scheme + "://" + strings.TrimSuffix(net.JoinHostPort(s, ""), ":")
+			} else {
+				s = base.Scheme + "://" + net.JoinHostPort(s, port)
+			}
+		} else {
+			s = base.Scheme + "://" + s
+		}
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" || u.User != nil || strings.Trim(u.Path, "/") != "" || u.RawQuery != "" {
+		return "", errors.New("must be addresses or base URLs, separated by commas")
+	}
+	if u.Scheme != base.Scheme {
+		return "", fmt.Errorf("must use %s, as BASTION_OPENBAO_ADDR does", base.Scheme)
+	}
+	return u.Scheme + "://" + u.Host, nil
 }
 
 func (c *Config) rootCAs() (*x509.CertPool, error) {

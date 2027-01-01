@@ -30,6 +30,7 @@ COPY --from=python /opt/patroni /opt/patroni
 COPY --from=etcd /usr/local/bin/etcd /usr/local/bin/etcdctl /usr/local/bin/
 COPY --chmod=0755 build/docker/ha-node/etcd.sh /usr/local/bin/bastionos-etcd
 COPY --chmod=0755 build/docker/ha-node/patroni.sh /usr/local/bin/bastionos-patroni
+COPY --chmod=0755 build/docker/ha-node/witness-health.py /usr/local/bin/bastionos-witness-health
 RUN ln -s python3.13 /usr/local/bin/python3 && ln -s python3.13 /usr/local/bin/python \
  && /opt/patroni/bin/patroni --version && etcd --version >/dev/null \
  && mkdir -p /var/lib/etcd && chown postgres:postgres /var/lib/etcd && chmod 700 /var/lib/etcd \

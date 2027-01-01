@@ -77,3 +77,33 @@ export function folderRows(nodes: readonly TreeNode[], open: ReadonlySet<string>
   walk('', 0, '');
   return rows;
 }
+
+/** The ids of a folder and of every folder below it: not valid as its new parent. */
+export function subtree(nodes: readonly TreeNode[], id: string): Set<string> {
+  const out = new Set([id]);
+  let grown = true;
+  while (grown) {
+    grown = false;
+    for (const n of nodes) {
+      if (n.parent_id && out.has(n.parent_id) && !out.has(n.id)) {
+        out.add(n.id);
+        grown = true;
+      }
+    }
+  }
+  return out;
+}
+
+/** How many assets each folder holds, those of its sub-folders included. */
+export function folderCounts(nodes: readonly Pick<Node, 'id' | 'parent_id' | 'assets'>[]): Map<string, number> {
+  const parents = new Map(nodes.map((n) => [n.id, n.parent_id]));
+  const out = new Map(nodes.map((n) => [n.id, 0]));
+  for (const n of nodes) {
+    let at: string | undefined = n.id;
+    for (let i = 0; at !== undefined && out.has(at) && i < 65; i++) {
+      out.set(at, (out.get(at) ?? 0) + (n.assets ?? 0));
+      at = parents.get(at);
+    }
+  }
+  return out;
+}

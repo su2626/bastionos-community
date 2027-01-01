@@ -6,7 +6,7 @@ import { Link, useParams, useSearchParams } from 'react-router';
 import { Player } from '../components/Player';
 import { ErrorLine, Loading } from '../components/ui';
 import { ApiError } from '../lib/http';
-import { size, useConnection } from '../lib/connections';
+import { useConnection } from '../lib/connections';
 import { useDateFormat, useT } from '../lib/i18n';
 import { localZone, useCompliance, useExportActions } from '../lib/compliance';
 import { CastError, CastTooLargeError, MAX_CELLS, useCast, useRecordings, type Recording } from '../lib/recordings';
@@ -153,7 +153,7 @@ export function RecordingsPage() {
                     </td>
                     <td className="d">{fmt.dateTime(r.started_at)}</td>
                     <td className="d">{fmt.dateTime(r.ended_at)}</td>
-                    <td className="d num">{size(r.size_bytes)}</td>
+                    <td className="d num">{fmt.size(r.size_bytes)}</td>
                     <td className="num">
                       {r.status === 'stored' && (
                         <button
@@ -219,9 +219,7 @@ export function RecordingsPage() {
           )}
         </>
       )}
-      <div className="keys">
-        <span>{t('rec.audited')}</span>
-      </div>
+      <p className="f">{t('rec.audited')}</p>
     </>
   );
 }

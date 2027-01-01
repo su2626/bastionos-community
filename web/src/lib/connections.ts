@@ -61,14 +61,6 @@ export function useConnection(org: string, id: string) {
   });
 }
 
-/** A size in bytes, as "512 o", "2.0 Kio" or "3.1 Mio". */
-export function size(n: number): string {
-  if (n < 1024) return `${String(n)} o`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} Kio`;
-  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} Mio`;
-  return `${(n / 1024 / 1024 / 1024).toFixed(1)} Gio`;
-}
-
 export type ConnectionActivity = Schemas['ConnectionActivity'];
 
 /** Connections per day over the last days days, in the browser's time zone. */

@@ -132,12 +132,4 @@ describe('site connectors', () => {
     const panel = await screen.findByRole('region', { name: 'lyon' });
     expect(within(panel).getByRole('link', { name: 'site-lyon' })).toHaveAttribute('href', '/admin/connectors?c=k-lyon');
   });
-
-  it('is under resources in the classic layout', async () => {
-    server('classic');
-    renderApp('/admin/connectors');
-    await waitFor(() => {
-      expect(screen.getByRole('navigation', { name: 'fil d’Ariane' })).toHaveTextContent('Console/Ressources/Passerelles de site');
-    });
-  });
 });

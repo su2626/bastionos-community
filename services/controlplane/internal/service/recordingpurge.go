@@ -22,12 +22,15 @@ import (
 // recordings; not OpenBao, since a deleted object is never decrypted.
 var RecordingsCommand = app.Command{
 	Name:    "recordings",
-	Summary: "session recordings: \"recordings purge\" (retention), \"recordings forget-text\" (search text, ADR-0122)",
+	Summary: "session recordings: \"recordings purge\" (retention), \"recordings forget-text\" (search text, ADR-0122), \"recordings check-storage\" and \"recordings copy\" (object storage, ADR-0163), \"recordings storage\" (the one chosen in the console, ADR-0166)",
 	Run:     runRecordings,
 }
 
 const recordingsUsage = `usage: controlplane recordings purge --older-than DAYSd|off [--org SLUG] [--apply] [--repeat 24h]
        controlplane recordings forget-text [--org SLUG] --apply
+       controlplane recordings check-storage          (writes, reads back and deletes an object of BASTION_S3_*)
+       controlplane recordings copy                   (from BASTION_SOURCE_S3_* to BASTION_S3_*)
+       controlplane recordings storage                (the bucket chosen in the console, nothing without one)
 (every organization when --org is omitted; purge only reports without --apply)`
 
 type orgRecordingPurge struct {
@@ -39,6 +42,15 @@ type orgRecordingPurge struct {
 func runRecordings(ctx context.Context, env app.CommandEnv, args []string) int {
 	if len(args) > 0 && args[0] == "forget-text" {
 		return runForgetText(ctx, env, args[1:])
+	}
+	if len(args) == 1 && args[0] == "check-storage" {
+		return runCheckStorage(ctx, env)
+	}
+	if len(args) == 1 && args[0] == "copy" {
+		return runCopyRecordings(ctx, env)
+	}
+	if len(args) == 1 && args[0] == "storage" {
+		return runShowStorage(ctx, env)
 	}
 	if len(args) == 0 || args[0] != "purge" {
 		fmt.Fprintln(env.Stderr, recordingsUsage)

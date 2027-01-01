@@ -20,7 +20,7 @@ with a reason that the audit log keeps.
 ## Using it
 
 1. **Connections** (`/admin/sessions`): an active SSH connection has a
-   **watch** action (classic layout: **Watch**).
+   **watch** action.
 2. The page `/admin/sessions/:id/live` asks for the reason (1 to 500
    characters), then shows the user's screen at the size of their
    terminal: the last output first (up to 256 KiB per channel), then what

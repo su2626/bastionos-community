@@ -84,6 +84,17 @@ type Transfer struct {
 	StartedAt  time.Time
 	EndedAt    time.Time
 	RecordedAt time.Time
+	// Copy is given with the reports of a copy between two assets, for
+	// their audit events; it is not kept with the operation.
+	Copy *TransferCopy
+}
+
+// TransferCopy ties one side of a copy to the other: an ID both sides
+// report, and the other side's connection and file.
+type TransferCopy struct {
+	ID         uuid.UUID
+	Connection uuid.UUID
+	Path       string
 }
 
 func validPath(p string, required bool) bool {
@@ -99,6 +110,8 @@ func (t Transfer) valid() bool {
 		!operations[t.Operation], !outcomes[t.Outcome],
 		!validPath(t.Path, true), !validPath(t.TargetPath, twoPaths[t.Operation]),
 		!twoPaths[t.Operation] && t.TargetPath != "",
+		t.Copy != nil && (t.Copy.ID == uuid.Nil || t.Copy.Connection == uuid.Nil || !validPath(t.Copy.Path, true) ||
+			(t.Operation != OpDownload && t.Operation != OpUpload)),
 		t.Bytes < 0, t.Bytes > 0 && !whole[t.Operation],
 		t.SHA256 != "" && (!whole[t.Operation] || !sha256RE.MatchString(t.SHA256)),
 		t.Outcome == OutcomeStarted && (t.Bytes != 0 || t.SHA256 != "" || t.Operation == OpExport),
@@ -162,12 +175,34 @@ func (s *Service) AddTransfers(ctx context.Context, org, id uuid.UUID, gateway s
 			if t.SHA256 != "" {
 				data["sha256"] = t.SHA256
 			}
+			if t.Copy != nil {
+				if err := copyData(ctx, tx, org, t.Copy, data); err != nil {
+					return err
+				}
+			}
 			if err := audit.Append(ctx, tx, s.sessionEvent(ctx, tx, FileTransfer, org, id, c, outcome, data)); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
+}
+
+// copyData adds the other side of a copy to the event of this one. Of a
+// connection of another organization, only the copy's ID is told.
+func copyData(ctx context.Context, tx pgx.Tx, org uuid.UUID, c *TransferCopy, data map[string]any) error {
+	data["copy_id"] = c.ID.String()
+	var asset string
+	err := tx.QueryRow(ctx, `SELECT coalesce(a.name, '') FROM connections c
+		LEFT JOIN history_assets a ON a.org_id = c.org_id AND a.id = c.asset_id WHERE c.org_id = $1 AND c.id = $2`, org, c.Connection).Scan(&asset)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	data["copy_connection_id"], data["copy_asset"], data["copy_path"] = c.Connection.String(), asset, c.Path
+	return nil
 }
 
 // Transfers returns one page of the file operations of a connection, in

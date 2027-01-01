@@ -76,7 +76,7 @@ package `gatewayapi`. Only a peer whose certificate names
 |---|---|
 | `POST /internal/v1/gateway/login {username, password, client_address, relay_id?}` | `200 {session, mfa_state, user_id, username}`; `401 INVALID_CREDENTIALS`, `429 RATE_LIMITED`, `403 MFA_ENROLL_REQUIRED`; `403 RELAY_REFUSED` for every user who came through an external access portal (`relay_id`), until external members exist ([ADR-0043](../adr/0043-access-relay.md)) |
 | `POST /internal/v1/gateway/ssh-key/check {username, public_key, client_address, relay_id?}` | `204` when the key is one of the user's; `401 INVALID_CREDENTIALS` otherwise, the same for an unknown or disabled user. Asked before the client signs: nothing is opened or audited |
-| `POST /internal/v1/gateway/ssh-key/login {username, public_key, client_address, relay_id?}` | As `login`, once the gateway has verified the signature; the session is audited with the method `ssh_key`. `403 SSO_REQUIRED`: a user of single sign-on who has not signed in through it for 7 days |
+| `POST /internal/v1/gateway/ssh-key/login {username, public_key, client_address, relay_id?}` | As `login`, once the gateway has verified the signature; the session is audited with the method `ssh_key`. `403 SSO_REQUIRED`: a user of single sign-on who has not signed in through it for 7 days. `403 PASSWORD_EXPIRED` (also of `login`): a directory user who has to change their password there first |
 | `POST /internal/v1/gateway/targets {session, client_address, relay_id?}` | `200 {items: [{org, org_name, asset, address, account, protocol, platform, folder, remarks}], truncated}`: what the menu shows, from the access policies; it grants nothing |
 | `POST /internal/v1/gateway/session {session, …}` | `204`: keeps the session of a menu in use from its idle expiry |
 | `POST /internal/v1/gateway/mfa {session, code, client_address}` | `200 {session}` (a new session); `401 INVALID_CODE` (counts towards the lockout), `401 UNAUTHENTICATED`, `429`, `503 UNAVAILABLE` |
@@ -195,7 +195,8 @@ that address and the relay; the control plane refuses them for now.
    reason (`client_disconnected`, `target_closed`, `expired`, `terminated`,
    `control_plane_lost`, `gateway_shutdown`, or failed with `target_unavailable`,
    `host_key_mismatch`, `jump_host_key_mismatch`, `connector_not_connected`, `connector_refused`,
-   `credential_unsupported`, `target_sign_in_failed`) and the user's control plane session is revoked.
+   `credential_unsupported`, `target_sign_in_failed`, and for a desktop that never appeared `target_refused` or
+   `target_access_denied`) and the user's control plane session is revoked.
 
 ### Telnet targets ([ADR-0074](../adr/0074-telnet-through-the-ssh-gateway.md))
 
@@ -267,7 +268,7 @@ Public API, tag `connections`; console page `/admin/sessions`
   counted per calendar day in the IANA time zone `tz` (default UTC; a
   name, never a path), with the failed ones apart and every day listed;
   the 6 most used assets, the distinct users, and the connections open
-  now. Feeds the classic dashboard.
+  now. Feeds the dashboard.
 - **Termination** needs a reason of 1 to 500 characters without control
   characters (trimmed). It is recorded on the connection (who, when, why)
   and audited as `session.terminated`: the administrator is the actor, the

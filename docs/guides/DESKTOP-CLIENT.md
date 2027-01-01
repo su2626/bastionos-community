@@ -23,9 +23,11 @@ Download the installer of your system from the release of your version
 
 - Windows: `BastionOS_<version>_x64-setup.exe` (installs for you only) or
   the `.msi` (for deployment tools).
-- macOS: `BastionOS_<version>_universal.dmg`. Until the application is
-  notarized, open it the first time with a right click, **Open**.
+- macOS: `BastionOS_<version>_universal.dmg`.
 - Linux: `.deb`, `.rpm` or `.AppImage`. It needs WebKitGTK 4.1.
+
+The Windows and macOS installers are published once they are signed: a
+release that does not list them has none yet.
 
 The installer registers the `bastionos://` links: a button of the console
 opened in your browser reaches the client.
@@ -127,6 +129,7 @@ files of a zip with Authenticode:
 </artifact-configuration>
 ```
 
-Without them the installers are published unsigned and Windows shows
-*unknown publisher*. macOS builds are signed ad hoc until an Apple
-Developer ID (and notarization) is configured.
+Without them the Windows installers are built but not attached to the
+release, since Windows would show *unknown publisher*. macOS builds are
+signed ad hoc, and stay out of the release too until an Apple Developer ID
+and notarization are configured.

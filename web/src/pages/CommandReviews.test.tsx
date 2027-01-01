@@ -69,7 +69,7 @@ describe('command reviews', () => {
     const user = userEvent.setup();
     renderApp('/command-reviews');
     // Every member may be a reviewer: the workspace lists the page.
-    expect((await screen.findAllByRole('link', { name: /validations|Commandes à valider/i })).length).toBeGreaterThan(0);
+    expect(await screen.findByRole('link', { name: 'commandes', current: 'page' })).toBeInTheDocument();
     await user.click(await screen.findByRole('button', { name: 'systemctl restart nginx' }));
     const detail = screen.getByRole('region', { name: 'bob sur root@web-01' });
     expect(within(detail).getByText('Restarts')).toBeInTheDocument();

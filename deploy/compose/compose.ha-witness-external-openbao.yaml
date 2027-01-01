@@ -1,0 +1,29 @@
+# The witness host (compose.ha-witness.yaml) of an installation that uses
+# an OpenBao of your own: the third vote of etcd only (ADR-0146). OpenBao's
+# health also told the control planes that the witness is up, and which
+# version it runs: "health" answers in its place, on the same port and
+# path, from the state of this host's etcd.
+
+services:
+  openbao:
+    profiles: [bundled-openbao-disabled]
+
+  health:
+    image: ${BASTION_REGISTRY:-bastionos}/ha-node:${BASTION_VERSION:-dev}
+    network_mode: host
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    entrypoint: ["/usr/local/bin/bastionos-witness-health"]
+    environment:
+      BASTION_HA_ADDRESS: ${BASTION_HA_ADDRESS}
+      BASTION_VERSION: ${BASTION_VERSION:-dev}
+    secrets: [internal_ca, ha_node_cert, ha_node_key]
+    depends_on:
+      etcd: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/bastionos-witness-health", "check"]
+      interval: 5s
+      timeout: 5s
+      retries: 60

@@ -8,6 +8,7 @@
 import * as D from './data';
 import { demoState } from './server';
 import { desktopFrame } from './desktop';
+import { DemoFiles } from './files';
 import { Shell } from './shell';
 import { runSQL } from './sql';
 import { uuid } from './synth';
@@ -41,6 +42,7 @@ class DemoSocket extends EventTarget {
   onerror: Listener | null = null;
 
   private shell: Shell | undefined;
+  private files: DemoFiles | undefined;
   private connection: string | undefined;
   /** A desktop drawn here: redrawn at the size the view asks for. */
   private desktop: { mode: string; asset: string; account: string } | undefined;
@@ -78,6 +80,10 @@ class DemoSocket extends EventTarget {
     if (typeof data !== 'string') {
       const view = data instanceof ArrayBuffer ? new Uint8Array(data) : ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : undefined;
       if (!view) return;
+      if (this.files) {
+        this.files.binary(view);
+        return;
+      }
       const text = decoder.decode(view);
       if (this.desktop) {
         // The view changed size: the desktop follows, as guacd's does.
@@ -109,6 +115,7 @@ class DemoSocket extends EventTarget {
       this.group = typeof m.group === 'string' ? m.group : '';
       return;
     }
+    if (this.files?.request(m)) return;
     if (m.type !== 'start') return;
     const [, asset = '', account = '', privileged = 'false', mode = 'ssh'] = (typeof m.ticket === 'string' ? m.ticket : '').split('|').map(decodeURIComponent);
     if (mode === 'rdp' || mode === 'vnc') {
@@ -120,6 +127,16 @@ class DemoSocket extends EventTarget {
         this.text({ type: 'ready', asset, account, connection: this.connection, recorded: true, mode, actions: ['connect', 'upload', 'download'] });
         setTimeout(() => { this.paint(width, height); }, 120);
       }, 500);
+      return;
+    }
+    if (mode === 'sftp') {
+      const user = account.replace(/^.*\\/, '');
+      const home = user === 'root' ? '/root' : `/home/${user}`;
+      this.connection = this.open(asset, account, mode);
+      setTimeout(() => {
+        this.files = new DemoFiles(home, (x) => { this.text(x); }, (b) => { this.emit(b); });
+        this.text({ type: 'ready', asset, account, connection: this.connection, recorded: false, mode, home, link: this.files.link, actions: ['connect', 'upload', 'download'] });
+      }, 450);
       return;
     }
     if (mode !== 'ssh' && mode !== 'telnet') {
@@ -289,6 +306,7 @@ class DemoSocket extends EventTarget {
   close(): void {
     if (this.readyState >= 2) return;
     this.shell?.dispose();
+    this.files?.dispose();
     this.end();
     this.readyState = 3;
     const ev = new CloseEvent('close', { code: 1000, wasClean: true });

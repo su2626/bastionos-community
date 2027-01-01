@@ -271,7 +271,7 @@ func TestWebFilesEnds(t *testing.T) {
 	if r := waitEnd(t, cp); r != ReasonTerminated {
 		t.Fatalf("end %q", r)
 	}
-	if got := waitReported(t, cp, 1); len(got) != 1 || got[0] != "upload /big.bin 4 interrupted" {
+	if got := waitReported(t, cp, 2); len(got) != 2 || got[0] != "upload /big.bin 4 interrupted" || got[1] != "remove /big.bin 0 ok" {
 		t.Fatalf("reported %q", got)
 	}
 }
@@ -312,5 +312,96 @@ func TestWebFilesDownloadNeedsItsReport(t *testing.T) {
 			t.Fatal("download acknowledged without its report")
 		}
 		break // a failed result, or the end of the session
+	}
+}
+
+func TestWebFilesCancel(t *testing.T) {
+	gr := grantFor(t, targetServer(t, signer(t)))
+	gr.Mode, gr.Actions = "sftp", []string{"download", "upload"}
+	c, cp, ready := openFiles(t, gr)
+	if ready.Type != "ready" {
+		t.Fatalf("ready: %+v", ready)
+	}
+	c.ws.SetReadLimit(-1)
+	write := func(typ websocket.MessageType, data []byte) {
+		t.Helper()
+		if err := c.ws.Write(context.Background(), typ, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cancel := func(id int64) {
+		t.Helper()
+		b, _ := json.Marshal(fileRequest{Type: "cancel", ID: id})
+		write(websocket.MessageText, b)
+	}
+
+	// An upload stopped midway: canceled, reported with what it wrote, and
+	// its part is gone.
+	if a := c.ask(fileRequest{Type: "put", Path: "/half.bin", Size: 1000}); a.Type != "accept" {
+		t.Fatalf("put: %+v", a)
+	}
+	put := c.id
+	write(websocket.MessageBinary, []byte("part"))
+	// Folders are read while the transfer waits for its bytes; a second
+	// transfer is refused.
+	if a := c.ask(fileRequest{Type: "list", Path: "/"}); !a.OK || len(a.Entries) != 1 {
+		t.Fatalf("list during a put: %+v", a)
+	}
+	if a := c.ask(fileRequest{Type: "get", Path: "/half.bin"}); a.OK || a.Error != "failed" {
+		t.Fatalf("get during a put: %+v", a)
+	}
+	cancel(put)
+	if a := c.answer(); a.Type != "result" || a.ID != put || a.OK || a.Error != "canceled" {
+		t.Fatalf("canceled put: %+v", a)
+	}
+	if a := c.ask(fileRequest{Type: "list", Path: "/"}); !a.OK || len(a.Entries) != 0 {
+		t.Fatalf("after a canceled put: %+v", a)
+	}
+
+	// A cancel that comes after the end changes nothing and has no answer.
+	if a := c.put("/ok.txt", "whole"); !a.OK {
+		t.Fatalf("put: %+v", a)
+	}
+	cancel(c.id)
+	if got, r := c.get("/ok.txt"); !r.OK || got != "whole" {
+		t.Fatalf("get: %q %+v", got, r)
+	}
+
+	// A download stopped midway: more than the socket's buffers hold, so
+	// the gateway is still sending when the cancel comes.
+	big := strings.Repeat("x", 256*1024)
+	const parts = 40
+	if a := c.ask(fileRequest{Type: "put", Path: "/big.bin", Size: int64(parts * len(big))}); a.Type != "accept" {
+		t.Fatalf("put: %+v", a)
+	}
+	for range parts {
+		write(websocket.MessageBinary, []byte(big))
+	}
+	if a := c.answer(); !a.OK {
+		t.Fatalf("put: %+v", a)
+	}
+	if a := c.ask(fileRequest{Type: "get", Path: "/big.bin"}); a.Type != "file" {
+		t.Fatalf("get: %+v", a)
+	}
+	cancel(c.id)
+	for {
+		typ, data := c.read()
+		if typ == websocket.MessageBinary {
+			continue
+		}
+		var a fileAnswer
+		if json.Unmarshal(data, &a) != nil || a.ID != c.id || a.OK || a.Error != "canceled" {
+			t.Fatalf("canceled get: %q", data)
+		}
+		break
+	}
+	if a := c.ask(fileRequest{Type: "list", Path: "/"}); !a.OK || len(a.Entries) != 2 {
+		t.Fatalf("after a canceled get: %+v", a)
+	}
+
+	got := waitReported(t, cp, 6)
+	if len(got) != 6 || got[0] != "upload /half.bin 4 interrupted" || got[1] != "remove /half.bin 0 ok" ||
+		!strings.HasPrefix(got[5], "download /big.bin ") || !strings.HasSuffix(got[5], " interrupted") {
+		t.Fatalf("reported %q", got)
 	}
 }

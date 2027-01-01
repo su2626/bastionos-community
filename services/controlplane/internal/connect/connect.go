@@ -381,6 +381,13 @@ type Service struct {
 	// (ADR-0122); it needs Replayer too.
 	RecordingSearch bool
 	textKick        chan struct{}
+	// Objects deletes the recordings of an erased history (ADR-0164); nil
+	// without object storage.
+	Objects ObjectEraser
+	// Storages opens the storages chosen in the console (ADR-0166); nil
+	// knows only the installation's own (Replayer.Objects, Objects).
+	Storages  Storages
+	eraseKick chan struct{}
 	// GatewayLossLimit returns the installation's gateway loss limit in
 	// seconds (ADR-0047), nil when none is set; a nil func knows none.
 	GatewayLossLimit func(ctx context.Context) (*int, error)
@@ -401,7 +408,7 @@ type Permissions interface {
 // New returns the service on db.
 func New(db *store.DB, inv Wrapper) *Service {
 	s := &Service{db: db, iam: iam.New(db), access: access.New(db), inv: inv, Lifetime: DefaultLifetime, now: time.Now,
-		textKick: make(chan struct{}, 1)}
+		textKick: make(chan struct{}, 1), eraseKick: make(chan struct{}, 1)}
 	if r, ok := inv.(Rotations); ok {
 		s.rotations = r
 	}
@@ -731,7 +738,10 @@ func (s *Service) Authorize(ctx context.Context, r Request) (Grant, error) {
 				FROM accounts ac JOIN assets a ON a.org_id = ac.org_id AND a.id = ac.asset_id
 				JOIN asset_protocols p ON p.org_id = a.org_id AND p.asset_id = a.id AND p.protocol = $3
 				WHERE ac.org_id = $1 AND ac.id = $2 FOR SHARE OF a`, org, account, r.Protocol).
-			Scan(&g.Asset, &g.AssetName, &g.Address, &g.Port, &g.Username, &hostKey, &zoned); err != nil {
+			Scan(&g.Asset, &g.AssetName, &g.Address, &g.Port, &g.Username, &hostKey, &zoned); errors.Is(err, pgx.ErrNoRows) {
+			// Deleted since the access was decided.
+			return ErrTargetNotFound
+		} else if err != nil {
 			return err
 		}
 		if g.CredentialType == inventory.CredentialCertificate && slices.Contains(certificateProtocols, r.Protocol) {

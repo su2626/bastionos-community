@@ -11,6 +11,9 @@
 # The first host's data directory, from the single host's PostgreSQL,
 # becomes the cluster's: the replication role is added once, before
 # Patroni starts it. Another host starts empty and copies the primary.
+# Data that Patroni already ran is never taken over again: it may be behind
+# the other host's, and PostgreSQL started on its own would wait for a
+# standby that cannot reach it.
 set -eu
 
 if [ "${1:-}" = post-bootstrap ]; then
@@ -39,6 +42,12 @@ mkdir -p "$data"
 chmod 700 "$data"
 # PostgreSQL wants its key readable by its owner only.
 install -m 600 "$key" "$run/node.key"
+
+# Patroni keeps its configuration in the data directory: a cluster made
+# from nothing has it, and not the mark of a data directory taken over.
+if [ -e "$data/patroni.dynamic.json" ] && [ ! -e "$data/bastionos-ha" ]; then
+  : > "$data/bastionos-ha"
+fi
 
 if [ -s "$data/PG_VERSION" ] && [ ! -e "$data/bastionos-ha" ]; then
   echo "bastionos-patroni: taking over the data directory of the single host"

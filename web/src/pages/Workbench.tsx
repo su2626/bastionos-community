@@ -4,11 +4,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { CopyButton } from '../components/ui';
-import { size } from '../lib/connections';
 import { downloadFile } from '../lib/download';
 import { Watermark } from '../components/Watermark';
 import { protocolName } from '../lib/databases';
-import { useT } from '../lib/i18n';
+import { useDateFormat, useT } from '../lib/i18n';
 import type { Key } from '../lib/messages';
 import { useSession } from '../lib/session';
 import { refusalKey } from '../lib/terminal';
@@ -174,6 +173,7 @@ export function Workbench({
   extra?: ReactNode;
 }) {
   const t = useT();
+  const fmt = useDateFormat();
   const { session } = useSession();
   const [database, setDatabase] = useState(first);
   const [opened, setOpened] = useState(database);
@@ -412,7 +412,7 @@ export function Workbench({
                 {exported && (
                   <p className={exported.kind === 'failed' ? 'bad wb-error pad' : 'f pad'} role="status">
                     {exported.kind === 'running' && t('wbg.exporting', { what: t('wb.theQuery') })}
-                    {exported.kind === 'done' && t('wbg.exported', { name: exported.name, size: size(exported.bytes), sha: exported.sha256.slice(0, 16) })}
+                    {exported.kind === 'done' && t('wbg.exported', { name: exported.name, size: fmt.size(exported.bytes), sha: exported.sha256.slice(0, 16) })}
                     {exported.kind === 'failed' && exported.message}
                   </p>
                 )}

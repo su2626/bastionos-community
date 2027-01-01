@@ -25,6 +25,7 @@ import (
 	"github.com/su2626/bastionos/libs/go/platform/losslimit"
 
 	"github.com/su2626/bastionos/libs/go/platform/openbao"
+	"github.com/su2626/bastionos/libs/go/platform/recstorage"
 	"github.com/su2626/bastionos/libs/go/platform/sessionrec"
 )
 
@@ -291,6 +292,17 @@ func (c *HTTPControlPlane) Report(ctx context.Context, org, connection string, r
 		sessionrec.Report
 	}{org, r}
 	return c.call(ctx, "/connections/"+connection+"/recordings", body, nil)
+}
+
+// RecordingStorage asks where recordings are to be stored (ADR-0166).
+func (c *HTTPControlPlane) RecordingStorage(ctx context.Context) (recstorage.Location, error) {
+	var out recstorage.Location
+	err := c.call(ctx, recstorage.Path, struct{}{}, &out)
+	var e *APIError
+	if errors.As(err, &e) && e.Status == http.StatusNotFound {
+		return out, recstorage.ErrUnknownRoute
+	}
+	return out, err
 }
 
 // Commands reports statements of the connection.

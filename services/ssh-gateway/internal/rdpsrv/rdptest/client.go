@@ -199,17 +199,28 @@ func (c *Client) connect(o Options) error {
 	if err := c.write(data([]byte{0x28})); err != nil {
 		return err
 	}
-	if p, err := c.slow(); err != nil {
+	p, err := c.slow()
+	if err != nil {
 		return fmt.Errorf("attach user: %w", err)
-	} else if len(p) == 0 || p[0]>>2 != 11 {
+	} else if len(p) < 4 || p[0]>>2 != 11 {
 		return fmt.Errorf("attach user: % x", p)
 	}
-	joins := []int{1007, 1003}
+	initiator := p[2:4]
+	user := 1001 + int(binary.BigEndian.Uint16(initiator))
+	joins := []int{user, 1003}
 	for k := range c.channels {
 		joins = append(joins, 1004+k)
 	}
+	// Every channel has its own ID: mstsc never ends its joins otherwise.
+	seen := map[int]bool{}
 	for _, ch := range joins {
-		if err := c.write(data([]byte{0x38, 0x00, 0x06, byte(ch >> 8), byte(ch)})); err != nil { //nolint:gosec // test values are small
+		if seen[ch] {
+			return fmt.Errorf("channel %d given twice", ch)
+		}
+		seen[ch] = true
+	}
+	for _, ch := range joins {
+		if err := c.write(data([]byte{0x38, initiator[0], initiator[1], byte(ch >> 8), byte(ch)})); err != nil { //nolint:gosec // test values are small
 			return err
 		}
 		if p, err := c.slow(); err != nil {
@@ -223,14 +234,14 @@ func (c *Client) connect(o Options) error {
 	info = le16(info, 0)
 	info = le32(info, 0)
 	info = le32(info, 0x00000010|0x00000001|0x00000002) // unicode, mouse, disable ctrl-alt-del
-	user, pw := utf16le(o.User), utf16le(o.Password)
+	name, pw := utf16le(o.User), utf16le(o.Password)
 	info = le16(info, 0)
-	info = le16(info, len(user))
+	info = le16(info, len(name))
 	info = le16(info, len(pw))
 	info = le16(info, 0)
 	info = le16(info, 0)
 	info = append(info, 0, 0)
-	info = append(append(info, user...), 0, 0)
+	info = append(append(info, name...), 0, 0)
 	info = append(append(info, pw...), 0, 0)
 	info = append(info, 0, 0, 0, 0)
 	if err := c.io(info); err != nil {
@@ -250,6 +261,11 @@ func (c *Client) connect(o Options) error {
 			continue
 		}
 		if binary.LittleEndian.Uint16(pdu)&0x0080 != 0 && len(pdu) > 4 && pdu[4] == 0xff {
+			// mstsc fails ("Fatal error", code 5) when a server sets
+			// EXTENDED_ERROR_MSG_SUPPORTED: only the version is allowed.
+			if len(pdu) < 6 || pdu[5] != 0x03 {
+				return fmt.Errorf("rdptest: license preamble % x", pdu[4:min(len(pdu), 8)])
+			}
 			continue // the license
 		}
 		typ := binary.LittleEndian.Uint16(pdu[2:]) & 0x0f

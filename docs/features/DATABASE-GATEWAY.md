@@ -226,8 +226,11 @@ Kubernetes clusters go through the same gateway ([ADR-0072](../adr/0072-kubernet
   `127.0.0.1:${BASTION_KUBERNETES_PORT:-16443}`; Helm: `dbGateway.kubernetesEnabled` with
   `dbGateway.postgresTLSSecret`, `dbGateway.service.publicKubernetesPort`). The gateway's
   authority goes into the kubeconfig when the control plane has it (`BASTION_DB_PUBLIC_CA_FILE`;
-  Helm `dbGateway.service.publicCAConfigMap`, key `ca.crt`; Compose mounts the development
-  certificate). kubectl, k9s and Lens use the kubeconfig as is.
+  Helm `dbGateway.service.publicCAConfigMap`, key `ca.crt`; Compose mounts the gateway's own
+  certificate, made by the installer for `BASTION_DB_PUBLIC_HOST`, else the host of
+  `BASTION_PUBLIC_URL`). kubectl, k9s and Lens use the kubeconfig as is. After changing that
+  name, or `.secrets/db-listener-tls/cert.pem` for a certificate of your own (never replaced),
+  run `sudo bastionos apply`.
 - The requests of a token from one address are one connection, decided and audited at the first
   one, ended after 5 minutes without a request, at the end of its access, or by an administrator's
   termination, which closes its watches and `exec` streams at once.

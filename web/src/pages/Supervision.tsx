@@ -5,6 +5,8 @@ import { useRef, useState, type SyntheticEvent } from 'react';
 import { useSearchParams } from 'react-router';
 import { GroupCombo } from '../components/GroupCombo';
 import { MemberCombo } from '../components/MemberCombo';
+import { Info } from '../components/Info';
+import { Panel, Part } from '../components/Panel';
 import { DeleteButton, ErrorLine, Loading } from '../components/ui';
 import { useDebounced } from '../lib/debounce';
 import { useDateFormat, useT } from '../lib/i18n';
@@ -135,55 +137,51 @@ function ScopePanel({ org, user, name, onClose }: { org: string; user: string; n
   const first = scope.data?.pages[0];
   const items = scope.data?.pages.flatMap((p) => p.items) ?? [];
   return (
-    <section className="pn" aria-label={t('sup.scopeOf', { name })}>
-      <div className="sec">
-        <b>{t('sup.scopeOf', { name })}</b>
-        <span className="r actions">
-          <button type="button" className="btn" onClick={onClose}>
-            {t('common.close')}
-          </button>
-        </span>
-      </div>
-      {scope.isError && <ErrorLine error={scope.error} />}
-      {scope.isPending ? (
-        <Loading />
-      ) : (
-        <>
-          <p className={first?.all ? 'hi' : undefined}>{first?.all ? t('sup.scopeAll', { n: first.total }) : t('sup.scopeCount', { n: (first?.total ?? 1) - 1 })}</p>
-          <p className="f">{t('sup.scopeNote')}</p>
-          <div className="filter">
-            <span aria-hidden="true">/</span>
-            <input
-              value={text}
-              onChange={(e) => {
-                setText(e.target.value);
-              }}
-              placeholder={t('sup.scopeFilter')}
-              aria-label={t('sup.scopeFilter')}
-              maxLength={200}
-            />
-          </div>
-          <ul className="sup-scope">
-            {items.length === 0 && <li className="f">{t('sup.scopeNone')}</li>}
-            {items.map((u) => (
-              <li key={u.id}>
-                <b>{u.username}</b>
-                {u.display_name && u.display_name !== u.username && <span className="f"> {u.display_name}</span>}
-                {u.id === user && <span className="f"> · {t('sup.self')}</span>}
-                {u.status !== 'active' && <span className="f"> · {t('sup.disabled')}</span>}
-              </li>
-            ))}
-          </ul>
-          {scope.hasNextPage && (
-            <p className="pad">
-              <button type="button" className="btn" disabled={scope.isFetchingNextPage} onClick={() => void scope.fetchNextPage()}>
-                {t('sup.more')}
-              </button>
+    <Panel label={t('sup.scopeOf', { name })} title={t('sup.scopeOf', { name })} phrase onClose={onClose}>
+      <Part>
+        {scope.isError && <ErrorLine error={scope.error} />}
+        {scope.isPending ? (
+          <Loading />
+        ) : (
+          <>
+            <p className="with-info">
+              <span className={first?.all ? 'hi' : undefined}>{first?.all ? t('sup.scopeAll', { n: first.total }) : t('sup.scopeCount', { n: (first?.total ?? 1) - 1 })}</span>
+              <Info text={t('sup.scopeNote')} />
             </p>
-          )}
-        </>
-      )}
-    </section>
+            <div className="filter">
+              <span aria-hidden="true">/</span>
+              <input
+                value={text}
+                onChange={(e) => {
+                  setText(e.target.value);
+                }}
+                placeholder={t('sup.scopeFilter')}
+                aria-label={t('sup.scopeFilter')}
+                maxLength={200}
+              />
+            </div>
+            <ul className="sup-scope">
+              {items.length === 0 && <li className="f">{t('sup.scopeNone')}</li>}
+              {items.map((u) => (
+                <li key={u.id}>
+                  <b>{u.username}</b>
+                  {u.display_name && u.display_name !== u.username && <span className="f"> {u.display_name}</span>}
+                  {u.id === user && <span className="f"> · {t('sup.self')}</span>}
+                  {u.status !== 'active' && <span className="f"> · {t('sup.disabled')}</span>}
+                </li>
+              ))}
+            </ul>
+            {scope.hasNextPage && (
+              <p>
+                <button type="button" className="btn" disabled={scope.isFetchingNextPage} onClick={() => void scope.fetchNextPage()}>
+                  {t('sup.more')}
+                </button>
+              </p>
+            )}
+          </>
+        )}
+      </Part>
+    </Panel>
   );
 }
 

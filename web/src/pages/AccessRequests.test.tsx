@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Lefeuvre IT Systems
 
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { fakeServer, on, ORG, sessionInfo, type Call } from '../test/server';
 import { renderApp } from '../test/render';
@@ -122,6 +122,78 @@ describe('access requests', () => {
     await waitFor(() => { expect(posted(calls, `${base}/access-requests/r-2/approve`)).toHaveLength(1); });
   });
 
+  it('lets an approver change the duration and the start, with a reason, within the workflow’s limit', async () => {
+    const waiting = request({ id: 'r-3', can_approve: true, can_cancel: false, max_duration_minutes: 480 });
+    const calls = server([], true, [
+      on('GET', new RegExp(`^${base}/access-requests\\?view=to_approve`), () => ({ status: 200, body: { items: [waiting] } })),
+      on('GET', new RegExp(`^${base}/access-requests\\?view=mine`), () => ({ status: 200, body: { items: [] } })),
+      on('GET', `${base}/access-requests/r-3`, () => ({ status: 200, body: waiting })),
+      on('POST', `${base}/access-requests/r-3/approve`, () => ({ status: 409, body: { type: 'x', title: 'x', status: 409, code: 'ADJUSTMENT_CHANGES_PATH' } })),
+    ]);
+    const user = userEvent.setup();
+    renderApp(`/requests?request=r-3`);
+    const detail = await screen.findByRole('region', { name: 'Demande d’accès à postgres@pg-01' });
+    const duration = within(detail).getByLabelText('durée accordée');
+    const approve = within(detail).getByRole('button', { name: 'approuver' });
+    expect(duration).toHaveValue(4);
+    expect(approve).toBeEnabled();
+    await user.clear(duration);
+    await user.type(duration, '9');
+    expect(within(detail).getByRole('alert')).toHaveTextContent('De 15 minutes à 8 h.');
+    expect(approve).toBeDisabled();
+    await user.clear(duration);
+    await user.type(duration, '2');
+    expect(approve).toBeDisabled();
+    fireEvent.change(within(detail).getByLabelText('à partir du'), { target: { value: '2030-01-02T08:30' } });
+    await user.type(within(detail).getByLabelText('motif'), 'deux heures suffisent');
+    await user.click(approve);
+    await waitFor(() => {
+      expect(posted(calls, `${base}/access-requests/r-3/approve`)[0]?.body).toEqual({
+        comment: 'deux heures suffisent', seen_duration_minutes: 240, duration_minutes: 120, starts_at: new Date('2030-01-02T08:30').toISOString(),
+      });
+    });
+    expect(await within(detail).findByText(/le circuit demande d’autres approbations/)).toBeInTheDocument();
+  });
+
+  it('approves what the page shows, and shows what another approver changed meanwhile', async () => {
+    let waiting = request({ id: 'r-4', can_approve: true, can_cancel: false, max_duration_minutes: 480 });
+    const calls = server([], true, [
+      on('GET', new RegExp(`^${base}/access-requests\\?view=(to_approve|mine)`), () => ({ status: 200, body: { items: [] } })),
+      on('GET', `${base}/access-requests/r-4`, () => ({ status: 200, body: waiting })),
+      on('POST', `${base}/access-requests/r-4/approve`, () => {
+        waiting = { ...waiting, adjusted_duration_minutes: 480 } as typeof waiting;
+        return { status: 409, body: { type: 'x', title: 'x', status: 409, code: 'REQUEST_CHANGED' } };
+      }),
+    ]);
+    const user = userEvent.setup();
+    renderApp('/requests?request=r-4');
+    const detail = await screen.findByRole('region', { name: 'Demande d’accès à postgres@pg-01' });
+    await user.click(within(detail).getByRole('button', { name: 'approuver' }));
+    expect(await within(detail).findByText(/Un autre approbateur vient de changer/)).toBeInTheDocument();
+    await waitFor(() => { expect(within(detail).getByLabelText('durée accordée')).toHaveValue(8); });
+    expect(posted(calls, `${base}/access-requests/r-4/approve`)[0]?.body).toEqual({ seen_duration_minutes: 240 });
+    await user.click(within(detail).getByRole('button', { name: 'approuver' }));
+    await waitFor(() => { expect(posted(calls, `${base}/access-requests/r-4/approve`)[1]?.body).toEqual({ seen_duration_minutes: 480 }); });
+  });
+
+  it('shows the requester what was asked, what was granted and why', async () => {
+    const granted = request({
+      status: 'approved', current_stage: undefined, can_cancel: false, max_duration_minutes: 480, adjusted_duration_minutes: 120,
+      valid_from: iso(-60_000), valid_until: iso(7140_000),
+      stages: [{ name: 'Équipe', required: 1, status: 'approved', approvers: { users: [], groups: [] },
+        decisions: [{ user: { id: 'u-c', name: 'carol' }, decision: 'approve', at: iso(-60_000), comment: 'deux heures suffisent', duration_minutes: 120 }] }],
+    });
+    server([], true, [
+      on('GET', new RegExp(`^${base}/access-requests\\?view=to_approve`), () => ({ status: 200, body: { items: [] } })),
+      on('GET', new RegExp(`^${base}/access-requests\\?view=mine`), () => ({ status: 200, body: { items: [granted] } })),
+    ]);
+    renderApp('/requests?request=r-1');
+    const detail = await screen.findByRole('region', { name: 'Demande d’accès à postgres@pg-01' });
+    expect(within(detail).getByText(/· 4 h$/)).toBeInTheDocument();
+    expect(within(detail).getByText('fixé par l’approbateur').nextElementSibling).toHaveTextContent('2 h');
+    expect(within(detail).getByText(/deux heures suffisent/)).toBeInTheDocument();
+  });
+
   it('stays readable when the license no longer entitles the module', async () => {
     const granted = request({ status: 'approved', current_stage: undefined, can_cancel: false, can_revoke: true, valid_from: iso(-60_000), valid_until: iso(3600_000) });
     const calls = server([], false, [
@@ -149,6 +221,34 @@ describe('access requests', () => {
 });
 
 describe('approval workflows', () => {
+  it('adds one account of an asset, found as user@asset', async () => {
+    const root = { id: 'acc-1', org_id: ORG.id, asset_id: 'as-1', asset_name: 'web-01', username: 'root', status: 'active' };
+    const deploy = { ...root, id: 'acc-2', username: 'deploy' };
+    const calls = server(['access_requests:read', 'access_requests:configure', 'assets:read', 'accounts:read'], true, [
+      on('GET', new RegExp(`^${base}/approval-workflows`), () => ({ status: 200, body: { items: [] } })),
+      on('GET', new RegExp(`^${base}/access-notification-channels`), () => ({ status: 200, body: { items: [] } })),
+      on('GET', new RegExp(`^${base}/nodes`), () => ({ status: 200, body: { items: [] } })),
+      on('GET', new RegExp(`^${base}/assets\\?`), () => ({ status: 200, body: { items: [{ id: 'as-1', name: 'web-01', protocols: [] }] } })),
+      on('GET', new RegExp(`^${base}/accounts\\?`), () => ({ status: 200, body: { items: [root, deploy] } })),
+      on('GET', `${base}/accounts/acc-1`, () => ({ status: 200, body: root })),
+    ]);
+    const user = userEvent.setup();
+    renderApp('/admin/approval-workflows');
+    await user.click(await screen.findByRole('button', { name: /nouveau/ }));
+    const designer = screen.getByRole('region', { name: 'Concepteur de circuit' });
+    expect(within(designer).getByRole('combobox', { name: 'assets (tous leurs comptes)' })).toBeInTheDocument();
+    const field = within(designer).getByRole('combobox', { name: 'comptes précis' });
+    await user.type(field, 'root@web');
+    // The server gets the asset's part: it does not search both joined.
+    await waitFor(() => { expect(calls.some((c) => c.path.startsWith(`${base}/accounts?`) && c.path.includes('q=web'))).toBe(true); });
+    await user.click(await within(designer).findByRole('option', { name: 'root@web-01' }));
+    expect(await within(designer).findByRole('button', { name: /root@web-01/ })).toBeInTheDocument();
+    // Chosen once, no longer offered.
+    await user.click(field);
+    expect(await within(designer).findByRole('option', { name: 'deploy@web-01' })).toBeInTheDocument();
+    expect(within(designer).queryByRole('option', { name: 'root@web-01' })).toBeNull();
+  });
+
   it('designs a workflow with a condition, then creates it', async () => {
     const calls = server(['access_requests:read', 'access_requests:configure', 'members:read', 'groups:read', 'assets:read'], true, [
       on('GET', new RegExp(`^${base}/approval-workflows`), () => ({ status: 200, body: { items: [] } })),

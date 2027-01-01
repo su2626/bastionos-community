@@ -69,6 +69,8 @@ var readOnlyOrgAllowed = map[string]bool{
 	"CancelAccessRequest": true,
 	"RevokeAccessRequest": true,
 	"DenyCommandReview":   true,
+	"DenyAssetDeletion":   true,
+	"CancelAssetDeletion": true,
 	"RemoveMember":        true,
 	"RemoveGroupMember":   true,
 	"DeleteRoleBinding":   true,

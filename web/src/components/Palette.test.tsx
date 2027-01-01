@@ -52,7 +52,7 @@ describe('command palette', () => {
     expect(options[0]).toHaveTextContent('Règles d’accès');
     await user.keyboard('{Enter}');
     expect(screen.queryByRole('dialog', { name: 'Aller à, se connecter' })).not.toBeInTheDocument();
-    expect(await screen.findByRole('link', { name: /règles/, current: 'page' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Règles d’accès' })).toBeInTheDocument();
   });
 
   it('leaves Ctrl+K to the remote shell inside a web terminal', async () => {
@@ -75,7 +75,7 @@ describe('command palette', () => {
     serve('classic');
     const user = userEvent.setup();
     renderApp('/');
-    await user.click(await screen.findByRole('button', { name: /chercher/ }));
+    await user.click(await screen.findByRole('button', { name: 'Aller à, se connecter' }));
     await user.type(screen.getByRole('combobox'), '10.2.1');
     expect(await screen.findByRole('option', { name: /postgres@prd-pg-01/ })).toHaveTextContent('10.2.1.24');
     // files-01 allows files only: no shell to offer.

@@ -78,6 +78,10 @@ type webMessage struct {
 	Mode    string   `json:"mode,omitempty"`
 	Home    string   `json:"home,omitempty"`
 	Actions []string `json:"actions,omitempty"`
+	// Link comes with the ready of a file browser: the secret by which
+	// another file browser of the same user copies from this one
+	// (webcopy.go).
+	Link string `json:"link,omitempty"`
 	// Channel comes with the ready and channel messages of a live view
 	// (live.go): the session channel being shown.
 	Channel int `json:"channel,omitempty"`

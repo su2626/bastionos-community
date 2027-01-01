@@ -148,8 +148,9 @@ rules, audit and recording as in the browser.
 
 When your organization uses approvals (premium Access Workflow), open
 **Requests**, choose the accounts, say why and for how long, and send. You
-get the access when the approvers accept, for the time they granted. You
-can end it early.
+get the access when the approvers accept, for the time they granted. An
+approver may shorten or lengthen it, or move its start, and says why: the
+request shows what you asked and what you got. You can end it early.
 
 ## 6. Sharing a session
 

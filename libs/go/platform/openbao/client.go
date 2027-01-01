@@ -31,6 +31,9 @@ type Client struct {
 	token     *api.Secret
 	expiresAt time.Time
 	loggedIn  time.Time
+	// nodes are the API addresses of the cluster, as last listed
+	// (learnNodes).
+	nodes []string
 	// grace keeps a token just obtained from being dropped (tokenRefused).
 	grace time.Duration
 
@@ -239,6 +242,16 @@ func (c *Client) Authenticated() bool {
 	return c.token != nil && (c.expiresAt.IsZero() || time.Now().Before(c.expiresAt) || c.token.Auth.LeaseDuration == 0)
 }
 
+// stale reports whether less than a tenth of the token's lifetime is left:
+// a renewal could come too late. A token just obtained or renewed never is.
+// c.mu is held.
+func (c *Client) stale() bool {
+	if c.token == nil || c.token.Auth == nil || c.token.Auth.LeaseDuration == 0 || c.expiresAt.IsZero() {
+		return false
+	}
+	return time.Until(c.expiresAt) < time.Duration(c.token.Auth.LeaseDuration)*time.Second/10
+}
+
 // LoginWithRetry logs in, retrying with exponential backoff until it
 // succeeds or timeout elapses. A failed preflight check (PreflightError)
 // is returned at once.
@@ -299,8 +312,16 @@ func (c *Client) run(ctx context.Context, onRefused func(error)) {
 	defer c.revoke()
 	for ctx.Err() == nil {
 		c.mu.RLock()
-		tok := c.token
+		tok, stale := c.token, c.stale()
 		c.mu.RUnlock()
+		if tok != nil && stale {
+			// Obtained at start, then not renewed while the instance waited
+			// on standby (ADR-0143). The watcher would count a whole new
+			// lifetime from now before it gave the dead token up.
+			c.log.Info("openbao token expired while this instance waited, logging in again")
+			c.clearToken()
+			tok = nil
+		}
 		if tok == nil {
 			var pe *PreflightError
 			if err := c.LoginWithRetry(ctx, time.Minute); errors.As(err, &pe) {
@@ -329,7 +350,7 @@ func (c *Client) watch(ctx context.Context, w *api.LifetimeWatcher) {
 		case <-ctx.Done():
 			return
 		case <-c.refused:
-			c.log.Warn("openbao no longer accepts the token (OpenBao reset or token revoked), logging in again")
+			c.log.Warn("openbao no longer accepts the token (expired, revoked or OpenBao reset), logging in again")
 			c.clearToken()
 			return
 		case err := <-w.DoneCh():
@@ -373,6 +394,7 @@ func (c *Client) revoke() {
 // token for this component.
 func (c *Client) HealthCheck(ctx context.Context) error {
 	if !c.Authenticated() {
+		c.expired()
 		return ErrNotAuthenticated
 	}
 	if _, err := c.api.Auth().Token().LookupSelfWithContext(ctx); err != nil {
@@ -394,7 +416,24 @@ func (c *Client) tokenRefused(err error) {
 	c.mu.RLock()
 	young := time.Since(c.loggedIn) < c.grace
 	c.mu.RUnlock()
-	if young || c.refused == nil {
+	if !young {
+		c.loginAgain()
+	}
+}
+
+// expired tells Run to log in again when the token it holds is past its
+// lifetime: renewals failed, or the machine was suspended.
+func (c *Client) expired() {
+	c.mu.RLock()
+	held := c.token != nil
+	c.mu.RUnlock()
+	if held {
+		c.loginAgain()
+	}
+}
+
+func (c *Client) loginAgain() {
+	if c.refused == nil {
 		return
 	}
 	select {

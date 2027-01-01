@@ -231,13 +231,22 @@ func inspection(reg *license.TrustRegistry, v *license.Verified) *license.Inspec
 // licenseDoc may be the file a license is delivered in, which carries a
 // registry too (control center ADR-0011): its registry is used unless
 // registryDoc is given. Both are verified as if imported apart. It may also
-// be a grace extension for the stored license (ADR-0162).
+// be a grace extension for the stored license (ADR-0162), or a trust
+// registry alone, which leaves the stored license in place.
 func (s *Store) Import(ctx context.Context, by uuid.UUID, licenseDoc, registryDoc []byte) (State, error) {
 	if lic, reg, ok := license.SplitBundle(licenseDoc); ok {
 		licenseDoc = lic
 		if registryDoc == nil {
 			registryDoc = reg
 		}
+	}
+	if registryDoc == nil && license.IsRegistry(licenseDoc) {
+		err := s.importRegistry(ctx, licenseDoc)
+		s.forget()
+		if err != nil {
+			return State{}, err
+		}
+		return s.State(ctx)
 	}
 	if license.IsExtension(licenseDoc) {
 		err := s.importExtension(ctx, licenseDoc, registryDoc)
@@ -323,6 +332,42 @@ func (s *Store) Import(ctx context.Context, by uuid.UUID, licenseDoc, registryDo
 		return State{}, refusal
 	}
 	return s.State(ctx)
+}
+
+// importRegistry stores a trust registry imported alone, under the checks
+// of one that comes with a license: signed by the root, never older than
+// the stored one. It is how an isolated license is revoked (ADR-0162).
+func (s *Store) importRegistry(ctx context.Context, doc []byte) error {
+	now := s.now()
+	return s.db.InOrg(ctx, store.SystemOrgID, func(tx pgx.Tx) error {
+		r, err := scanRow(tx.QueryRow(ctx, `SELECT `+rowColumns+` FROM installation_license WHERE id = 1 FOR UPDATE`))
+		if err != nil {
+			return err
+		}
+		_, current, _ := s.verify(r, now)
+		r.registry = doc
+		reg, _, why := s.verify(r, now)
+		if reg == nil {
+			return &RefusedError{Reason: why}
+		}
+		version := max(int64(min(reg.Version, uint64(1<<62))), r.registryVersion) //nolint:gosec // bounded above
+		if _, err := tx.Exec(ctx, `UPDATE installation_license SET registry = $1, registry_version = $2, updated_at = $3 WHERE id = 1`,
+			doc, version, now); err != nil {
+			return err
+		}
+		action, id := "import_registry", "none"
+		if current != nil {
+			id = current.Payload.LicenseID
+			if why == ReasonRevoked {
+				action = "revoke"
+			}
+		}
+		return audit.Append(ctx, tx, audit.Event{
+			Schema: audit.AdminChange, Org: store.SystemOrgID, Outcome: audit.Success,
+			Target: map[string]string{"license_id": id},
+			Data:   audit.Change("license", action, id, map[string]any{"registry_version": version}),
+		})
+	})
 }
 
 // keepRegistry stores the registry that came with a refused license when a

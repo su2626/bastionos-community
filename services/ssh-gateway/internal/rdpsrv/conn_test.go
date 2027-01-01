@@ -17,6 +17,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"strconv"
 	"testing"
 	"time"
 
@@ -156,6 +157,60 @@ func TestSessionEndToEnd(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestStaticChannels connects with as many static channels as real clients
+// ask for: mstsc and Windows App ask for four and more, and every channel
+// needs an MCS ID of its own, the user's included.
+func TestStaticChannels(t *testing.T) {
+	for _, n := range []int{0, 1, 3, 4, 5, 31} {
+		t.Run(strconv.Itoa(n), func(t *testing.T) {
+			names := append([]string{}, "rdpdr", "rdpsnd", "cliprdr", "drdynvc")
+			for i := len(names); i < n; i++ {
+				names = append(names, "chan"+strconv.Itoa(i))
+			}
+			names = names[:n]
+			last := make(chan string, 1)
+			addr, done := serve(t, func(c *rdpsrv.Conn) error {
+				if err := c.License(); err != nil {
+					return err
+				}
+				if err := c.Activate(64, 32); err != nil {
+					return err
+				}
+				for {
+					ev, err := c.ReadEvent()
+					if err != nil {
+						return err
+					}
+					switch {
+					case ev.Kind == rdpsrv.Refresh && n == 0:
+						return nil
+					case ev.Kind == rdpsrv.Channel:
+						last <- ev.Channel + ":" + string(ev.Data)
+						return nil
+					}
+				}
+			})
+			cl, err := rdptest.Dial(addr, rdptest.Options{User: "ticket", Password: "x", Width: 1024, Height: 768, Bpp: 32, Channels: names})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = cl.Close() }()
+			if n > 0 {
+				// The last channel is the one that met the user's own.
+				if err := cl.SendChannel(names[n-1], []byte("hello")); err != nil {
+					t.Fatal(err)
+				}
+				if got := <-last; got != names[n-1]+":hello" {
+					t.Fatalf("channel message %q", got)
+				}
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

@@ -8,7 +8,7 @@ import {
   applyBranding,
   brandTokens,
   contrast,
-  currentTheme,
+  currentMode,
   MAX_FAVICON_BYTES,
   MAX_LOGO_BYTES,
   parseHex,
@@ -26,7 +26,7 @@ import { useT } from '../lib/i18n';
 import { useLicense } from '../lib/license';
 import type { Key } from '../lib/messages';
 import { useSession } from '../lib/session';
-import type { UITheme } from '../lib/themes';
+import { modeOf, UI_MODES, type UIMode } from '../lib/themes';
 
 /*
  * The console in the customer's colours (ADR-0104), Enterprise Basic: the
@@ -138,14 +138,7 @@ function ImageField({
   );
 }
 
-const THEME_LABELS: [UITheme, Key][] = [
-  ['amber', 'brand.th.amber'],
-  ['slate', 'brand.th.slate'],
-  ['phosphor', 'brand.th.phosphor'],
-  ['paper', 'brand.th.paper'],
-  ['classic', 'brand.th.classic'],
-  ['classic-dark', 'brand.th.classicDark'],
-];
+const MODE_LABELS: Record<UIMode, Key> = { dark: 'theme.dark', light: 'theme.light' };
 
 const ratio = (n: number) => `${n.toFixed(1).replace('.', ',')}:1`;
 
@@ -164,19 +157,16 @@ function ContrastTable({ accent }: { accent: string }) {
         </tr>
       </thead>
       <tbody>
-        {THEME_LABELS.map(([id, label]) => {
+        {UI_MODES.map((id) => {
           const th = THEME_SURFACES[id];
-          if (!th) return null;
           const tk = brandTokens(id, accent);
           const hi = tk['--hi'] ?? th.hi;
           const onHi = tk['--on-hi'] ?? th.ink;
-          const fill = tk['--top'] ?? hi;
-          const onFill = tk['--top-fg'] ?? onHi;
           const page = Math.min(...th.surfaces.map((s) => contrast(hi, s)));
-          const bar = contrast(onFill, fill);
+          const bar = contrast(onHi, hi);
           return (
             <tr key={id}>
-              <th scope="row">{t(label)}</th>
+              <th scope="row">{t(MODE_LABELS[id])}</th>
               <td>
                 <span className="brand-sw" style={{ background: th.bg, color: hi }}>
                   Aa
@@ -184,7 +174,7 @@ function ContrastTable({ accent }: { accent: string }) {
                 <span className={page >= 4.5 ? 'go' : 'bad'}>{ratio(page)}</span>
               </td>
               <td>
-                <span className="brand-sw" style={{ background: fill, color: onFill }}>
+                <span className="brand-sw" style={{ background: hi, color: onHi }}>
                   Aa
                 </span>{' '}
                 <span className={bar >= 4.5 ? 'go' : 'bad'}>{ratio(bar)}</span>
@@ -213,7 +203,7 @@ export function BrandingPage() {
   const [confirm, setConfirm] = useState(false);
   const ids = { name: useId(), accent: useId(), accentHex: useId(), logo: useId(), logoDark: useId(), favicon: useId(), motd: useId(), banner: useId() };
   const d = draft ?? draftOf(saved.data);
-  const theme = session.preferences.ui_theme;
+  const mode = modeOf(session.preferences.ui_theme);
   // Closed by the license (or never opened): readable, and only reset.
   const open = !license.data || license.data.features.includes('branding');
   const locked = !canWrite || !open;
@@ -225,11 +215,11 @@ export function BrandingPage() {
     if (!draft || !accentOk) return undefined;
     const base: Branding = { ...(saved.data ?? { customized: false }) };
     delete base.accent;
-    applyBranding(theme, draft.accent ? { ...base, accent: draft.accent } : base);
+    applyBranding(mode, draft.accent ? { ...base, accent: draft.accent } : base);
     return () => {
-      applyBranding(currentTheme(), client.getQueryData<Branding>(['branding']));
+      applyBranding(currentMode(), client.getQueryData<Branding>(['branding']));
     };
-  }, [draft, accentOk, theme, saved.data, client]);
+  }, [draft, accentOk, mode, saved.data, client]);
 
   if (saved.isPending) return <Loading />;
   if (saved.isError) return <ErrorLine error={saved.error} />;

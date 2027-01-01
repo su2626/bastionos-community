@@ -128,8 +128,7 @@ describe('audit', () => {
     const nextButton = await screen.findByRole('button', { name: /suivant/ });
     await waitFor(() => { expect(nextButton).toBeEnabled(); });
     await user.click(screen.getByRole('button', { name: 'connexions' }));
-    expect(screen.getByRole('button', { name: /suivant/ })).toBeDisabled();
-    await user.click(screen.getByRole('button', { name: /suivant/ }));
+    expect(screen.queryByRole('button', { name: /suivant/ })).not.toBeInTheDocument();
     await waitFor(() => { expect(screen.queryByTitle('bastionos.audit.admin.change/v1')).not.toBeInTheDocument(); });
     expect(calls.some((c) => c.path.includes('category=auth') && c.path.includes('cursor'))).toBe(false);
   });
@@ -139,13 +138,15 @@ describe('audit', () => {
     cmd.envelope.data = { command: 'rm -rf /var/log', channel: 1 };
     const pol = event(4, 'bastionos.audit.admin.change/v1', { type: 'user', id: BOB, display: 'bob' });
     pol.envelope.data = { resource: 'access_policy', action: 'update', resource_id: 'p-1', fields: ['schedule'] };
+    const copied = event(5, 'bastionos.audit.transfer.file/v1', { type: 'user', id: BOB, display: 'bob' });
+    copied.envelope.data = { operation: 'upload', path: '/srv/app.yml', copy_id: 'c-1', copy_asset: 'web-02', copy_path: '/etc/app.yml' };
     fakeServer([
       on('GET', '/auth/session', () => ({ status: 200, body: sessionInfo() })),
       on('GET', /^\/orgs\?/, () => ({ status: 200, body: { items: [ORG] } })),
       on('GET', `/orgs/${ORG.id}/permissions`, () => ({ status: 200, body: { permissions: ['assets:read', 'audit:read', 'policies:read'] } })),
       on('GET', new RegExp(`^/orgs/${ORG.id}/access-policies`), () => ({ status: 200, body: { items: [{ id: 'p-1', name: 'web-prod', effect: 'allow' }] } })),
       on('GET', new RegExp(`^/orgs/${ORG.id}/assets`), () => ({ status: 200, body: { items: [] } })),
-      on('GET', new RegExp(`^/orgs/${ORG.id}/audit-events`), () => ({ status: 200, body: { items: [cmd, pol] } })),
+      on('GET', new RegExp(`^/orgs/${ORG.id}/audit-events`), () => ({ status: 200, body: { items: [cmd, pol, copied] } })),
     ]);
     renderApp('/admin/audit');
     const refused = await screen.findByText('Commande refusée');
@@ -154,5 +155,6 @@ describe('audit', () => {
     const change = screen.getByText('Règle d’accès : modification');
     expect(await screen.findByText('web-prod · schedule')).toBeInTheDocument();
     expect(change.closest('tr')).toHaveTextContent('web-prod · schedule');
+    expect(screen.getByText('/srv/app.yml ← web-02:/etc/app.yml')).toBeInTheDocument();
   });
 });

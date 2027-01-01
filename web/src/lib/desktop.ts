@@ -122,8 +122,12 @@ export function rdpFile(ticket: string, host: string, port: number): string {
     'redirectsmartcards:i:0',
     'redirectcomports:i:0',
     'audiomode:i:2',
-    'screen mode id:i:1',
-    'dynamic resolution:i:1',
+    // Full screen, at the screen's size: a file that names no size opens a
+    // small window, and the gateway keeps the size of the start. Back in a
+    // window, the picture is scaled to fit it.
+    'screen mode id:i:2',
+    'dynamic resolution:i:0',
+    'smart sizing:i:1',
     '',
   ].join('\r\n');
 }

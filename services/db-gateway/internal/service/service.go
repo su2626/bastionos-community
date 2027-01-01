@@ -31,6 +31,7 @@ import (
 	"github.com/su2626/bastionos/libs/go/platform/openbao"
 	"github.com/su2626/bastionos/libs/go/platform/preauth"
 	"github.com/su2626/bastionos/libs/go/platform/proxyproto"
+	"github.com/su2626/bastionos/libs/go/platform/recstorage"
 	"github.com/su2626/bastionos/libs/go/platform/sessionrec"
 	"github.com/su2626/bastionos/libs/go/platform/targetguard"
 	"github.com/su2626/bastionos/services/db-gateway/internal/dbcore"
@@ -74,8 +75,9 @@ const Name = "db-gateway"
 //     BASTION_DB_KUBERNETES_ADDR: the Kubernetes API listener (ADR-0072),
 //     with their certificate for clients in BASTION_DB_TLS_CERT_FILE and
 //     BASTION_DB_TLS_KEY_FILE. They need internal mTLS and OpenBao.
-//   - BASTION_S3_* (libs/go/platform/objectstore), BASTION_RECORDING_DIR
-//     and BASTION_SESSION_RECORDING (auto, required): the streams of
+//   - BASTION_S3_* (libs/go/platform/objectstore), BASTION_RECORDING_DIR,
+//     BASTION_RECORDING_UPLOAD_PATIENCE (how long an upload is retried,
+//     15m) and BASTION_SESSION_RECORDING (auto, required): the streams of
 //     Kubernetes exec and attach are recorded like SSH sessions
 //     (ADR-0084); required refuses to start without a bucket, auto relays
 //     them unrecorded without one.
@@ -513,12 +515,17 @@ func streamRecorder(a *app.App, bao *openbao.Client, cp *dbcore.HTTPControlPlane
 		return nil, nil
 	}
 	dir := a.Config.String("RECORDING_DIR", "")
+	uploadPatience := a.Config.Duration("RECORDING_UPLOAD_PATIENCE", sessionrec.DefaultUploadPatience)
 	if dir != "" {
 		if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 			return nil, errors.New("BASTION_RECORDING_DIR: not a directory")
 		}
 	}
-	rec := &sessionrec.Recorder{Keys: bao, Objects: objects, CP: cp, Dir: dir, Log: a.Logger,
+	// The bucket an administrator chose in the console, or this one
+	// (ADR-0166).
+	where := &recstorage.Resolver{Own: objects, Ask: cp.RecordingStorage, Log: a.Logger}
+	a.Go(where.Watch)
+	rec := &sessionrec.Recorder{Keys: bao, Objects: objects, Storages: where, CP: cp, Dir: dir, Log: a.Logger, UploadPatience: uploadPatience,
 		Transient: dbcore.Transient, Held: func(err error) bool { return dbcore.Code(err) == "CONNECTION_STATE" }}
 	// What a previous run left unsettled in BASTION_RECORDING_DIR
 	// (ADR-0052), before any new stream writes there.

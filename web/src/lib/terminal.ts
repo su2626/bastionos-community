@@ -37,7 +37,7 @@ export function terminalURL(loc: Pick<Location, 'protocol' | 'host'> = window.lo
 
 /** A control message of the gateway. */
 export type Control =
-  | { type: 'ready'; asset?: string; account?: string; connection?: string; recorded?: boolean; mode?: string; home?: string; actions?: string[] }
+  | { type: 'ready'; asset?: string; account?: string; connection?: string; recorded?: boolean; mode?: string; home?: string; actions?: string[]; link?: string }
   | { type: 'exit'; status?: number; reason?: string }
   | { type: 'error'; code: string; message?: string };
 

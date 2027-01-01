@@ -40,6 +40,23 @@ func bindingCookie(value string) string {
 	return c.String()
 }
 
+// refusalCode is what the login page is told of a refused login: why
+// BastionOS does not let in someone the provider did sign in, and nothing of
+// a login that went wrong before that.
+func refusalCode(reason string) string {
+	switch reason {
+	case sso.RefusedUsername:
+		return "SSO_USERNAME_INVALID"
+	case sso.RefusedUsernameTaken:
+		return "SSO_USERNAME_TAKEN"
+	case sso.RefusedNotProvisioned, sso.RefusedNotMember:
+		return "SSO_NOT_PROVISIONED"
+	case sso.RefusedUserDisabled:
+		return "SSO_USER_DISABLED"
+	}
+	return "SSO_FAILED"
+}
+
 // loginError is where a failed single sign-on sends the browser.
 func loginError(code string) *string {
 	u := "/login?sso_error=" + url.QueryEscape(code)
@@ -173,7 +190,7 @@ func (s *Server) FinishSingleSignOn(ctx context.Context, req apigen.FinishSingle
 		if err := s.Auth.Refused(ctx, r.RefusalMethod(), r.Reason, r.User, "", extra, c); !errors.Is(err, auth.ErrInvalidCredentials) {
 			return nil, err
 		}
-		return back("SSO_FAILED")
+		return back(refusalCode(r.Reason))
 	case err != nil:
 		return nil, err
 	}

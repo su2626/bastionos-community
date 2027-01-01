@@ -19,7 +19,7 @@ export interface AssetFilter {
   q?: string;
   status?: 'active' | 'disabled';
   platform?: string;
-  /** Assets in this node or below it. */
+  /** Assets in this node or below it; NO_NODE for those in none. */
   node_id?: string;
   /** Assets carrying every one of these tags. */
   tags?: string[];
@@ -121,7 +121,11 @@ export function useAccounts(org: string, asset: string, enabled = true) {
 
 function useInvalidateInventory(org: string) {
   const qc = useQueryClient();
-  return () => qc.invalidateQueries({ queryKey: ['inventory', org] });
+  return () => {
+    // A deletion request says whether its asset is disabled (ADR-0165).
+    void qc.invalidateQueries({ queryKey: ['asset-deletion-requests', org] });
+    return qc.invalidateQueries({ queryKey: ['inventory', org] });
+  };
 }
 
 export function useCreateAsset(org: string) {
@@ -140,12 +144,13 @@ export function useUpdateAsset(org: string, id: string) {
   });
 }
 
-/** Deletes an asset nothing refers to, with its accounts and their secrets. */
-export function useDeleteAsset(org: string) {
-  const invalidate = useInvalidateInventory(org);
-  return useMutation({
-    mutationFn: (id: string) => api<undefined>('DELETE', `/orgs/${org}/assets/${id}`),
-    onSuccess: invalidate,
+/** What deleting an asset would take, and what stands in its way. */
+export function useAssetDeletion(org: string, id: string) {
+  return useQuery({
+    queryKey: ['asset-deletion', org, id],
+    queryFn: ({ signal }) => api<Schemas['AssetDeletion']>('GET', `/orgs/${org}/assets/${id}/deletion`, undefined, signal),
+    staleTime: 0,
+    gcTime: 0,
   });
 }
 
@@ -176,6 +181,40 @@ export function useDeleteNode(org: string) {
 
 /** The nil UUID: as a node_id or parent_id, "no node" or "top level". */
 export const NO_NODE = '00000000-0000-0000-0000-000000000000';
+
+/** An asset and the folder it goes to, NO_NODE for none. */
+export interface Filing {
+  id: string;
+  node_id: string;
+}
+
+/**
+ * Files assets in folders, a few at a time. One that fails does not stop the
+ * others: the result says which are done and why the rest is not.
+ */
+export function useFileAssets(org: string) {
+  const invalidate = useInvalidateInventory(org);
+  return useMutation({
+    mutationFn: async (moves: readonly Filing[]) => {
+      const queue = [...moves];
+      const done = new Set<string>();
+      let error: unknown = null;
+      const worker = async () => {
+        for (let m = queue.shift(); m; m = queue.shift()) {
+          try {
+            await api<Asset>('PATCH', `/orgs/${org}/assets/${m.id}`, { node_id: m.node_id });
+            done.add(m.id);
+          } catch (e) {
+            error ??= e;
+          }
+        }
+      };
+      await Promise.all([worker(), worker(), worker(), worker()]);
+      return { done, error };
+    },
+    onSettled: invalidate,
+  });
+}
 
 /**
  * Creates an account on an asset, then stores its secret when one is given.

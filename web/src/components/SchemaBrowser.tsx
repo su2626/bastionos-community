@@ -25,9 +25,8 @@ import {
   type Index,
   type Sort,
 } from '../lib/catalog';
-import { size } from '../lib/connections';
 import { downloadFile } from '../lib/download';
-import { useT } from '../lib/i18n';
+import { useDateFormat, useT } from '../lib/i18n';
 import type { Answer, ExportAnswer } from '../lib/useWorkbench';
 import type { ExportRequest, Result } from '../lib/workbench';
 import { CopyButton } from './ui';
@@ -430,6 +429,7 @@ export function SchemaBrowser({
   onSwitch: (db: string) => void;
 }) {
   const t = useT();
+  const fmt = useDateFormat();
   const [chosen, setChosen] = useState<Chosen | null>(null);
   const [tab, setTab] = useState<'rows' | 'structure'>('rows');
   const [format, setFormat] = useState<ExportRequest['format']>('sql');
@@ -530,7 +530,7 @@ export function SchemaBrowser({
                 )}
               </>
             )}
-            {exp.kind === 'done' && t('wbg.exported', { name: exp.name, size: size(exp.bytes), sha: exp.sha256.slice(0, 16) })}
+            {exp.kind === 'done' && t('wbg.exported', { name: exp.name, size: fmt.size(exp.bytes), sha: exp.sha256.slice(0, 16) })}
             {exp.kind === 'failed' && exp.message}
           </p>
         )}

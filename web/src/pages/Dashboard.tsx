@@ -1,116 +1,153 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Lefeuvre IT Systems
 
+import { useState } from 'react';
 import { Link } from 'react-router';
 import { SystemStatus } from '../components/SystemStatus';
-import { UpdateInline } from '../components/UpdateNotice';
 import { ToDo } from '../components/ToDo';
-import { ErrorLine, Meter } from '../components/ui';
-import { useDateFormat, useT } from '../lib/i18n';
-import { useEventWords } from '../lib/auditText';
-import { useAssets, useAuditEvents, usePlatforms, useSummary } from '../lib/inventory';
+import { UpdateInline } from '../components/UpdateNotice';
+import { ErrorLine, Gauge } from '../components/ui';
+import { duration, useConnectionActivity, useConnections, type ConnectionActivity } from '../lib/connections';
+import { dateTag, useDateFormat, useLang, useT } from '../lib/i18n';
+import { useSummary } from '../lib/inventory';
 import { useSession } from '../lib/session';
-import { skinOf } from '../lib/themes';
-import { ClassicDashboard } from './ClassicDashboard';
 
-export function DashboardPage() {
-  const { session } = useSession();
-  return skinOf(session.preferences.ui_theme) === 'classic' ? <ClassicDashboard /> : <ConsoleDashboard />;
+const PERIODS = [
+  [7, 'cd.days7'],
+  [30, 'cd.days30'],
+] as const;
+
+/** Connections per day as columns, the failed ones apart at the top, today in the accent. */
+function PerDay({ days }: { days: ConnectionActivity['days'] }) {
+  const t = useT();
+  const lang = useLang();
+  const max = Math.max(1, ...days.map((d) => d.connections));
+  const total = days.reduce((n, d) => n + d.connections, 0);
+  const many = days.length > 10;
+  const label = (day: string) => new Date(`${day}T12:00:00`).toLocaleDateString(dateTag(lang), many ? { day: 'numeric' } : { weekday: 'short', day: 'numeric' });
+  return (
+    <figure className="cd-cols" role="img" aria-label={t('cd.chart', { n: days.length, total })}>
+      {days.map((d, i) => (
+        <div className={`cd-col${i === days.length - 1 ? ' today' : ''}`} key={d.day} title={`${d.day} · ${String(d.connections)} (${t('cd.failed')} ${String(d.failed)})`}>
+          {!many && <span className="cd-col-v">{d.connections}</span>}
+          <span className="cd-col-bar" style={{ height: `${String((d.connections / max) * 100)}%` }}>
+            <i className="cd-col-f" style={{ height: d.connections ? `${String((d.failed / d.connections) * 100)}%` : 0 }} />
+          </span>
+          <span className="cd-col-l">{label(d.day)}</span>
+        </div>
+      ))}
+    </figure>
+  );
 }
 
-function ConsoleDashboard() {
+/** The administrator's first page: four figures, the connections per day, what waits, the sessions online. */
+export function DashboardPage() {
   const t = useT();
   const fmt = useDateFormat();
   const { org, permissions } = useSession();
   const orgId = org?.id ?? '';
+  const [days, setDays] = useState(7);
+  const canSessions = permissions.has('sessions:read') || permissions.has('installation:organizations:read');
   const summary = useSummary(orgId);
-  const platforms = usePlatforms();
-  const assets = useAssets(orgId, { status: 'active' }, 500);
-  const canAudit = permissions.has('audit:read') || permissions.has('installation:audit:read');
-  const events = useAuditEvents(orgId, 8, undefined, canAudit);
-  const words = useEventWords();
-
+  const activity = useConnectionActivity(orgId, days, canSessions);
+  const live = useConnections(canSessions ? orgId : '', true, undefined, 5);
   const s = summary.data;
-  const byPlatform = new Map<string, number>();
-  for (const a of assets.data?.items ?? []) byPlatform.set(a.platform, (byPlatform.get(a.platform) ?? 0) + 1);
-  const tops = [...byPlatform.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8);
-  const max = tops[0]?.[1] ?? 0;
-  const platformName = (id: string) => platforms.data?.items.find((p) => p.id === id)?.display_name ?? id;
+  const a = activity.data;
+  const today = a?.days.at(-1);
+  const yesterday = a?.days.at(-2);
+  // Durations as of the last refresh of the open sessions (every 5 s).
+  const now = new Date(live.dataUpdatedAt);
 
   return (
     <>
       <div className="head">
         <h1>{t('dash.title')}</h1>
-        <span className="d">
-          {org?.display_name}
-          {s && ` · ${t('dash.inventory', { assets: fmt.number(s.assets_active), accounts: fmt.number(s.accounts_active), privileged: fmt.number(s.accounts_privileged) })}`}
-        </span>
       </div>
       {summary.isError && <ErrorLine error={summary.error} />}
-      <ToDo />
-      <div className="panes">
+      <div className="gauges">
+        <Gauge icon="assets" k={t('cd.assets')} v={s ? fmt.number(s.assets_active) : '·'} s={s ? t('dash.disabled', { n: s.assets_disabled }) : ''} to="/admin/assets" />
+        <Gauge icon="accounts" k={t('cd.accounts')} v={s ? fmt.number(s.accounts_active) : '·'} s={s ? t('dash.privileged', { n: s.accounts_privileged }) : ''} to="/admin/accounts" />
+        {canSessions && (
+          <>
+            <Gauge icon="sessions" k={t('cd.today')} v={today ? fmt.number(today.connections) : '·'} s={yesterday ? t('cd.yesterday', { n: yesterday.connections }) : ''} to="/admin/sessions" />
+            <Gauge icon="users" k={t('cd.users')} v={a ? fmt.number(a.users) : '·'} s={t('cd.overPeriod')} />
+          </>
+        )}
+      </div>
+      <div className="cd-row">
         <section className="pn">
           <div className="sec">
-            <b>{t('dash.byPlatform')}</b> {t('dash.activeAssets')}
+            <h2>{t('cd.perDay')}</h2>
+            {canSessions && (
+              <span className="tabs end" role="group" aria-label={t('cd.period')}>
+                {PERIODS.map(([n, label]) => (
+                  <button
+                    key={n}
+                    type="button"
+                    className={`tab${n === days ? ' on' : ''}`}
+                    aria-pressed={n === days}
+                    aria-label={t(label)}
+                    title={t(label)}
+                    onClick={() => {
+                      setDays(n);
+                    }}
+                  >
+                    {t('cd.nDays', { n })}
+                  </button>
+                ))}
+              </span>
+            )}
           </div>
-          {tops.length === 0 && (
-            <p className="d">
-              {t('dash.empty')} <Link className="hi" to="/admin/assets?new=1">{t('assets.new')} →</Link>
-            </p>
-          )}
-          {tops.map(([id, n]) => (
-            <div className="hb" key={id}>
-              <span>{platformName(id)}</span>
-              <Meter value={n} max={max} width={24} label={`${platformName(id)}: ${String(n)}`} />
-              <span className="num d">{n}</span>
-            </div>
-          ))}
-          {assets.data?.next_cursor && <p className="f">{t('dash.first500')}</p>}
+          {!canSessions ? <p className="d">{t('cd.noSessionsPerm')}</p> : activity.isError ? <ErrorLine error={activity.error} /> : a ? <PerDay days={a.days} /> : <p className="d">·</p>}
         </section>
-        <section className="pn">
-          <div className="sec">
-            <b>{t('dash.events')}</b> {t('dash.latest')}
-          </div>
-          {!canAudit && <p className="d">{t('dash.noAudit')}</p>}
-          {events.isError && <ErrorLine error={events.error} />}
-          {events.data?.items.length === 0 && <p className="d">{t('dash.noEvents')}</p>}
-          {events.data?.items.map((ev) => {
-            const d = words(ev);
-            return (
-              <div className="ev" key={ev.envelope.id}>
-                <span className="d">{fmt.time(ev.envelope.time)}</span>
-                <span className={d.tone || undefined} title={d.schema}>{d.what}</span>
-                <span className="d">{[d.actor, d.detail].filter(Boolean).join(' · ')}</span>
-              </div>
-            );
-          })}
-          {canAudit && (
-            <Link className="hi" to="/admin/audit">
-              {t('dash.fullAudit')} →
+        <ToDo />
+      </div>
+      <section className="pn">
+        <div className="sec">
+          <h2>{t('cd.liveTitle')}</h2>
+          {canSessions && (
+            <Link className="end" to="/admin/sessions">
+              {t('cd.all')}
             </Link>
           )}
-        </section>
-        <section className="pn">
-          <div className="sec">
-            <b>{t('dash.controlPlane')}</b>
+        </div>
+        {!canSessions ? (
+          <p className="d">{t('cd.noSessionsPerm')}</p>
+        ) : live.data?.items.length === 0 ? (
+          <p className="d">{t('cd.noLive')}</p>
+        ) : (
+          <div className="wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>{t('cd.user')}</th>
+                  <th>{t('cd.asset')}</th>
+                  <th>{t('cd.account')}</th>
+                  <th className="num">{t('cd.duration')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {live.data?.items.map((c) => (
+                  <tr key={c.id}>
+                    <td>{c.username}</td>
+                    <td>
+                      <Link to={`/admin/sessions/${c.id}/recordings`}>{c.asset_name}</Link>
+                    </td>
+                    <td className="d">{c.account_username}</td>
+                    <td className="num">{duration(c.started_at ?? c.authorized_at, now)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-          <SystemStatus after={<UpdateInline />} />
-        </section>
-      </div>
-      <div className="keys">
-        <span>
-          <kbd>g a</kbd>
-          {t('rail.assets')}
-        </span>
-        <span>
-          <kbd>g p</kbd>
-          {t('rail.settings')}
-        </span>
-        <span>
-          <kbd>g h</kbd>
-          {t('rail.portal')}
-        </span>
-      </div>
+        )}
+      </section>
+      <section className="pn">
+        <div className="sec">
+          <h2>{t('cd.controlPlane')}</h2>
+        </div>
+        <SystemStatus after={<UpdateInline />} />
+      </section>
     </>
   );
 }

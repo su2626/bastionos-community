@@ -10,8 +10,8 @@ import { useDateFormat, useT } from '../lib/i18n';
 import type { Key } from '../lib/messages';
 import { liveEndKey, liveRefusalKey } from '../lib/live';
 import { claimGuestLink, createGuestTicket, guestState, type GuestState } from '../lib/shares';
-import { currentTheme } from '../lib/brand';
-import { TERMINAL_THEMES } from '../lib/themes';
+import { currentMode } from '../lib/brand';
+import { TERMINAL_THEMES, THEME_OF_MODE } from '../lib/themes';
 
 // Guest links (ADR-0123). The link carries its secret in the fragment;
 // the page keeps it, with the claim this browser receives, in the tab's
@@ -146,12 +146,12 @@ export function GuestPage() {
   return (
     <div className="app">
       <BrandBanner />
-      <header className="status">
-        <span>
-          <BrandMark theme={currentTheme()} upper />
+      <header className="topbar simple">
+        <span className="brand">
+          <BrandMark theme={THEME_OF_MODE[currentMode()]} />
         </span>
-        <span>{t('guest.title')}</span>
-        <span className="r">{window.location.host}</span>
+        <span className="d">{t('guest.title')}</span>
+        <span className="d end">{window.location.host}</span>
       </header>
       <main className="guest">
         {phase.kind === 'opening' && <p role="status">{t('guest.opening')}</p>}

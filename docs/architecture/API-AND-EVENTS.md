@@ -155,7 +155,7 @@ Full schema names are `bastionos.audit.<name>/v<version>`, for example
 | `command.blocked` | ssh gateway | fingerprint, rule_id, policy_version |
 | `session.command` | control plane (reported by the ssh or db gateway) | command_id, channel, source (exec, terminal, sql), command (secrets redacted), redacted, truncated, exit_status (when known at the first report), policy_id, policy_name, policy_version, policy_action (ADR-0034), typed_by (ADR-0037), broadcast (ADR-0148) |
 | `database_token.issued` / `database_token.revoked` | control plane | token_id, account_id, asset, account, protocol, expires_at (never the token) |
-| `transfer.file` | control plane (reported by the ssh gateway) | transfer_id, channel, operation (download, upload, remove, rename, mkdir, rmdir, setstat, symlink, link), path, target_path, bytes, outcome (ok, failed, denied, interrupted) |
+| `transfer.file` | control plane (reported by the ssh gateway) | transfer_id, channel, operation (download, upload, remove, rename, mkdir, rmdir, setstat, symlink, link), path, target_path, bytes, outcome (ok, failed, denied, interrupted); for a copy between two assets, copy_id (the same on both sides), copy_connection_id, copy_asset, copy_path (the other side) |
 | `db.query` | db gateway | engine, operation category, statement fingerprint, duration, rows (when observable) |
 | `secret.checkout` / `secret.rotated` / `secret.revoked` | control plane | account_id, secret reference version (never the value) |
 | `admin.change` | control plane | resource, action, before/after hashes or redacted diff |

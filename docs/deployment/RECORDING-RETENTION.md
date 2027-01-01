@@ -43,7 +43,9 @@ For each organization, recordings that **ended** before the duration:
 
 On a **versioned bucket**, a deletion only adds a delete marker: the
 previous versions stay until the bucket's lifecycle rules expire
-noncurrent versions. Add such a rule if the data must really go.
+noncurrent versions. Add such a rule if the data must really go. Erasing
+the history of a deleted asset does delete every version
+([INVENTORY](../features/INVENTORY.md#deleting-an-asset)).
 
 ## Requirements
 

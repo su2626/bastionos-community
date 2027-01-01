@@ -535,7 +535,7 @@ type openedDesktop struct {
 	gc  net.Conn     // guacd
 	gr  *guac.Reader // what guacd sends
 	nc  net.Conn     // the target, closed by the forward when guacd's connection ends
-	rec ChannelRecording
+	rec *desktopRecording
 	// finish ends the recording, once.
 	finish func()
 	// stop ends a web session's browser and proxy (ADR-0125).
@@ -682,8 +682,8 @@ func (s *Server) openDesktop(cctx context.Context, g Grant, o desktopOptions, lo
 			rec.Finish()
 			return fail("recording_unavailable", "RECORDING_UNAVAILABLE", msgRecording)
 		}
-		od.rec = rec
-		od.finish = sync.OnceFunc(rec.Finish)
+		od.rec = recordDesktop(rec)
+		od.finish = sync.OnceFunc(od.rec.Finish)
 	}
 	return od, nil
 }
@@ -759,6 +759,11 @@ func (s *Server) webDesktop(cctx, ctx context.Context, ws *websocket.Conn, g Gra
 				}
 				if pass {
 					in.AppendTo(&b)
+					if rec != nil && rec.Pointer(in) != nil {
+						log.Error("desktop ended: recording failed")
+						done <- "recording_failed"
+						return
+					}
 				} else if release == nil && !st.holding(in) {
 					if dropped++; dropped <= 10 {
 						log.Info("desktop instruction from the browser held back", "opcode", in.Opcode)
@@ -773,6 +778,8 @@ func (s *Server) webDesktop(cctx, ctx context.Context, ws *websocket.Conn, g Gra
 	}()
 	go func() { // guacd
 		var batch strings.Builder
+		var outcome guacdOutcome
+		var frame guacFrame
 		flush := func() error {
 			if batch.Len() == 0 {
 				return nil
@@ -780,7 +787,7 @@ func (s *Server) webDesktop(cctx, ctx context.Context, ws *websocket.Conn, g Gra
 			out := batch.String()
 			batch.Reset()
 			if rec != nil {
-				if err := rec.Output([]byte(out)); err != nil {
+				if err := rec.Frames(out, frame); err != nil {
 					log.Error("desktop ended: recording failed", "error", err.Error())
 					return errRecording
 				}
@@ -814,7 +821,16 @@ func (s *Server) webDesktop(cctx, ctx context.Context, ws *websocket.Conn, g Gra
 				r.AppendTo(&batch)
 			}
 			if pass {
+				frame.follow(in)
 				batch.WriteString(raw)
+			}
+			if why := outcome.see(in); why != "" {
+				// Before the browser, told of the error, leaves.
+				if errors.Is(flush(), errRecording) {
+					why = "recording_failed"
+				}
+				done <- why
+				return
 			}
 			if batch.Len() >= desktopBatch || !gr.Buffered() {
 				if err := flush(); err != nil {
@@ -840,7 +856,7 @@ func (s *Server) webDesktop(cctx, ctx context.Context, ws *websocket.Conn, g Gra
 	_ = toGuacd(guac.New("disconnect").String())
 	_ = gc.Close()
 	finish()
-	s.end(g, false, reason)
+	s.end(g, desktopFailed(reason), reason)
 	fctx, fcancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer fcancel()
 	_ = sendControl(fctx, ws, webMessage{Type: "exit", Reason: reason})

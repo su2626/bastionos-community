@@ -55,7 +55,9 @@ SSH key, and a list of their machines when they connect without naming one.
      in within the last 7 days; past that, the gateway tells them to sign in
      to the console first. Someone removed at the provider loses the
      terminal within that time, at once when BastionOS is told (SCIM) or
-     disables them.
+     disables them. Amended 2026-12-30: an OpenID Connect provider that gives
+     refresh tokens is asked at each sign-in by key (ADR-0031); the 7 days
+     still apply.
 4. **Keys end with the password.** A new password, or its reset by an
    administrator, removes the user's keys as it ends their sessions and API
    tokens; so does disabling the user. A user disabled by a directory

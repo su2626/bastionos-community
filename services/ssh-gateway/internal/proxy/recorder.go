@@ -56,12 +56,16 @@ type RecordingReport = sessionrec.Report
 type S3Recorder struct {
 	Keys    DataKeys
 	Objects Uploader
-	CP      ControlPlane
-	Dir     string // temporary files; os.TempDir() when empty
-	Log     *slog.Logger
+	// Storages, when set, says where each recording goes (ADR-0166).
+	Storages sessionrec.Storages
+	CP       ControlPlane
+	Dir      string // temporary files; os.TempDir() when empty
+	Log      *slog.Logger
 	// Patience is how long a recording's report is retried while the
 	// control plane cannot record it (reportPatience when 0).
 	Patience time.Duration
+	// UploadPatience is how long an upload is retried (Patience when 0).
+	UploadPatience time.Duration
 
 	retry time.Duration // first delay between upload attempts (tests shorten it)
 	later time.Duration // delay between background upload attempts, 30 s when 0 (tests shorten it)
@@ -83,8 +87,8 @@ func (r *S3Recorder) recorder() *sessionrec.Recorder {
 		if patience <= 0 {
 			patience = reportPatience
 		}
-		r.rec = &sessionrec.Recorder{Keys: r.Keys, Objects: r.Objects, CP: reporter{r.CP}, Dir: r.Dir, Log: r.Log,
-			Patience: patience, Transient: transient, Held: func(err error) bool { return Code(err) == "CONNECTION_STATE" },
+		r.rec = &sessionrec.Recorder{Keys: r.Keys, Objects: r.Objects, Storages: r.Storages, CP: reporter{r.CP}, Dir: r.Dir, Log: r.Log,
+			Patience: patience, UploadPatience: r.UploadPatience, Transient: transient, Held: func(err error) bool { return Code(err) == "CONNECTION_STATE" },
 			Retry: r.retry, Later: r.later}
 	})
 	return r.rec

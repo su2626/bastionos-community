@@ -213,7 +213,8 @@ paths:
         `422 LICENSE_REFUSED` (the `reason` says why) when it does not
         verify, has expired, is bound to another installation, or comes with
         a trust registry older than one already accepted. `license` may also
-        be a grace extension for the stored license (ADR-0162). Audited.
+        be a grace extension for the stored license (ADR-0162), or a trust
+        registry alone, which leaves the stored license in place. Audited.
       x-bastionos-status: implemented
       requestBody:
         required: true
@@ -263,7 +264,9 @@ paths:
         response sets the session cookie and returns the CSRF token to send
         in `X-CSRF-Token` on every state-changing request. Every failure
         (unknown user, wrong password, locked or disabled account) answers
-        the same `401 INVALID_CREDENTIALS`.
+        the same `401 INVALID_CREDENTIALS`, except the right password of a
+        directory user who has to change it there first:
+        `401 PASSWORD_EXPIRED`.
       security: []
       x-bastionos-status: implemented
       requestBody:
@@ -453,7 +456,10 @@ paths:
         to the console (a redirect would keep the provider's site as the
         origin of the navigation, and the SameSite=Strict session cookie
         would not be sent). On failure, redirects to
-        `/login?sso_error=SSO_FAILED`; the audit event
+        `/login?sso_error=CODE`: `SSO_USERNAME_INVALID`,
+        `SSO_USERNAME_TAKEN`, `SSO_NOT_PROVISIONED` or
+        `SSO_USER_DISABLED` for a user the provider signed in and BastionOS
+        refuses, `SSO_FAILED` otherwise; the audit event
         `auth.login.failed` (method `oidc`) carries the reason. ADR-0031.
         A SAML login comes back here from the assertion consumer service,
         with its state and no code: its parked response is verified then
@@ -3251,6 +3257,125 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
 
+  /installation/recording-storage:
+    get:
+      tags: [system]
+      operationId: getRecordingStorage
+      summary: Where session recordings are stored
+      description: |
+        Needs `installation:system:read` (ADR-0166). `kind` is
+        `installation` for the installation's own storage, `s3` for a
+        bucket chosen here. The secret key is never returned. `elsewhere`
+        counts the stored recordings that are not there yet.
+      x-bastionos-status: implemented
+      responses:
+        "200":
+          description: The storage.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RecordingStorage"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+    put:
+      tags: [system]
+      operationId: setRecordingStorage
+      x-bastionos-browser-only: true
+      summary: Choose where session recordings are stored
+      description: |
+        Needs `installation:system:write` (ADR-0166). The bucket is tried
+        first: an object is written, read back and deleted; it is not
+        chosen when that fails (`409 STORAGE_REFUSED`, its answer in
+        `detail`). New recordings go there from then on, without a
+        restart; the others stay where they are until they are moved.
+        `secret_key` left out keeps the stored one, for the same endpoint
+        and access key only. Audited
+        (`bastionos.audit.installation.recording_storage_changed/v1`).
+      x-bastionos-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RecordingStorageUpdate"}
+      responses:
+        "200":
+          description: The storage.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RecordingStorage"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
+  /installation/recording-storage/test:
+    post:
+      tags: [system]
+      operationId: testRecordingStorage
+      x-bastionos-browser-only: true
+      summary: Try a bucket for session recordings
+      description: |
+        Needs `installation:system:write` (ADR-0166). Writes an object to
+        the bucket, reads it back and deletes it, without choosing the
+        bucket, and answers with its error if it refused.
+      x-bastionos-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RecordingBucketInput"}
+      responses:
+        "200":
+          description: The outcome.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RecordingStorageTestResult"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
+  /installation/recording-storage/move:
+    post:
+      tags: [system]
+      operationId: moveRecordings
+      x-bastionos-browser-only: true
+      summary: Move the recordings kept elsewhere to the chosen storage
+      description: |
+        Needs `installation:system:write` (ADR-0166). In the background:
+        each recording is copied, checked against its SHA-256, then deleted
+        from where it was. `409` when a move is running or there is nothing
+        to move. Audited (`bastionos.audit.installation.recording_move/v1`).
+      x-bastionos-status: implemented
+      responses:
+        "200":
+          description: The storage.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RecordingStorage"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409": {$ref: "#/components/responses/Conflict"}
+    delete:
+      tags: [system]
+      operationId: stopMovingRecordings
+      x-bastionos-browser-only: true
+      summary: Stop moving recordings
+      description: |
+        Needs `installation:system:write` (ADR-0166). What was moved stays
+        where it is. Audited.
+      x-bastionos-status: implemented
+      responses:
+        "200":
+          description: The storage.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RecordingStorage"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+
   /installation/sign-in-rules:
     get:
       tags: [auth]
@@ -4207,7 +4332,7 @@ paths:
         - $ref: "#/components/parameters/Cursor"
         - name: node_id
           in: query
-          description: Only assets in this node or one of its sub-nodes.
+          description: Only assets in this node or one of its sub-nodes; the nil UUID keeps those in no node.
           schema: {$ref: "#/components/schemas/UUID"}
         - name: status
           in: query
@@ -4302,7 +4427,7 @@ paths:
       parameters:
         - name: node_id
           in: query
-          description: Only assets in this node or one of its sub-nodes.
+          description: Only assets in this node or one of its sub-nodes; the nil UUID keeps those in no node.
           schema: {$ref: "#/components/schemas/UUID"}
         - name: status
           in: query
@@ -4355,7 +4480,9 @@ paths:
         by its name, regardless of case: a name no asset carries creates
         one; an existing asset takes the row's values with
         `update_existing` (an empty cell keeps what it has), or is
-        skipped. A node path that does not exist is created; a zone must
+        skipped. A row that disables or re-enables an existing asset
+        needs `assets:disable` as well (`STATUS_NOT_ALLOWED` on the row).
+        A node path that does not exist is created; a zone must
         exist. With `dry_run`, nothing is changed and each row says what
         the import would do. Otherwise each row is imported in its own
         transaction and audited (`source` `csv`): a row refused does not
@@ -4461,9 +4588,11 @@ paths:
       operationId: updateAsset
       summary: Change, disable or re-enable an asset
       description: |
-        Needs `assets:write`, or `installation:organizations:write`.
-        `protocols` replaces the whole list; after the change, the platform
-        must accept every protocol.
+        Needs `assets:write`, or `installation:organizations:write`;
+        `status` needs `assets:disable` instead, or
+        `installation:organizations:write` (ADR-0165): a change of both
+        needs both. `protocols` replaces the whole list; after the change,
+        the platform must accept every protocol.
       x-bastionos-status: implemented
       requestBody:
         required: true
@@ -4482,28 +4611,205 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
         "413": {$ref: "#/components/responses/PayloadTooLarge"}
-    delete:
+
+  /orgs/{orgId}/assets/{assetId}/deletion:
+    parameters:
+      - $ref: "#/components/parameters/OrgId"
+      - $ref: "#/components/parameters/AssetId"
+    get:
       tags: [inventory]
-      operationId: deleteAsset
-      summary: Delete an asset nothing refers to
-      description: |
-        Needs `assets:write`, `accounts:write` and `secrets:write`, or
-        `installation:organizations:write`. Deletes the asset with its
-        accounts and their stored secrets. An asset that a connection or an
-        access policy refers to, directly or through one of its accounts,
-        answers `409 ASSET_IN_USE`: it keeps its history and can only be
-        disabled. `503 SECRETS_UNAVAILABLE` when an account has a secret
-        and the secret store is not configured or failed.
+      operationId: getAssetDeletion
+      summary: What deleting an asset would take
+      description: Needs `assets:delete`, or `installation:organizations:write`. Changes nothing.
       x-bastionos-status: implemented
       responses:
-        "204":
-          description: Deleted.
+        "200":
+          description: What the deletion would take, and what stands in its way.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AssetDeletion"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+
+  /orgs/{orgId}/assets/{assetId}/deletion-requests:
+    parameters:
+      - $ref: "#/components/parameters/OrgId"
+      - $ref: "#/components/parameters/AssetId"
+    post:
+      tags: [inventory]
+      operationId: requestAssetDeletion
+      summary: Ask for the deletion of an asset
+      description: |
+        For whoever sees the asset (ADR-0165): `assets:read`,
+        `installation:organizations:read`, or, outside an API token, an
+        access rule that lets the caller open it; `404` for others. The
+        asset is deleted once somebody else approves the request.
+        `409 DELETION_ALREADY_REQUESTED` while another request for it is
+        pending. `history: erase` is not for API tokens (`403`). Writes an
+        audit event.
+      x-bastionos-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/AssetDeletionRequestInput"}
+      responses:
+        "201":
+          description: Asked for.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AssetDeletionRequest"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+
+  /orgs/{orgId}/asset-deletion-requests:
+    parameters:
+      - $ref: "#/components/parameters/OrgId"
+    get:
+      tags: [inventory]
+      operationId: listAssetDeletionRequests
+      summary: Requests to delete an asset
+      description: |
+        Newest first. `view=mine` lists the caller's own, for every member.
+        `to_review` (the default) lists the pending ones the caller may
+        decide: none without `assets:delete` or
+        `installation:organizations:write`. `all` needs `assets:read`, or
+        `installation:organizations:read`.
+      x-bastionos-status: implemented
+      parameters:
+        - name: view
+          in: query
+          schema: {type: string, enum: [to_review, mine, all]}
+        - name: status
+          in: query
+          schema: {$ref: "#/components/schemas/AssetDeletionRequestStatus"}
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: One page of requests.
+          headers:
+            Cache-Control: {$ref: "#/components/headers/NoStore"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AssetDeletionRequestPage"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+
+  /orgs/{orgId}/asset-deletion-requests/{requestId}/approve:
+    parameters:
+      - $ref: "#/components/parameters/OrgId"
+      - $ref: "#/components/parameters/DeletionRequestId"
+    post:
+      tags: [inventory]
+      operationId: approveAssetDeletion
+      summary: Approve a deletion request, which deletes the asset
+      description: |
+        Needs `assets:delete`, or `installation:organizations:write`, and
+        never by who asked, unless nobody else could approve it: the audit
+        log then says so (`self_approved`). `403` otherwise.
+
+        Deletes the asset with its accounts and their stored secrets, and
+        frees its place in the license. The rules that name it, or one of
+        its accounts, stop naming it; a rule that names nothing else is
+        deleted.
+
+        With `history: keep`, its sessions, recordings, commands and file
+        transfers stay, under its name. With `erase`, they are erased in
+        the background, recordings included, and cannot be brought back:
+        who asked or who approves must hold `history:erase` in the
+        organization (`403 HISTORY_ERASE_REQUIRED`). The audit log keeps
+        its events either way. The older versions a bucket keeps of a
+        recording are deleted too. A recording under a retention lock is
+        kept, with its session, until the lock ends.
+
+        `409 ASSET_NOT_DISABLED` until the asset is disabled,
+        `409 ASSET_HAS_OPEN_SESSIONS` while a session to it, or through it,
+        is open, `409 ASSET_IS_JUMP_HOST` while a zone goes through one of
+        its accounts, `409 ROTATION_IN_PROGRESS` while a password of one is
+        being rotated, `503 SECRETS_UNAVAILABLE` when an account has a
+        secret and the secret store is not configured or failed: the
+        request stays pending. `409 REQUEST_DECIDED` once it no longer is.
+      x-bastionos-browser-only: true
+      x-bastionos-status: implemented
+      requestBody:
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CommandReviewDecision"}
+      responses:
+        "200":
+          description: The request as decided.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AssetDeletionRequest"}
         "400": {$ref: "#/components/responses/BadRequest"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
         "503": {$ref: "#/components/responses/Unavailable"}
+
+  /orgs/{orgId}/asset-deletion-requests/{requestId}/deny:
+    parameters:
+      - $ref: "#/components/parameters/OrgId"
+      - $ref: "#/components/parameters/DeletionRequestId"
+    post:
+      tags: [inventory]
+      operationId: denyAssetDeletion
+      summary: Refuse a deletion request
+      description: |
+        Needs `assets:delete`, or `installation:organizations:write`, and
+        never by who asked (`403`). A comment is required. The asset stays.
+        `409 REQUEST_DECIDED` once the request is no longer pending. Writes
+        an audit event.
+      x-bastionos-browser-only: true
+      x-bastionos-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CommandReviewDecision"}
+      responses:
+        "200":
+          description: The request as decided.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AssetDeletionRequest"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+
+  /orgs/{orgId}/asset-deletion-requests/{requestId}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/OrgId"
+      - $ref: "#/components/parameters/DeletionRequestId"
+    post:
+      tags: [inventory]
+      operationId: cancelAssetDeletion
+      summary: Take back one's own deletion request
+      description: |
+        By who asked (`404` for others). `409 REQUEST_DECIDED` once the
+        request is no longer pending. Writes an audit event.
+      x-bastionos-status: implemented
+      responses:
+        "200":
+          description: The request as decided.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AssetDeletionRequest"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
 
   /orgs/{orgId}/ssh-ca:
     parameters:
@@ -8169,12 +8475,22 @@ paths:
         has not decided this request already. The last approval needed
         grants the access. A request no longer pending answers
         `409 REQUEST_DECIDED`.
+
+        The approver may change the duration, up to the request's
+        `max_duration_minutes`, and the start; the comment is then
+        required. When the workflow's conditions ask for other approvals
+        with the new values, the change is refused with
+        `409 ADJUSTMENT_CHANGES_PATH`.
+
+        An approval covers what its author saw: when another approver has
+        changed the duration or the start since, it answers
+        `409 REQUEST_CHANGED` and approves nothing.
       x-bastionos-status: implemented
       requestBody:
         required: false
         content:
           application/json:
-            schema: {$ref: "#/components/schemas/AccessRequestDecision"}
+            schema: {$ref: "#/components/schemas/AccessRequestApprove"}
       responses:
         "200":
           description: The request after the approval.
@@ -10621,6 +10937,11 @@ components:
       in: path
       required: true
       schema: {$ref: "#/components/schemas/UUID"}
+    DeletionRequestId:
+      name: requestId
+      in: path
+      required: true
+      schema: {$ref: "#/components/schemas/UUID"}
     ReviewId:
       name: reviewId
       in: path
@@ -10715,7 +11036,7 @@ components:
           type: string
           description: Stable machine-readable code.
           pattern: "^[A-Z][A-Z0-9_]*$"
-          examples: [VALIDATION_FAILED, PAYLOAD_TOO_LARGE, UNAUTHENTICATED, INVALID_CREDENTIALS, CSRF_FAILED, RATE_LIMITED, FORBIDDEN, NOT_FOUND, SLUG_TAKEN, LAST_ADMIN, IDEMPOTENCY_KEY_REUSED, SYSTEM_ORGANIZATION, USERNAME_TAKEN, GROUP_NAME_TAKEN, SELF_DISABLE, NODE_NAME_TAKEN, NODE_NOT_EMPTY, ASSET_NAME_TAKEN, ASSET_IN_USE, ACCOUNT_TAKEN, ACCOUNT_IN_USE, NOT_IMPLEMENTED, UNAVAILABLE, SECRETS_UNAVAILABLE, ACCOUNT_HAS_SECRET, POLICY_NAME_TAKEN, MFA_REQUIRED, INVALID_CODE, MFA_NOT_PENDING, MFA_ALREADY_ENROLLED, MFA_NOT_ENROLLING, MFA_NOT_ENROLLED, MFA_SEED_UNREADABLE, LICENSE_REFUSED, ASSET_LIMIT_REACHED, EDITION_REQUIRED]
+          examples: [VALIDATION_FAILED, PAYLOAD_TOO_LARGE, UNAUTHENTICATED, INVALID_CREDENTIALS, PASSWORD_EXPIRED, CSRF_FAILED, RATE_LIMITED, FORBIDDEN, NOT_FOUND, SLUG_TAKEN, LAST_ADMIN, IDEMPOTENCY_KEY_REUSED, SYSTEM_ORGANIZATION, USERNAME_TAKEN, GROUP_NAME_TAKEN, SELF_DISABLE, NODE_NAME_TAKEN, NODE_NOT_EMPTY, ASSET_NAME_TAKEN, ASSET_HAS_OPEN_SESSIONS, ASSET_IS_JUMP_HOST, ACCOUNT_TAKEN, ACCOUNT_IN_USE, NOT_IMPLEMENTED, UNAVAILABLE, SECRETS_UNAVAILABLE, ACCOUNT_HAS_SECRET, POLICY_NAME_TAKEN, MFA_REQUIRED, INVALID_CODE, MFA_NOT_PENDING, MFA_ALREADY_ENROLLED, MFA_NOT_ENROLLING, MFA_NOT_ENROLLED, MFA_SEED_UNREADABLE, LICENSE_REFUSED, ASSET_LIMIT_REACHED, EDITION_REQUIRED]
         detail:
           type: string
           description: Explanation for this occurrence. Never contains secrets.
@@ -10801,7 +11122,7 @@ components:
           type: string
           description: The task (ADR-0128).
           enum: [audit_checkpoints, directory_sync, lost_connections, unreported_rotations, account_scan_sweep, command_review_expiry, sign_in_review_expiry, connection_review_expiry,
-            recording_text_index, access_end_notice, module_grant_purge, update_check, usage_report, audit_retention, recording_retention]
+            recording_text_index, access_end_notice, module_grant_purge, update_check, usage_report, audit_retention, recording_retention, asset_history_erasure]
         every_seconds: {type: integer, minimum: 1, description: "How often it runs."}
         ran: {type: boolean, description: "Whether a run was ever recorded."}
         late: {type: boolean}
@@ -11474,6 +11795,84 @@ components:
       properties:
         sent: {type: boolean}
         error: {type: string, description: "The relay's answer when it refused."}
+
+    RecordingBucket:
+      type: object
+      required: [endpoint, region, bucket, prefix, path_style, ca_pem, access_key]
+      properties:
+        endpoint: {type: string, maxLength: 512, description: "https:// base URL; empty for AWS S3."}
+        region: {type: string, maxLength: 64}
+        bucket: {type: string, maxLength: 63}
+        prefix: {type: string, maxLength: 256, description: "A folder in the bucket."}
+        path_style: {type: boolean, description: "The bucket in the path rather than in the host name; false for AWS S3."}
+        ca_pem: {type: string, maxLength: 65536, description: "Certificates of a private authority, PEM."}
+        access_key: {type: string, maxLength: 256}
+
+    RecordingBucketInput:
+      type: object
+      additionalProperties: false
+      required: [endpoint, region, bucket, prefix, path_style, ca_pem, access_key]
+      properties:
+        endpoint: {type: string, maxLength: 512, description: "https:// base URL; empty for AWS S3."}
+        region: {type: string, maxLength: 64}
+        bucket: {type: string, maxLength: 63}
+        prefix: {type: string, maxLength: 256, description: "A folder in the bucket."}
+        path_style: {type: boolean, description: "The bucket in the path rather than in the host name; false for AWS S3."}
+        ca_pem: {type: string, maxLength: 65536, description: "Certificates of a private authority, PEM."}
+        access_key: {type: string, maxLength: 256}
+        secret_key:
+          type: string
+          maxLength: 512
+          writeOnly: true
+          description: |
+            Left out, the one kept for the same endpoint and access key is
+            used; with another endpoint or access key it must be given.
+
+    RecordingStorageKind:
+      type: string
+      enum: [installation, s3]
+
+    RecordingStorageUpdate:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind: {$ref: "#/components/schemas/RecordingStorageKind"}
+        s3: {$ref: "#/components/schemas/RecordingBucketInput"}
+
+    RecordingStorage:
+      type: object
+      required: [enabled, kind, can_delete, elsewhere, elsewhere_bytes, former_copies, move]
+      properties:
+        enabled: {type: boolean, description: "False when this installation records nothing: it has no object storage or no OpenBao."}
+        kind: {$ref: "#/components/schemas/RecordingStorageKind"}
+        s3: {$ref: "#/components/schemas/RecordingBucket"}
+        can_delete: {type: boolean, description: "False when the bucket refused to delete the test object: retention cannot purge its recordings."}
+        updated_at: {type: string, format: date-time}
+        updated_by: {type: string}
+        elsewhere: {type: integer, format: int64, description: "Stored recordings that are in another storage."}
+        elsewhere_bytes: {type: integer, format: int64}
+        former_copies: {type: integer, format: int64, description: "Moved recordings whose former copy could not be deleted."}
+        move: {$ref: "#/components/schemas/RecordingMove"}
+
+    RecordingMove:
+      type: object
+      required: [state, moved, failed]
+      properties:
+        state: {type: string, enum: [idle, running, done, stopped, failed]}
+        started_at: {type: string, format: date-time}
+        ended_at: {type: string, format: date-time}
+        moved: {type: integer, format: int64}
+        failed: {type: integer, format: int64}
+        error: {type: string, description: "The last failure."}
+
+    RecordingStorageTestResult:
+      type: object
+      required: [ok, can_delete]
+      properties:
+        ok: {type: boolean}
+        can_delete: {type: boolean}
+        error: {type: string, description: "The bucket's answer when it refused."}
 
     NotificationEvent:
       type: string
@@ -12193,6 +12592,9 @@ components:
           $ref: "#/components/schemas/UUID"
           description: Absent at the top of the tree.
         name: {$ref: "#/components/schemas/NodeName"}
+        assets:
+          type: integer
+          description: Assets directly in the node, whatever their status, those of its sub-nodes left out. In the list only.
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
 
@@ -12291,6 +12693,7 @@ components:
           minimum: 0
           readOnly: true
           description: Number of active accounts of the asset; an asset without one cannot be connected to.
+        pending_deletion: {$ref: "#/components/schemas/PendingAssetDeletion"}
         tags:
           type: array
           items: {$ref: "#/components/schemas/AssetTag"}
@@ -12363,6 +12766,81 @@ components:
           $ref: "#/components/schemas/WebSettings"
           description: How the web interface is opened (ADR-0125), for an asset offering the protocol `web`; the defaults (`https`, `/`, `form`) when absent. Refused for an asset without it.
 
+    AssetDeletion:
+      type: object
+      required: [sessions, open_sessions, recordings, recording_bytes, commands, file_transfers, rules_changed, rules_deleted, jump_zones, may_erase_history]
+      properties:
+        sessions: {type: integer, format: int64, description: Sessions of the asset in the history.}
+        open_sessions: {type: integer, format: int64, description: "Sessions open to the asset or through it: they must end first."}
+        last_session_at: {type: string, format: date-time}
+        recordings: {type: integer, format: int64, description: Recordings still stored.}
+        recording_bytes: {type: integer, format: int64}
+        commands: {type: integer, format: int64}
+        file_transfers: {type: integer, format: int64}
+        rules_changed: {type: integer, description: Rules that would stop naming the asset.}
+        rules_deleted: {type: integer, description: Rules that name nothing else and would be deleted.}
+        jump_zones:
+          type: array
+          description: "Zones that go through the asset: they must stop first."
+          items: {type: string}
+        may_erase_history: {type: boolean, description: The caller holds `history:erase`.}
+    AssetDeletionRequestStatus:
+      type: string
+      enum: [pending, approved, denied, cancelled]
+    AssetHistoryChoice:
+      type: string
+      enum: [keep, erase]
+      description: What becomes of the sessions, recordings, commands and file transfers of a deleted asset.
+    AssetDeletionRequestInput:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason: {type: string, minLength: 1, maxLength: 1000}
+        history:
+          $ref: "#/components/schemas/AssetHistoryChoice"
+          description: Kept when absent.
+    AssetDeletionRequest:
+      type: object
+      required: [id, asset_id, asset_name, requested_by, requested_by_username, reason, history, status, created_at, self_approved, may_decide, may_erase_history]
+      properties:
+        id: {$ref: "#/components/schemas/UUID"}
+        asset_id: {$ref: "#/components/schemas/UUID"}
+        asset_name: {type: string, description: Its name when the request was made.}
+        asset_status:
+          $ref: "#/components/schemas/OrganizationStatus"
+          description: The asset's status now; absent once it is deleted.
+        requested_by: {$ref: "#/components/schemas/UUID"}
+        requested_by_username: {type: string}
+        reason: {type: string}
+        history: {$ref: "#/components/schemas/AssetHistoryChoice"}
+        status: {$ref: "#/components/schemas/AssetDeletionRequestStatus"}
+        created_at: {type: string, format: date-time}
+        decided_at: {type: string, format: date-time}
+        decided_by: {$ref: "#/components/schemas/UUID"}
+        decided_by_username: {type: string}
+        comment: {type: string}
+        self_approved: {type: boolean, description: "Approved by who asked, nobody else being able to."}
+        may_decide: {type: boolean, description: The caller may approve it.}
+        may_erase_history: {type: boolean, description: "Who asked, or the caller, holds `history:erase`: an approval may erase the history."}
+    AssetDeletionRequestPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/AssetDeletionRequest"}
+        next_cursor: {type: string}
+    PendingAssetDeletion:
+      type: object
+      required: [id, requested_at, history, mine]
+      description: The deletion of the asset is asked for and waits for an approval (ADR-0165); no other request can be made.
+      properties:
+        id: {$ref: "#/components/schemas/UUID"}
+        requested_by_username: {type: string, description: Absent for an external member.}
+        requested_at: {type: string, format: date-time}
+        history: {$ref: "#/components/schemas/AssetHistoryChoice"}
+        mine: {type: boolean, description: The caller asked for it.}
     AssetUpdate:
       type: object
       additionalProperties: false
@@ -13129,7 +13607,7 @@ components:
         fallback_urls: {$ref: "#/components/schemas/DirectoryFallbackURLs"}
         start_tls: {type: boolean}
         ca_pem: {type: string, maxLength: 65536}
-        bind_dn: {type: string, minLength: 1, maxLength: 1024}
+        bind_dn: {type: string, minLength: 1, maxLength: 1024, description: "The bind account: a DN, or user@domain or DOMAIN\\user with Active Directory."}
         user_base_dn: {type: string, minLength: 1, maxLength: 1024}
         user_filter: {type: string, maxLength: 2048}
         group_base_dn: {type: string, maxLength: 1024}
@@ -13153,7 +13631,7 @@ components:
         fallback_urls: {$ref: "#/components/schemas/DirectoryFallbackURLs"}
         start_tls: {type: boolean}
         ca_pem: {type: string, maxLength: 65536}
-        bind_dn: {type: string, minLength: 1, maxLength: 1024}
+        bind_dn: {type: string, minLength: 1, maxLength: 1024, description: "The bind account: a DN, or user@domain or DOMAIN\\user with Active Directory."}
         user_base_dn: {type: string, minLength: 1, maxLength: 1024}
         user_filter: {type: string, minLength: 1, maxLength: 2048}
         group_base_dn: {type: string, minLength: 1, maxLength: 1024}
@@ -13378,7 +13856,8 @@ components:
           description: |
             MISSING_ID, DUPLICATE_ID, INVALID_USERNAME, DUPLICATE_USERNAME,
             USERNAME_TAKEN (a user of that name exists and is never linked
-            by name), USERNAME_CHANGED, INVALID_GROUP_NAME,
+            by name), USERNAME_CHANGED (renamed in the directory to a name
+            taken here), INVALID_GROUP_NAME,
             GROUP_NAME_TAKEN (map the group by hand), LAST_ADMIN.
         subject: {type: string, description: "The entry's DN, or the user's ID."}
 
@@ -14142,6 +14621,30 @@ components:
           format: date-time
           description: Absent, the access starts once approved; at most 30 days ahead.
 
+    AccessRequestApprove:
+      type: object
+      additionalProperties: false
+      properties:
+        comment: {type: string, maxLength: 1000, description: "Required when the duration or the start changes."}
+        duration_minutes:
+          type: integer
+          minimum: 15
+          maximum: 44640
+          description: Another duration than the one that applies, at most `max_duration_minutes`.
+        starts_at:
+          type: string
+          format: date-time
+          description: Another start, now or within 30 days.
+        seen_duration_minutes:
+          type: integer
+          minimum: 15
+          maximum: 44640
+          description: The duration the approver was shown. Absent, the duration and the start asked.
+        seen_starts_at:
+          type: string
+          format: date-time
+          description: The start the approver was shown, absent when there was none.
+
     AccessRequestDecision:
       type: object
       additionalProperties: false
@@ -14165,6 +14668,8 @@ components:
         decision: {type: string, enum: [approve, deny]}
         comment: {type: string}
         at: {type: string, format: date-time}
+        duration_minutes: {type: integer, description: "The duration this approver set, absent when unchanged."}
+        starts_at: {type: string, format: date-time, description: "The start this approver set, absent when unchanged."}
 
     AccessRequestStage:
       type: object
@@ -14196,8 +14701,11 @@ components:
           type: array
           items: {$ref: "#/components/schemas/PolicyAction"}
         reason: {type: string}
-        duration_minutes: {type: integer}
+        duration_minutes: {type: integer, description: "The duration asked."}
         starts_at: {type: string, format: date-time}
+        max_duration_minutes: {type: integer, description: "The longest duration an approver may give: the workflow's when the request was made."}
+        adjusted_duration_minutes: {type: integer, description: "The duration approvers settled on, absent when it is the one asked."}
+        adjusted_starts_at: {type: string, format: date-time, description: "The start approvers settled on, absent when it is the one asked."}
         workflow: {$ref: "#/components/schemas/PartyRef"}
         workflow_version: {type: integer, description: "The published version of the workflow the request followed."}
         path:
@@ -15237,7 +15745,8 @@ components:
                   UNKNOWN_PLATFORM, INVALID_PROTOCOLS, INVALID_NODE,
                   UNKNOWN_ZONE, INVALID_TAGS, INVALID_DESCRIPTION,
                   INVALID_STATUS, DUPLICATE_NAME (twice in the file),
-                  ZONE_NOT_ALLOWED (a zone's jump host), EDITION_REQUIRED,
+                  ZONE_NOT_ALLOWED (a zone's jump host), STATUS_NOT_ALLOWED
+                  (without `assets:disable`), EDITION_REQUIRED,
                   ASSET_NAME_TAKEN, ASSET_LIMIT_REACHED, NOT_TRIED,
                   VALIDATION_FAILED, NOT_FOUND.
               fields:
@@ -16868,6 +17377,7 @@ components:
         node_id:
           $ref: "#/components/schemas/UUID"
           description: Absent when the asset is in no node.
+        pending_deletion: {$ref: "#/components/schemas/PendingAssetDeletion"}
         access:
           type: array
           minItems: 1
@@ -18163,7 +18673,20 @@ components:
         reachable:
           type: boolean
           description: OpenBao answered the seal status request.
-        sealed: {type: boolean}
+        sealed:
+          type: boolean
+          description: Every node of OpenBao is sealed.
+        partly_sealed:
+          type: boolean
+          description: |
+            The node that answered is sealed, but another one is open or could
+            not be checked: secrets may still be read. `sealed` is false then.
+        self_unsealing:
+          type: boolean
+          description: |
+            OpenBao opens by itself at each start with a key kept on its own
+            machine, as the bundled one does: it is opened again by a restart
+            (`sudo bastionos unseal`), not with unseal keys.
         progress:
           type: integer
           description: Unseal keys given so far.
@@ -18245,6 +18768,11 @@ components:
         openbao_seal_refusal:
           type: string
           description: Why this installation cannot allow sealing, when it cannot.
+        openbao_self_unsealing:
+          type: boolean
+          description: |
+            OpenBao opens by itself at each start with a key kept on its own
+            machine, as the bundled one does.
         updated_at: {type: string, format: date-time}
         updated_by_username: {type: string}
 

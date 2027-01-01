@@ -80,6 +80,8 @@ type Recording struct {
 	RecordedAt    time.Time
 	// PurgedAt is when retention deleted the object (status purged).
 	PurgedAt *time.Time
+	// Storage holds it (ADR-0166); uuid.Nil: the installation's own.
+	Storage uuid.UUID
 }
 
 // RecordingReport is what the gateway reports about one channel.
@@ -91,6 +93,9 @@ type RecordingReport struct {
 	SHA256        string
 	StartedAt     time.Time
 	EndedAt       time.Time
+	// Storage is the storage chosen in the console the gateway sent it to
+	// (ADR-0166); uuid.Nil: the installation's own.
+	Storage uuid.UUID
 }
 
 var (
@@ -101,6 +106,41 @@ var (
 // ObjectGetter reads recording objects (objectstore.Store).
 type ObjectGetter interface {
 	Get(ctx context.Context, key string) (io.ReadCloser, int64, error)
+}
+
+// ObjectStore is a storage of recordings (objectstore.Store).
+type ObjectStore interface {
+	ObjectGetter
+	ObjectDeleter
+	ObjectEraser
+}
+
+// Storages opens the storages chosen in the console by id (ADR-0166).
+type Storages interface {
+	Open(ctx context.Context, id uuid.UUID) (ObjectStore, error)
+}
+
+// errStorageUnknown: a recording is in a storage this control plane cannot
+// open.
+var errStorageUnknown = errors.New("the storage of the recording is not configured")
+
+// placeID is a storage as the database names it: NULL for the
+// installation's own.
+func placeID(id uuid.UUID) *uuid.UUID {
+	if id == uuid.Nil {
+		return nil
+	}
+	return &id
+}
+
+func (s *Service) getterIn(ctx context.Context, storage uuid.UUID) (ObjectGetter, error) {
+	if storage == uuid.Nil {
+		return s.Replayer.Objects, nil
+	}
+	if s.Storages == nil {
+		return nil, errStorageUnknown
+	}
+	return s.Storages.Open(ctx, storage)
 }
 
 // KeyDecrypter decrypts recording data keys (vault.RecordingKeys).
@@ -138,28 +178,36 @@ func (s *Service) AddRecording(ctx context.Context, org, id uuid.UUID, gateway s
 			return ErrState
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO recordings (id, org_id, connection_id, channel, status, object_key, key_ciphertext,
-			size_bytes, sha256, started_at, ended_at, recorded_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+			size_bytes, sha256, started_at, ended_at, recorded_at, storage_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
 			uuid.Must(uuid.NewV7()), org, id, r.Channel, status, RecordingObjectKey(org, id, r.Channel), r.KeyCiphertext,
-			r.Size, r.SHA256, r.StartedAt, r.EndedAt, s.now())
+			r.Size, r.SHA256, r.StartedAt, r.EndedAt, s.now(), placeID(r.Storage))
 		var pe *pgconn.PgError
 		if errors.As(err, &pe) && pe.Code == "23505" {
 			return ErrState // already reported
+		}
+		if errors.As(err, &pe) && pe.Code == "23503" && pe.ConstraintName == "recordings_storage_id_fkey" {
+			return ErrRecordingInvalid
 		}
 		return err
 	})
 	if err == nil && !r.Failed {
 		s.KickTextIndex()
 	}
+	if errors.Is(err, ErrState) && org != uuid.Nil {
+		if late, lerr := s.lateRecording(ctx, org, id, r.Channel, r.Storage); late || lerr != nil {
+			return lerr
+		}
+	}
 	return err
 }
 
 const recColumns = `id, org_id, connection_id, channel, status, object_key, key_ciphertext, size_bytes, sha256,
-	started_at, ended_at, recorded_at, purged_at FROM recordings`
+	started_at, ended_at, recorded_at, purged_at, coalesce(storage_id, '00000000-0000-0000-0000-000000000000') FROM recordings`
 
 func scanRecording(row pgx.CollectableRow) (Recording, error) {
 	var r Recording
 	err := row.Scan(&r.ID, &r.Org, &r.Connection, &r.Channel, &r.Status, &r.ObjectKey, &r.KeyCiphertext, &r.Size,
-		&r.SHA256, &r.StartedAt, &r.EndedAt, &r.RecordedAt, &r.PurgedAt)
+		&r.SHA256, &r.StartedAt, &r.EndedAt, &r.RecordedAt, &r.PurgedAt, &r.Storage)
 	return r, err
 }
 
@@ -262,7 +310,7 @@ func (s *Service) readRecording(ctx context.Context, org, id uuid.UUID, channel 
 // against its row.
 func (s *Service) openRecording(ctx context.Context, rec Recording) (io.ReadCloser, error) {
 	org, id, channel := rec.Org, rec.Connection, rec.Channel
-	body, size, err := s.Replayer.Objects.Get(ctx, rec.ObjectKey)
+	body, size, err := s.getObject(ctx, rec)
 	if errors.Is(err, objectstore.ErrNotFound) {
 		return nil, ErrRecordingCorrupt
 	}
@@ -294,6 +342,29 @@ func (s *Service) openRecording(ctx context.Context, rec Recording) (io.ReadClos
 		return fail(ErrRecordingCorrupt)
 	}
 	return &replayStream{r: plain, c: body}, nil
+}
+
+// getObject opens the object of rec where it is. A recording moved since
+// rec was read (ADR-0166) is looked for once where it went.
+func (s *Service) getObject(ctx context.Context, rec Recording) (io.ReadCloser, int64, error) {
+	open := func(storage uuid.UUID) (io.ReadCloser, int64, error) {
+		o, err := s.getterIn(ctx, storage)
+		if err != nil {
+			return nil, 0, err
+		}
+		return o.Get(ctx, rec.ObjectKey)
+	}
+	body, size, err := open(rec.Storage)
+	if !errors.Is(err, objectstore.ErrNotFound) {
+		return body, size, err
+	}
+	var now uuid.UUID
+	if qerr := s.db.InOrg(ctx, rec.Org, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, "SELECT coalesce(storage_id, $3) FROM recordings WHERE org_id = $1 AND id = $2", rec.Org, rec.ID, uuid.Nil).Scan(&now)
+	}); qerr != nil || now == rec.Storage {
+		return nil, 0, err
+	}
+	return open(now)
 }
 
 type replayStream struct {

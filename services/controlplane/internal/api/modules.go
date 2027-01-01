@@ -262,7 +262,10 @@ func decisionBody(b *apigen.AccessRequestDecision) apigen.AccessRequestDecision 
 // ApproveAccessRequest implements POST .../access-requests/{requestId}/approve.
 func (s *Server) ApproveAccessRequest(ctx context.Context, req apigen.ApproveAccessRequestRequestObject) (apigen.ApproveAccessRequestResponseObject, error) {
 	call := aw(req.OrgId, http.MethodPost, requestPath(req.RequestId, "approve"))
-	call.body, call.write, call.ok = decisionBody(req.Body), true, changeOK
+	call.body, call.write, call.ok = apigen.AccessRequestApprove{}, true, changeOK
+	if req.Body != nil {
+		call.body = *req.Body
+	}
 	return s.forward(ctx, call)
 }
 

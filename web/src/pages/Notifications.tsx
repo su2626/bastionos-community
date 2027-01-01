@@ -3,6 +3,7 @@
 
 import { useState } from 'react';
 import { Link } from 'react-router';
+import { IconBtn } from '../components/Icon';
 import { ErrorLine, Loading } from '../components/ui';
 import { useDateFormat, useT } from '../lib/i18n';
 import type { Key } from '../lib/messages';
@@ -11,8 +12,9 @@ import {
   useMailOutbox,
   useNotificationRules,
   useResetNotificationRule,
-  useSetNotificationRule,
+  useSaveNotificationRules,
   validAddress,
+  type NotificationEvent,
   type NotificationRule,
 } from '../lib/mail';
 import { useSession } from '../lib/session';
@@ -26,92 +28,168 @@ import { useSession } from '../lib/session';
 
 const GROUPS: NotificationRule['group'][] = ['security', 'approvals', 'user'];
 
-function RuleRow({ org, rule, editable }: { org: string; rule: NotificationRule; editable: boolean }) {
+interface Draft {
+  enabled: boolean;
+  to_subject: boolean;
+  to_reviewers: boolean;
+  to_admins: boolean;
+  /** The other addresses, as typed. */
+  text: string;
+}
+type Recipient = 'to_subject' | 'to_reviewers' | 'to_admins';
+
+/** One column each, the same for every group, so that the boxes line up down the page. */
+const RECIPIENTS: { field: Recipient; label: Key; allowed: (r: NotificationRule) => boolean }[] = [
+  { field: 'to_subject', label: 'notif.toSubject', allowed: (r) => r.subject_allowed },
+  { field: 'to_reviewers', label: 'notif.toReviewers', allowed: (r) => r.reviewers_allowed },
+  { field: 'to_admins', label: 'notif.toAdmins', allowed: () => true },
+];
+
+const stored = (r: NotificationRule): Draft => ({
+  enabled: r.enabled, to_subject: r.to_subject, to_reviewers: r.to_reviewers, to_admins: r.to_admins, text: r.addresses.join(', '),
+});
+
+const differs = (r: NotificationRule, d: Draft) =>
+  d.enabled !== r.enabled ||
+  RECIPIENTS.some(({ field }) => d[field] !== r[field]) ||
+  addressList(d.text).join(',') !== r.addresses.join(',');
+
+const badAddresses = (d: Draft) => addressList(d.text).filter((a) => !validAddress(a));
+const valid = (d: Draft) => badAddresses(d).length === 0 && addressList(d.text).length <= 20;
+
+function Addresses({ rule, draft, name, editable, onChange }: { rule: NotificationRule; draft: Draft; name: string; editable: boolean; onChange: (text: string) => void }) {
   const t = useT();
-  const save = useSetNotificationRule(org);
-  const reset = useResetNotificationRule(org);
-  const [enabled, setEnabled] = useState(rule.enabled);
-  const [toSubject, setToSubject] = useState(rule.to_subject);
-  const [toReviewers, setToReviewers] = useState(rule.to_reviewers);
-  const [toAdmins, setToAdmins] = useState(rule.to_admins);
-  const [text, setText] = useState(rule.addresses.join(', '));
-  const list = addressList(text);
-  const bad = list.filter((a) => !validAddress(a));
-  const valid = bad.length === 0 && list.length <= 20;
-  const changed =
-    enabled !== rule.enabled ||
-    toSubject !== rule.to_subject ||
-    toReviewers !== rule.to_reviewers ||
-    toAdmins !== rule.to_admins ||
-    list.join(',') !== rule.addresses.join(',');
-  const name = t(`notif.event.${rule.event}` as Key);
+  const [open, setOpen] = useState(false);
+  const list = addressList(draft.text);
+  const bad = badAddresses(draft);
+  const label = t('notif.addressesOf', { event: name });
+  // An address to correct keeps its field.
+  const editing = editable && draft.enabled && (open || !valid(draft));
   return (
-    <tr>
-      <td>
-        <label className="check">
-          <input type="checkbox" checked={enabled} disabled={!editable} aria-label={name} onChange={(e) => { setEnabled(e.target.checked); }} />
-          <span className={enabled ? 'b' : 'd'}>{name}</span>
-        </label>
-      </td>
-      <td>
-        <span className="checks">
-          {rule.subject_allowed && (
-            <label className="check">
-              <input type="checkbox" checked={toSubject} disabled={!editable || !enabled} onChange={(e) => { setToSubject(e.target.checked); }} />
-              {t('notif.toSubject')}
-            </label>
-          )}
-          {rule.reviewers_allowed && (
-            <label className="check">
-              <input type="checkbox" checked={toReviewers} disabled={!editable || !enabled} onChange={(e) => { setToReviewers(e.target.checked); }} />
-              {t('notif.toReviewers')}
-            </label>
-          )}
-          <label className="check">
-            <input type="checkbox" checked={toAdmins} disabled={!editable || !enabled} onChange={(e) => { setToAdmins(e.target.checked); }} />
-            {t('notif.toAdmins')}
-          </label>
-        </span>
-      </td>
-      <td>
-        <input
-          className="box"
-          aria-label={t('notif.addressesOf', { event: name })}
-          placeholder="soc@corp.example"
-          disabled={!editable || !enabled}
-          aria-invalid={!valid}
-          value={text}
-          onChange={(e) => { setText(e.target.value); }}
-        />
-        {bad.length > 0 && <span className="bad">{t('notif.badAddress', { v: bad.join(', ') })}</span>}
-        {(rule.users.length > 0 || rule.groups.length > 0) && (
-          <span className="f">{t('notif.more', { users: String(rule.users.length), groups: String(rule.groups.length) })}</span>
+    <>
+      <span className="addr">
+        {editing ? (
+          <input
+            className="box"
+            aria-label={label}
+            placeholder="soc@corp.example"
+            autoFocus={open}
+            aria-invalid={!valid(draft)}
+            value={draft.text}
+            onChange={(e) => { onChange(e.target.value); }}
+            onBlur={() => { setOpen(false); }}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') setOpen(false); }}
+          />
+        ) : (
+          <>
+            {list.length > 0 && <span className={`list${draft.enabled ? '' : ' d'}`} title={list.join(', ')}>{list.join(', ')}</span>}
+            {editable && <IconBtn id={list.length > 0 ? 'edit' : 'plus'} label={label} disabled={!draft.enabled} onClick={() => { setOpen(true); }} />}
+          </>
         )}
-        {(save.isError || reset.isError) && <ErrorLine error={save.error ?? reset.error} />}
-      </td>
-      {editable && (
-        <td className="r">
-          <button
-            type="button"
-            className="btn pri"
-            disabled={!changed || !valid || save.isPending}
-            onClick={() => {
-              save.mutate({
-                event: rule.event,
-                body: { enabled, to_subject: toSubject, to_reviewers: toReviewers, to_admins: toAdmins, users: rule.users, groups: rule.groups, addresses: list },
-              });
-            }}
-          >
-            {t('common.save')}
-          </button>{' '}
-          {rule.custom && (
-            <button type="button" className="btn" disabled={reset.isPending} onClick={() => { reset.mutate(rule.event); }}>
-              {t('notif.reset')}
-            </button>
-          )}
-        </td>
+      </span>
+      {bad.length > 0 && <span className="bad">{t('notif.badAddress', { v: bad.join(', ') })}</span>}
+      {(rule.users.length > 0 || rule.groups.length > 0) && (
+        <span className="f">{t('notif.more', { users: String(rule.users.length), groups: String(rule.groups.length) })}</span>
       )}
-    </tr>
+    </>
+  );
+}
+
+function Rules({ org, items, editable }: { org: string; items: NotificationRule[]; editable: boolean }) {
+  const t = useT();
+  const save = useSaveNotificationRules(org);
+  const reset = useResetNotificationRule(org);
+  // What was changed and not saved yet, by event.
+  const [drafts, setDrafts] = useState<Partial<Record<NotificationEvent, Draft>>>({});
+  const draftOf = (r: NotificationRule) => drafts[r.event] ?? stored(r);
+  const changed = items.filter((r) => differs(r, draftOf(r)));
+  const nameOf = (event: NotificationEvent) => t(`notif.event.${event}` as Key);
+  const busy = save.isPending || reset.isPending;
+  const set = (r: NotificationRule, part: Partial<Draft>) => { setDrafts((d) => ({ ...d, [r.event]: { ...(d[r.event] ?? stored(r)), ...part } })); };
+  const forget = (events: NotificationEvent[]) => {
+    setDrafts((d) => Object.fromEntries(Object.entries(d).filter(([k]) => !events.includes(k as NotificationEvent))));
+  };
+  const submit = () => {
+    const rules = changed.map((r) => {
+      const { text, ...choices } = draftOf(r);
+      return { event: r.event, body: { ...choices, users: r.users, groups: r.groups, addresses: addressList(text) } };
+    });
+    save.mutate(rules, {
+      onSuccess: (failed) => { forget(rules.map((r) => r.event).filter((e) => !failed.some((f) => f.event === e))); },
+    });
+  };
+  return (
+    <>
+      <div className="wrap">
+        <table className="notif" aria-label={t('notif.title')}>
+          <thead>
+            <tr>
+              <th>{t('notif.event')}</th>
+              {RECIPIENTS.map((c) => <th key={c.field}>{t(c.label)}</th>)}
+              <th className="grow">{t('notif.addresses')}</th>
+              {editable && <th />}
+            </tr>
+          </thead>
+          {GROUPS.map((g) => (
+            <tbody key={g}>
+              <tr>
+                <th scope="rowgroup" colSpan={editable ? 6 : 5}><span>{t(`notif.group.${g}`)}</span></th>
+              </tr>
+              {items.filter((r) => r.group === g).map((r) => {
+                const d = draftOf(r);
+                const name = nameOf(r.event);
+                return (
+                  <tr key={r.event}>
+                    <td>
+                      <label className="check">
+                        <input type="checkbox" checked={d.enabled} disabled={!editable || busy} onChange={(e) => { set(r, { enabled: e.target.checked }); }} />
+                        <span className={d.enabled ? undefined : 'd'}>{name}</span>
+                      </label>
+                    </td>
+                    {RECIPIENTS.map((c) => (
+                      <td key={c.field}>
+                        {c.allowed(r) && (
+                          <input
+                            type="checkbox"
+                            aria-label={`${name} : ${t(c.label)}`}
+                            checked={d[c.field]}
+                            disabled={!editable || busy || !d.enabled}
+                            onChange={(e) => { set(r, { [c.field]: e.target.checked }); }}
+                          />
+                        )}
+                      </td>
+                    ))}
+                    <td><Addresses rule={r} draft={d} name={name} editable={editable && !busy} onChange={(text) => { set(r, { text }); }} /></td>
+                    {editable && (
+                      <td className="r">
+                        {r.custom && (
+                          <IconBtn id="reload" label={t('notif.reset')} disabled={busy} onClick={() => { reset.mutate(r.event, { onSuccess: () => { forget([r.event]); } }); }} />
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                );
+              })}
+            </tbody>
+          ))}
+        </table>
+      </div>
+      {reset.isError && <ErrorLine error={reset.error} />}
+      {save.data?.map((f) => (
+        <div key={f.event}>
+          <b>{nameOf(f.event)}</b> <ErrorLine error={f.error} />
+        </div>
+      ))}
+      {changed.length > 0 && (
+        <div className="savebar" role="group" aria-label={t('wfd.unsaved')}>
+          <span className="d">{t('wfd.unsaved')}</span>
+          <span className="actions">
+            <button type="button" className="btn" disabled={busy} onClick={() => { setDrafts({}); save.reset(); }}>{t('common.cancel')}</button>
+            <button type="button" className="btn pri" disabled={busy || !changed.every((r) => valid(draftOf(r)))} onClick={submit}>{t('common.save')}</button>
+          </span>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -177,29 +255,7 @@ export function NotificationsPage() {
               </p>
             </div>
           )}
-          {GROUPS.map((g) => (
-            <div className="wrap" key={g}>
-              <div className="sec"><b>{t(`notif.group.${g}`)}</b></div>
-              <table aria-label={t(`notif.group.${g}`)}>
-                <thead>
-                  <tr>
-                    <th>{t('notif.event')}</th>
-                    <th>{t('notif.who')}</th>
-                    <th>{t('notif.addresses')}</th>
-                    {editable && <th />}
-                  </tr>
-                </thead>
-                <tbody>
-                  {q.data.items
-                    .filter((r) => r.group === g)
-                    .map((r) => (
-                      // Remounted when the stored rule changes, so the row starts from it.
-                      <RuleRow key={`${r.event}-${r.updated_at ?? 'default'}-${String(r.custom)}`} org={orgId} rule={r} editable={editable} />
-                    ))}
-                </tbody>
-              </table>
-            </div>
-          ))}
+          <Rules key={orgId} org={orgId} items={q.data.items} editable={editable} />
           <Outbox org={orgId} />
         </>
       )}

@@ -6,6 +6,8 @@ package service
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,6 +19,9 @@ import (
 
 	"github.com/su2626/bastionos/libs/go/platform/openbao"
 	"github.com/su2626/bastionos/services/controlplane/internal/authz"
+	"github.com/su2626/bastionos/services/controlplane/internal/connect"
+	"github.com/su2626/bastionos/services/controlplane/internal/gatewayapi"
+	"github.com/su2626/bastionos/services/controlplane/internal/inventory"
 	"github.com/su2626/bastionos/services/controlplane/internal/mfa"
 	"github.com/su2626/bastionos/services/controlplane/internal/panicmode"
 	"github.com/su2626/bastionos/services/controlplane/internal/store"
@@ -26,18 +31,26 @@ import (
 type fakeBao struct {
 	mu       sync.Mutex
 	sealed   bool
+	partial  bool // another node is open
+	self     bool // opens by itself
+	seals    int
 	progress int
 	sealErr  error
 	keys     []string // unseal keys received
+	during   func()   // runs while it seals
 }
 
 func (f *fakeBao) Seal(context.Context) error {
+	if f.during != nil {
+		f.during()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.sealErr != nil {
 		return f.sealErr
 	}
 	f.sealed, f.progress = true, 0
+	f.seals++
 	return nil
 }
 
@@ -46,7 +59,7 @@ func (f *fakeBao) CanSeal(context.Context) (bool, error) { return true, nil }
 func (f *fakeBao) SealStatus(context.Context) (openbao.SealStatus, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return openbao.SealStatus{Sealed: f.sealed, Progress: f.progress, Threshold: 2}, nil
+	return openbao.SealStatus{Sealed: f.sealed, Partial: f.partial, SelfUnsealing: f.self, Progress: f.progress, Threshold: 2}, nil
 }
 
 func (f *fakeBao) Unseal(_ context.Context, key string) (openbao.SealStatus, error) {
@@ -70,6 +83,7 @@ type settingsBody struct {
 	OpenBaoConfigured       bool   `json:"openbao_configured"`
 	OpenBaoSealPermitted    *bool  `json:"openbao_seal_permitted"`
 	OpenBaoSealRefusal      string `json:"openbao_seal_refusal"`
+	OpenBaoSelfUnsealing    bool   `json:"openbao_self_unsealing"`
 	UpdatedByUsername       string `json:"updated_by_username"`
 }
 
@@ -79,6 +93,8 @@ type panicStatusBody struct {
 		Configured  bool  `json:"configured"`
 		SealAllowed bool  `json:"seal_allowed"`
 		Sealed      *bool `json:"sealed"`
+		Partly      bool  `json:"partly_sealed"`
+		Self        bool  `json:"self_unsealing"`
 		Progress    *int  `json:"progress"`
 		Threshold   *int  `json:"threshold"`
 	} `json:"openbao"`
@@ -267,5 +283,137 @@ func TestPanicOpenBaoAndSettings(t *testing.T) {
 	}
 	if attempts != 3 {
 		t.Fatalf("unseal attempts audited: %d", attempts)
+	}
+}
+
+// TestPanicOpenBaoBundled: the bundled OpenBao opens by itself at each start.
+// It is sealed as another one, and sealed again if it opens while the freeze
+// lasts, never after the lift nor for a freeze of BastionOS alone.
+func TestPanicOpenBaoBundled(t *testing.T) {
+	a := newTestAPI(t)
+	ctx := t.Context()
+	a.srv.Panic = panicmode.New(a.db)
+	bao := &fakeBao{self: true}
+	a.srv.OpenBao = bao
+	a.user(store.SystemOrgID, "rita", authz.RoleOrgResponder)
+	rita := a.login("rita")
+	if err := a.db.InSystem(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, "UPDATE installation_settings SET openbao_seal_allowed = true")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reopen := func() {
+		bao.mu.Lock()
+		bao.sealed = false
+		bao.mu.Unlock()
+	}
+	lift := func() {
+		t.Helper()
+		if _, err := a.srv.Panic.LiftInstallationBreakGlass(ctx, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	expect(t, rita.do(http.MethodPost, "/api/v1/panic/freeze", `{"reason":"intrusion"}`), http.StatusCreated, "")
+	a.srv.KeepSealedOnce(ctx)
+	if bao.seals != 0 {
+		t.Fatal("sealed by a freeze of BastionOS alone")
+	}
+	lift()
+
+	rita = a.login("rita")
+	rec := rita.do(http.MethodPost, "/api/v1/panic/freeze", `{"reason":"intrusion","openbao":"seal"}`)
+	expect(t, rec, http.StatusCreated, "")
+	rec = rita.do(http.MethodGet, "/api/v1/panic", "")
+	if st := decode[panicStatusBody](t, rec); !st.Frozen || !*st.OpenBao.Sealed || !st.OpenBao.Self || bao.seals != 1 {
+		t.Fatalf("bundled: %s", rec.Body)
+	}
+	a.srv.KeepSealedOnce(ctx) // still sealed: nothing to do
+	reopen()
+	a.srv.KeepSealedOnce(ctx)
+	if bao.seals != 2 || !bao.sealed {
+		t.Fatalf("not sealed again: %d", bao.seals)
+	}
+	lift()
+	reopen()
+	a.srv.KeepSealedOnce(ctx)
+	if bao.sealed {
+		t.Fatal("sealed after the lift")
+	}
+}
+
+// TestPanicOpenBaoPartlySealed: one node sealed is not OpenBao sealed.
+func TestPanicOpenBaoPartlySealed(t *testing.T) {
+	a := newTestAPI(t)
+	a.srv.Panic = panicmode.New(a.db)
+	a.srv.OpenBao = &fakeBao{sealed: true, partial: true}
+	a.user(store.SystemOrgID, "rita", authz.RoleOrgResponder)
+	rec := a.login("rita").do(http.MethodGet, "/api/v1/panic", "")
+	if st := decode[panicStatusBody](t, rec); st.OpenBao == nil || *st.OpenBao.Sealed || !st.OpenBao.Partly {
+		t.Fatalf("partly sealed: %s", rec.Body)
+	}
+}
+
+// TestPanicOpenBaoCountsConnections: sealing takes seconds, in which the
+// gateways end the connections; the freeze still counts and records them.
+func TestPanicOpenBaoCountsConnections(t *testing.T) {
+	a := newTestAPI(t)
+	ctx := t.Context()
+	a.srv.Panic = panicmode.New(a.db)
+	acme, err := a.iam.CreateOrganization(ctx, "acme", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.user(store.SystemOrgID, "rita", authz.RoleOrgResponder)
+	a.user(acme.ID, "alice", authz.RoleOrgAdmin)
+	bob := a.user(acme.ID, "bob", "")
+	alice, rita := a.login("alice"), a.login("rita")
+	base := "/api/v1/orgs/" + acme.ID.String()
+	rec := alice.do(http.MethodPost, base+"/assets", `{"name":"web-01","address":"10.0.0.1","platform":"linux","protocols":[{"name":"ssh","port":22}]}`)
+	expect(t, rec, http.StatusCreated, "")
+	asset := decodeID(t, rec.Body.String())
+	rec = alice.do(http.MethodPost, base+"/assets/"+asset.String()+"/accounts", `{"username":"root","credential_type":"password"}`)
+	expect(t, rec, http.StatusCreated, "")
+	v := &wrappingVault{recordingVault: recordingVault{data: map[string]map[string]any{}, n: map[string]int{}}}
+	inv := inventory.New(a.db)
+	if _, err := inv.SetSecret(ctx, v, acme.ID, decodeID(t, rec.Body.String()), inventory.Secret{Password: "target password"}); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, alice.do(http.MethodPost, base+"/access-policies",
+		`{"name":"ops","effect":"allow","protocols":["ssh"],"subjects":{"users":["`+bob.ID.String()+`"]},"targets":{"assets":["`+asset.String()+`"]}}`),
+		http.StatusCreated, "")
+	conns := connect.New(a.db, inv)
+	conns.Vault = v
+	mux := http.NewServeMux()
+	(&gatewayapi.Handler{Auth: a.auth, Connect: conns, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		LossLimit: a.srv.Panic.GatewayLossLimit, Peer: func(*http.Request) string { return sshGateway }}).Register(mux)
+	gw := &gatewayClient{t: t, mux: mux}
+	rec = gw.post("/login", gatewayapi.LoginRequest{Username: "bob", Password: "password of bob", ClientAddress: "192.0.2.10"})
+	expect(t, rec, http.StatusOK, "")
+	rec = gw.post("/connections", gatewayapi.ConnectionRequest{Session: decode[gatewayapi.SessionResponse](t, rec).Session,
+		Account: "root", Asset: "web-01", Protocol: "ssh", ClientAddress: "192.0.2.10"})
+	expect(t, rec, http.StatusOK, "")
+	id := decode[gatewayapi.Grant](t, rec).ID
+	expect(t, gw.post("/connections/"+id.String()+"/start", gatewayapi.StateRequest{OrgID: acme.ID}), http.StatusNoContent, "")
+
+	marked := false
+	a.srv.OpenBao = &fakeBao{during: func() {
+		for end := time.Now().Add(5 * time.Second); !marked && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			_ = a.db.InOrg(ctx, acme.ID, func(tx pgx.Tx) error {
+				return tx.QueryRow(ctx, "SELECT terminate_requested_at IS NOT NULL FROM connections WHERE id = $1", id).Scan(&marked)
+			})
+		}
+	}}
+	if err := a.db.InSystem(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, "UPDATE installation_settings SET openbao_seal_allowed = true")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec = rita.do(http.MethodPost, "/api/v1/panic/freeze", `{"reason":"intrusion","openbao":"seal"}`)
+	expect(t, rec, http.StatusCreated, "")
+	if f := decode[freezeBody](t, rec); !marked || f.ConnectionsTerminated == nil || *f.ConnectionsTerminated != 1 {
+		t.Fatalf("marked while OpenBao seals: %v; %s", marked, rec.Body)
 	}
 }

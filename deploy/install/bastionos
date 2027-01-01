@@ -57,8 +57,20 @@
 #   bastionos backup status | list | fetch NAME [dir]
 #                       the last run; the archives off the host; one
 #                       brought back, decrypted, ready for restore
+#   bastionos recordings storage [show|test]
+#   bastionos recordings storage s3 [--access-key-file F]
+#                       [--secret-key-file F] [--ca-file F] [--no-copy]
+#                       session recordings in an S3 bucket of your own, not
+#                       on this host's disk (ADR-0163): checks the bucket,
+#                       copies the recordings already made, then switches
+#   bastionos recordings storage local
+#                       back to the bundled storage, recordings included
 #   bastionos restore   [--allow-unauthenticated] [--allow-plain-secrets] <dir>
 #                                      into an empty installation
+#   bastionos unseal                           opens the bundled OpenBao of
+#                                              this host again, once a full
+#                                              freeze that sealed it is
+#                                              lifted; run it on each host
 #   bastionos admin-password [user]            sets a password (break-glass)
 #   bastionos usage export [file]              writes the usage report of an
 #                       Enterprise installation without Internet access,
@@ -436,11 +448,23 @@ installed_compose_files() {
   fi
   # Everything included (ADR-0146): the replicated services, after it.
   [ "$(envget BASTION_HA_BUNDLED)" != yes ] || printf ':compose.ha-bundled.yaml'
-  # Its HTTPS front, unless an existing reverse proxy serves the console.
+  # Its HTTPS front, or the console's port for an existing reverse proxy.
   if [ "$(envget BASTION_HA_BUNDLED)" = yes ]; then
-    case $(envget BASTION_TLS_MODE) in ''|proxy) ;; *) printf ':compose.ha-bundled-tls.yaml' ;; esac
+    case $(envget BASTION_TLS_MODE) in
+      ''|proxy) printf ':compose.ha-bundled-proxy.yaml' ;;
+      *) printf ':compose.ha-bundled-tls.yaml' ;;
+    esac
+    # The secrets in an OpenBao of the operator's.
+    [ "$(envget BASTION_INSTALL_OPENBAO)" != external ] || printf ':compose.ha-bundled-external-openbao.yaml'
+  fi
+  # The recordings in a bucket of the operator's (ADR-0163): last.
+  if [ "${RECORDINGS_STORAGE:-$(recordings_storage)}" = s3 ]; then
+    printf ':compose.external-s3.yaml'
+    [ "$(envget BASTION_HA_BUNDLED)" != yes ] || printf ':compose.ha-bundled-external-s3.yaml'
   fi
 }
+# recordings_storage: local (the bundled SeaweedFS) or s3.
+recordings_storage() { local v; v=$(envget BASTION_RECORDINGS_STORAGE || true); printf '%s' "${v:-local}"; }
 # ha_database_env: the shared PostgreSQL's address without its database
 # (BASTION_HA_DATABASE_BASE, postgres://user@hosts) and its parameters
 # (BASTION_HA_DATABASE_PARAMS), from BASTION_HA_DATABASE_URL: each premium
@@ -1044,11 +1068,31 @@ cmd_apply() {
   "$BASTION_HOME/scripts/dev-secrets.sh" >/dev/null
   renew_certificates
   start_stack
+  db_certificate_reload
   enterprise_modules_sync
   ha_publish
   ha_firewall_auto
   link_command
   ntp_units
+}
+
+# db_certificate_reload: the database gateway reads its certificate when it
+# starts, and the control plane the copy it puts in kubeconfigs. Both are
+# restarted when the file changed since (dev-secrets.sh, or the operator).
+db_certificate_reload() {
+  local cert="$SECRETS/db-listener-tls/cert.pem" changed s id started
+  [ -s "$cert" ] || return 0
+  changed=$(stat -c %Y "$cert" 2>/dev/null) || return 0
+  for s in db-gateway controlplane; do
+    id=$(compose ps -q "$s" 2>/dev/null | head -1)
+    [ -n "$id" ] || continue
+    started=$(date -d "$(docker inspect -f '{{.State.StartedAt}}' "$id" 2>/dev/null)" +%s 2>/dev/null) || continue
+    [ "$started" -lt "$changed" ] || continue
+    compose restart db-gateway controlplane >/dev/null 2>&1 || true
+    wait_healthy || die "$(t "the API does not answer: bastionos logs controlplane web" "l'API ne répond pas : bastionos logs controlplane web")"
+    say "$(t "new certificate for database and Kubernetes clients" "nouveau certificat pour les clients de bases et Kubernetes")"
+    return 0
+  done
 }
 
 # ha_publish: on a host of several (BASTION_HA_HOSTS=yes, Enterprise), the
@@ -1201,8 +1245,9 @@ cmd_upgrade() {
   ha_bundled_env
   ha_database_env
   envset COMPOSE_FILE "$(installed_compose_files)"
-  # New secrets of the new version; the others are kept.
-  "$BASTION_HOME/scripts/dev-secrets.sh" >/dev/null
+  # New secrets of the new version; the others are kept. The witness holds
+  # only its own few files, and not the key that would sign the others.
+  ha_witness_here || "$BASTION_HOME/scripts/dev-secrets.sh" >/dev/null
   if [ "$(envget BASTION_TLS_MODE)" != proxy ] && [ -n "$(envget BASTION_TLS_MODE)" ]; then
     mkdir -p "$SECRETS/tls-acme"; chmod 700 "$SECRETS/tls-acme"
     [ -n "$(envget BASTION_TLS_USER)" ] || envset BASTION_TLS_USER "$(tls_user)"
@@ -1250,6 +1295,8 @@ ENTERPRISE_DIR= ENTERPRISE_ARCHIVE= ENTERPRISE_IMAGE= ENTERPRISE_ID= ENTERPRISE_
 # image, which mounts the volume and runs a shell as root.
 ensure_identities_dirs() {
   local out
+  # An OpenBao of the operator's: the identities are files of .secrets.
+  [ "$(envget BASTION_INSTALL_OPENBAO)" != external ] || return 0
   out=$(compose run --rm --no-deps -T --user 0:0 --entrypoint /bin/sh openbao-bootstrap -c \
     'for c in controlplane ssh-gateway db-gateway; do mkdir -p "/identities/$c" && chown 65532:65532 "/identities/$c" && chmod 0500 "/identities/$c" || exit 1; done' 2>&1) ||
     warn "$(t "the directories of the services' OpenBao identities could not be made:" "les dossiers des identités OpenBao des services n'ont pas pu être créés :") $out"
@@ -1494,6 +1541,8 @@ cmd_status() {
       warn "$(t "certificate ${f#"$SECRETS"/} expires on $end" "le certificat ${f#"$SECRETS"/} expire le $end")"
     fi
   done
+  say "$(t "recordings:" "enregistrements :") $(recordings_where)"
+  rec_console
   # The last backup (ADR-0155).
   if [ -s "$BACKUP_HOME/last-run" ]; then
     local when result
@@ -2033,6 +2082,338 @@ cmd_backup() {
   esac
 }
 
+# ------------------------------------------------------------------ recordings
+# Where the session recordings are kept (ADR-0163): the bundled SeaweedFS,
+# or an S3 bucket of the operator's. The settings are BASTION_RECORDINGS_*
+# lines of deploy/compose/.env, the bucket's keys files of .secrets/.
+recordings_where() {
+  if [ "$(recordings_storage)" = s3 ]; then
+    local e p
+    e=$(envget BASTION_RECORDINGS_S3_ENDPOINT); p=$(envget BASTION_RECORDINGS_S3_PREFIX)
+    printf '%s' "s3 $(envget BASTION_RECORDINGS_S3_BUCKET)${p:+/$p} (${e:-AWS $(envget BASTION_RECORDINGS_S3_REGION)})"
+  else
+    printf '%s' "$(t "bundled storage, on this host" "stockage livré, sur cette machine")"
+  fi
+}
+
+# rec_console: says so when a bucket was chosen in the console (ADR-0166):
+# the new recordings go there, whatever this command sets. Silent when the
+# control plane does not answer or is older.
+rec_console() {
+  local out
+  out=$(compose exec -T controlplane service recordings storage 2>/dev/null </dev/null) || return 0
+  case $out in s3\ *) ;; *) return 0 ;; esac
+  warn "$(t "the console chose another storage for the new recordings: $out (Settings > Recordings)" "la console a choisi un autre stockage pour les nouveaux enregistrements : $out (Paramètres > Enregistrements)")"
+}
+
+# rec_opts_local PREFIX, rec_opts_s3 PREFIX DIR: adds to REC_OPTS the
+# options of docker compose run that name a storage under
+# BASTION_<PREFIX>S3_*: the bundled one, or the bucket whose settings are
+# r_endpoint... and whose keys are in DIR.
+REC_OPTS=()
+rec_opts_local() {
+  local p="BASTION_${1}S3_" m="/run/recordings-${1:-DEST_}local"
+  REC_OPTS+=(-e "${p}ENDPOINT=http://seaweedfs:8333" -e "${p}ALLOW_HTTP=true" -e "${p}REGION=us-east-1"
+    -e "${p}BUCKET=bastionos-recordings" -e "${p}PREFIX=" -e "${p}PATH_STYLE=true" -e "${p}CA_FILE="
+    -e "${p}CREATE_BUCKET=true" -v "$SECRETS/s3_access_key:$m-ak:ro" -v "$SECRETS/s3_secret_key:$m-sk:ro"
+    -e "${p}ACCESS_KEY_FILE=$m-ak" -e "${p}SECRET_KEY_FILE=$m-sk")
+}
+rec_opts_s3() {
+  local p="BASTION_${1}S3_" m="/run/recordings-${1:-DEST_}s3" d=$2
+  REC_OPTS+=(-e "${p}ENDPOINT=$r_endpoint" -e "${p}ALLOW_HTTP=false" -e "${p}REGION=$r_region"
+    -e "${p}BUCKET=$r_bucket" -e "${p}PREFIX=$r_prefix" -e "${p}PATH_STYLE=$r_path_style" -e "${p}CREATE_BUCKET=false"
+    -v "$d/recordings_s3_access_key:$m-ak:ro" -v "$d/recordings_s3_secret_key:$m-sk:ro"
+    -e "${p}ACCESS_KEY_FILE=$m-ak" -e "${p}SECRET_KEY_FILE=$m-sk")
+  if [ -s "$d/recordings_s3_ca.pem" ]; then
+    REC_OPTS+=(-v "$d/recordings_s3_ca.pem:$m-ca:ro" -e "${p}CA_FILE=$m-ca")
+  else
+    REC_OPTS+=(-e "${p}CA_FILE=")
+  fi
+}
+# rec_run ARGS...: "controlplane recordings ARGS" in a one-shot container,
+# with REC_OPTS. Not with this shell's proxy: the services have none.
+rec_run() {
+  compose run --rm --no-deps -T --user 0:0 ${REC_OPTS[@]+"${REC_OPTS[@]}"} \
+    --entrypoint /usr/local/bin/service controlplane recordings "$@"
+}
+
+# rec_check DIR: the bucket of r_* takes, gives back and deletes an object.
+rec_check() {
+  local rc=0
+  step "$(t "Checking the bucket $r_bucket" "Vérification du bucket $r_bucket")"
+  REC_OPTS=()
+  rec_opts_s3 "" "$1"
+  rec_run check-storage >/dev/null || rc=$?
+  case $rc in
+    0) say "${G}$(t "Bucket reachable: written, read back, deleted." "Bucket joignable : écriture, relecture et suppression réussies.")$N" ;;
+    3) warn "$(t "the bucket takes and gives back recordings, but does not let them be deleted: a retention (BASTION_RECORDING_RETENTION) could not purge them" "le bucket accepte et rend les enregistrements, mais ne permet pas de les supprimer : une rétention (BASTION_RECORDING_RETENTION) ne pourrait pas les purger")" ;;
+    *) die "$(t "the bucket refused (message above): nothing was changed" "le bucket a refusé (message ci-dessus) : rien n'a été changé")" ;;
+  esac
+}
+
+# rec_copy FROM DIR: copies the recordings from FROM (local, s3) to the
+# other storage; the bucket's keys are in DIR. What is already there is
+# left alone.
+rec_copy() {
+  REC_OPTS=()
+  if [ "$1" = local ]; then
+    rec_opts_local SOURCE_
+    rec_opts_s3 "" "$2"
+  else
+    rec_opts_s3 SOURCE_ "$2"
+    rec_opts_local ""
+  fi
+  rec_run copy >&2
+}
+
+# rec_settings: r_* from .env.
+rec_settings() {
+  r_endpoint=$(envget BASTION_RECORDINGS_S3_ENDPOINT || true)
+  r_region=$(envget BASTION_RECORDINGS_S3_REGION || true)
+  r_bucket=$(envget BASTION_RECORDINGS_S3_BUCKET || true)
+  r_prefix=$(envget BASTION_RECORDINGS_S3_PREFIX || true)
+  r_path_style=$(envget BASTION_RECORDINGS_S3_PATH_STYLE || true)
+}
+
+# rec_restart: the services that read or write recordings, with the
+# settings of .env. Their keys are files: recreated even when only those
+# changed. guacd lives in the SSH gateway's network.
+rec_restart() {
+  envset COMPOSE_FILE "$(installed_compose_files)"
+  compose_loud up -d --no-build --force-recreate --wait --wait-timeout "${BASTION_INSTALL_WAIT:-600}" \
+    controlplane recording-retention ssh-gateway guacd db-gateway
+}
+
+# The Compose files with the bundled storage, whichever is in use.
+rec_local_files() { RECORDINGS_STORAGE=local installed_compose_files; }
+
+# The bundled SeaweedFS is still there: it may hold recordings the bucket
+# does not have yet.
+rec_local_present() { [ -n "$(COMPOSE_FILE=$(rec_local_files) compose ps -aq seaweedfs 2>/dev/null)" ]; }
+
+cmd_recordings() {
+  need_installed
+  [ "${1:-}" = storage ] || die "bastionos recordings storage [show|test|s3|local]"
+  shift
+  local kind=${1:-show}
+  [ $# -eq 0 ] || shift
+  local r_endpoint= r_region= r_bucket= r_prefix= r_path_style=
+  case $kind in
+    show) say "$(recordings_where)"; rec_console; return ;;
+    test)
+      [ "$(recordings_storage)" = s3 ] || die "$(t "the recordings are in the bundled storage: bastionos recordings storage s3" "les enregistrements sont dans le stockage livré : bastionos recordings storage s3")"
+      rec_settings
+      rec_check "$SECRETS"
+      return ;;
+    s3|local) ;;
+    *) die "bastionos recordings storage [show|test|s3|local]" ;;
+  esac
+  check_prerequisites
+  if [ "$(envget BASTION_HA_HOSTS)" = yes ] && [ "$(envget BASTION_HA_BUNDLED)" != yes ]; then
+    die "$(t "these hosts already keep the recordings in a bucket of your own: BASTION_HA_S3_ENDPOINT and BASTION_HA_S3_BUCKET in deploy/compose/.env" "ces machines gardent déjà les enregistrements dans votre bucket : BASTION_HA_S3_ENDPOINT et BASTION_HA_S3_BUCKET dans deploy/compose/.env")"
+  fi
+  if ha_witness_here; then
+    die "$(t "the witness holds no recording: run this on each full host" "le témoin ne garde aucun enregistrement : lancez ceci sur chaque machine complète")"
+  fi
+  if [ "$kind" = s3 ]; then rec_to_s3 "$@"; else rec_to_local; fi
+}
+
+# rec_confirm: the gateways restart, which ends the open sessions.
+rec_confirm() {
+  local go=${BASTION_RECORDINGS_CONFIRM:-}
+  warn "$(t "the gateways will restart: the open sessions will end" "les passerelles vont redémarrer : les sessions ouvertes seront coupées")"
+  ask_yn go "$(t "Go on?" "Continuer ?")" y
+  [ "$go" = yes ] || die "$(t "nothing was changed" "rien n'a été changé")"
+}
+
+# rec_ask VAR NAME "question" default: VAR from the environment's NAME, even
+# empty, else asked, else the default. NAME is then unset: it would win over
+# .env in docker compose.
+rec_ask() {
+  local _n=$2
+  if [ -n "${!_n+x}" ]; then printf -v "$1" '%s' "${!_n}"
+  elif [ -n "$TTY" ]; then ask "$1" "$3" "$4"
+  else printf -v "$1" '%s' "$4"; fi
+  unset "$_n"
+}
+
+# rec_credential NAME "question" FILE DIR: a key of the bucket, into DIR:
+# from FILE, else the one in use, else asked.
+rec_credential() {
+  local name=$1 q=$2 from=$3 dir=$4 v=
+  if [ -n "$from" ]; then
+    [ -r "$from" ] || die "$(t "$from cannot be read" "$from est illisible")"
+    cp -- "$from" "$dir/$name"
+  elif [ "$was" = s3 ] && [ -s "$SECRETS/$name" ]; then
+    cp -- "$SECRETS/$name" "$dir/$name"
+  else
+    [ -n "$TTY" ] || die "$(t "no terminal to ask: give --access-key-file and --secret-key-file" "pas de terminal pour demander : donnez --access-key-file et --secret-key-file")"
+    ask_secret v "$q"
+    [ -n "$v" ] || die "$(t "nothing given" "rien de saisi")"
+    printf '%s\n' "$v" >"$dir/$name"
+  fi
+}
+
+# rec_place FROM TO: a secret file, readable by the services' users like
+# the others of .secrets (a directory only its owner enters). Without
+# FROM, TO is removed.
+rec_place() {
+  if [ -s "$1" ]; then
+    cp -- "$1" "$2.new" && chmod 644 "$2.new" && mv -f -- "$2.new" "$2"
+  else
+    rm -f -- "$2"
+  fi
+}
+REC_FILES="recordings_s3_access_key recordings_s3_secret_key recordings_s3_ca.pem"
+
+rec_volume() { local p; p=$(envget COMPOSE_PROJECT_NAME); printf '%s_seaweedfs-data' "${p:-bastionos}"; }
+
+rec_to_s3() {
+  local f_ak= f_sk= f_ca= copy=yes was src= v n
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --access-key-file) f_ak=${2:?FILE}; shift 2 ;;
+      --secret-key-file) f_sk=${2:?FILE}; shift 2 ;;
+      --ca-file) f_ca=${2:?FILE}; shift 2 ;;
+      --no-copy) copy=no; shift ;;
+      *) die "recordings storage s3 [--access-key-file F] [--secret-key-file F] [--ca-file F] [--no-copy]" ;;
+    esac
+  done
+  was=$(recordings_storage)
+  rec_ask r_endpoint BASTION_RECORDINGS_S3_ENDPOINT "$(t "S3 endpoint, https://... (empty for AWS)" "Adresse S3, https://... (vide pour AWS)")" "$(envget BASTION_RECORDINGS_S3_ENDPOINT || true)"
+  r_endpoint=${r_endpoint%/}
+  [[ $r_endpoint =~ ^(https://[][A-Za-z0-9.:-]+(/[A-Za-z0-9._/-]*)?)?$ ]] ||
+    die "$(t "$r_endpoint: an https:// address is required (private authority: --ca-file)" "$r_endpoint : il faut une adresse https:// (autorité privée : --ca-file)")"
+  v=$(envget BASTION_RECORDINGS_S3_REGION || true)
+  rec_ask r_region BASTION_RECORDINGS_S3_REGION "$(t "Region" "Région")" "${v:-us-east-1}"
+  [[ $r_region =~ ^[A-Za-z0-9-]+$ ]] || die "$(t "not a region: $r_region" "ce n'est pas une région : $r_region")"
+  rec_ask r_bucket BASTION_RECORDINGS_S3_BUCKET "Bucket" "$(envget BASTION_RECORDINGS_S3_BUCKET || true)"
+  [[ $r_bucket =~ ^[A-Za-z0-9][A-Za-z0-9._-]{2,254}$ ]] || die "$(t "not a bucket name: $r_bucket" "ce n'est pas un nom de bucket : $r_bucket")"
+  rec_ask r_prefix BASTION_RECORDINGS_S3_PREFIX "$(t "Folder in the bucket (empty: none)" "Dossier dans le bucket (vide : aucun)")" "$(envget BASTION_RECORDINGS_S3_PREFIX || true)"
+  r_prefix=${r_prefix#/}
+  r_prefix=${r_prefix%/}
+  [[ $r_prefix =~ ^([A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*)?$ ]] ||
+    die "$(t "not a folder: $r_prefix (letters, digits, - _ . /)" "ce n'est pas un dossier : $r_prefix (lettres, chiffres, - _ . /)")"
+  # AWS wants the bucket in the host name; the compatible stores take it in
+  # the path.
+  r_path_style=${BASTION_RECORDINGS_S3_PATH_STYLE:-}
+  unset BASTION_RECORDINGS_S3_PATH_STYLE
+  [ -n "$r_path_style" ] || { if [ -n "$r_endpoint" ]; then r_path_style=true; else r_path_style=false; fi; }
+  case $r_path_style in true|false) ;; *) die "BASTION_RECORDINGS_S3_PATH_STYLE: true|false" ;; esac
+
+  # From one bucket to another, the recordings are moved by the operator's
+  # own means (--no-copy), not here.
+  if [ "$was" = s3 ] && [ "$copy" = yes ] &&
+    [ "$r_endpoint|$r_bucket|$r_prefix" != "$(envget BASTION_RECORDINGS_S3_ENDPOINT)|$(envget BASTION_RECORDINGS_S3_BUCKET)|$(envget BASTION_RECORDINGS_S3_PREFIX)" ]; then
+    die "$(t "the recordings are in $(recordings_where): copy them to the new bucket yourself, then run this again with --no-copy" "les enregistrements sont dans $(recordings_where) : copiez-les vous-même dans le nouveau bucket, puis relancez avec --no-copy")"
+  fi
+  # The bundled storage: in use, or left by a run that was interrupted
+  # before its last copy, which this one finishes.
+  if rec_local_present; then src=local; fi
+
+  # The keys stay aside until the bucket is checked.
+  REC_NEW=$(mktemp -d "$BASTION_HOME/.recordings-s3.XXXXXX")
+  trap 'rm -rf "$REC_NEW"' EXIT
+  rec_credential recordings_s3_access_key "$(t "Access key ID" "Identifiant de clé d'accès")" "$f_ak" "$REC_NEW"
+  rec_credential recordings_s3_secret_key "$(t "Secret access key (hidden)" "Clé d'accès secrète (masquée)")" "$f_sk" "$REC_NEW"
+  if [ -n "$f_ca" ]; then
+    openssl x509 -in "$f_ca" -noout 2>/dev/null || die "$(t "$f_ca: not a PEM certificate" "$f_ca : ce n'est pas un certificat PEM")"
+    cp -- "$f_ca" "$REC_NEW/recordings_s3_ca.pem"
+  elif [ "$was" = s3 ] && [ -s "$SECRETS/recordings_s3_ca.pem" ]; then
+    cp -- "$SECRETS/recordings_s3_ca.pem" "$REC_NEW/"
+  fi
+  rec_check "$REC_NEW"
+  rec_confirm
+
+  if [ "$src" = local ] && [ "$copy" = yes ]; then
+    step "$(t "Copying the recordings to the bucket (the sessions go on)" "Copie des enregistrements vers le bucket (les sessions continuent)")"
+    rec_copy local "$REC_NEW" ||
+      die "$(t "the copy failed (message above): the storage was not changed; run this again, it goes on where it stopped" "la copie a échoué (message ci-dessus) : le stockage n'a pas changé ; relancez, elle reprendra où elle s'est arrêtée")"
+  fi
+
+  step "$(t "Switching to the bucket" "Passage au bucket")"
+  cp -p "$ENV_FILE" "$REC_NEW/env"
+  mkdir "$REC_NEW/old"
+  for n in $REC_FILES; do
+    [ ! -e "$SECRETS/$n" ] || cp -p "$SECRETS/$n" "$REC_NEW/old/$n"
+    rec_place "$REC_NEW/$n" "$SECRETS/$n"
+  done
+  envset BASTION_RECORDINGS_S3_ENDPOINT "$r_endpoint"
+  envset BASTION_RECORDINGS_S3_REGION "$r_region"
+  envset BASTION_RECORDINGS_S3_BUCKET "$r_bucket"
+  envset BASTION_RECORDINGS_S3_PREFIX "$r_prefix"
+  envset BASTION_RECORDINGS_S3_PATH_STYLE "$r_path_style"
+  if [ -s "$SECRETS/recordings_s3_ca.pem" ]; then
+    envset BASTION_RECORDINGS_S3_CA_FILE ./.secrets/recordings_s3_ca.pem
+  else
+    envset BASTION_RECORDINGS_S3_CA_FILE ""
+  fi
+  envset BASTION_RECORDINGS_STORAGE s3
+  if ! rec_restart; then
+    warn "$(t "the services did not start: back to the previous storage" "les services n'ont pas démarré : retour au stockage précédent")"
+    cat "$REC_NEW/env" >"$ENV_FILE"
+    for n in $REC_FILES; do rec_place "$REC_NEW/old/$n" "$SECRETS/$n"; done
+    rec_restart || true
+    die "$(t "the storage was not changed: bastionos logs controlplane ssh-gateway db-gateway" "le stockage n'a pas changé : bastionos logs controlplane ssh-gateway db-gateway")"
+  fi
+
+  if [ "$src" = local ]; then
+    if [ "$copy" = yes ]; then
+      # What ended between the first copy and the switch.
+      step "$(t "Copying the last recordings" "Copie des derniers enregistrements")"
+      rec_copy local "$SECRETS" ||
+        die "$(t "the new recordings go to the bucket, but some of the earlier ones are not there yet: run bastionos recordings storage s3 again" "les nouveaux enregistrements vont dans le bucket, mais certains anciens n'y sont pas encore : relancez bastionos recordings storage s3")"
+    else
+      warn "$(t "--no-copy: the recordings made before stay in the bundled storage and cannot be replayed" "--no-copy : les enregistrements déjà faits restent dans le stockage livré et ne peuvent plus être relus")"
+    fi
+    n=seaweedfs
+    [ "$(envget BASTION_HA_BUNDLED)" != yes ] || n="seaweedfs seaweedfs-sync"
+    # shellcheck disable=SC2086 # one or two service names
+    COMPOSE_FILE=$(rec_local_files) compose rm -sf $n >/dev/null ||
+      warn "$(t "the bundled storage could not be stopped: bastionos compose ps" "le stockage livré n'a pas pu être arrêté : bastionos compose ps")"
+  fi
+  ha_publish
+  say "${G}$(t "Recordings:" "Enregistrements :") $(recordings_where)$N"
+  rec_console
+  if docker volume inspect "$(rec_volume)" >/dev/null 2>&1; then
+    say "$(t "The bundled storage's volume is still on this disk, unused. Once a replay from the console works, free it:" "Le volume du stockage livré est encore sur ce disque, inutilisé. Quand une relecture depuis la console fonctionne, libérez-le :")"
+    say "  docker volume rm $(rec_volume)"
+  fi
+  [ "$(envget BASTION_HA_BUNDLED)" != yes ] ||
+    warn "$(t "run the same command on the other full host, with the same bucket" "lancez la même commande sur l'autre machine complète, avec le même bucket")"
+}
+
+rec_to_local() {
+  local files
+  [ "$(recordings_storage)" = s3 ] || die "$(t "the recordings are already in the bundled storage" "les enregistrements sont déjà dans le stockage livré")"
+  rec_settings
+  rec_confirm
+  files=$(rec_local_files)
+  step "$(t "Starting the bundled storage" "Démarrage du stockage livré")"
+  COMPOSE_FILE=$files compose_loud up -d --no-build --no-deps --wait seaweedfs ||
+    die "$(t "the bundled storage did not start: nothing was changed" "le stockage livré n'a pas démarré : rien n'a été changé")"
+  step "$(t "Copying the recordings back to this host (the sessions go on)" "Copie des enregistrements vers cette machine (les sessions continuent)")"
+  rec_copy s3 "$SECRETS" ||
+    die "$(t "the copy failed (message above): the recordings stay in the bucket; run this again, it goes on where it stopped" "la copie a échoué (message ci-dessus) : les enregistrements restent dans le bucket ; relancez, elle reprendra où elle s'est arrêtée")"
+  step "$(t "Switching to the bundled storage" "Passage au stockage livré")"
+  envset BASTION_RECORDINGS_STORAGE local
+  if ! rec_restart; then
+    envset BASTION_RECORDINGS_STORAGE s3
+    rec_restart || true
+    die "$(t "the services did not start: the recordings stay in the bucket" "les services n'ont pas démarré : les enregistrements restent dans le bucket")"
+  fi
+  if [ "$(envget BASTION_HA_BUNDLED)" = yes ]; then compose_loud up -d --no-build --no-deps seaweedfs-sync || true; fi
+  step "$(t "Copying the last recordings" "Copie des derniers enregistrements")"
+  rec_copy s3 "$SECRETS" ||
+    warn "$(t "some recordings of the bucket are not on this host yet: bastionos recordings storage s3, then local again" "certains enregistrements du bucket ne sont pas encore sur cette machine : bastionos recordings storage s3, puis de nouveau local")"
+  ha_publish
+  say "${G}$(t "Recordings:" "Enregistrements :") $(recordings_where)$N"
+  rec_console
+  say "$(t "Nothing was removed from the bucket." "Rien n'a été retiré du bucket.")"
+  [ "$(envget BASTION_HA_BUNDLED)" != yes ] ||
+    warn "$(t "run the same command on the other full host" "lancez la même commande sur l'autre machine complète")"
+}
+
 cmd_restore() {
   need_installed
   # --allow-unauthenticated and --allow-plain-secrets open a backup of an
@@ -2063,6 +2444,53 @@ cmd_admin_password() {
   printf '%s\n' "$pw" | compose exec -T controlplane service admin set-password --username "$user"
 }
 
+# bao_sealed: whether this host's bundled OpenBao says it is sealed. Fails
+# when it does not answer.
+bao_sealed() {
+  local st
+  st=$(compose exec -T openbao bao status -format=json 2>/dev/null) || [ -n "$st" ] || return 2
+  case $st in *'"sealed": true'*) return 0 ;; esac
+  return 1
+}
+
+# cmd_unseal: opens this host's bundled OpenBao again after "Freeze
+# BastionOS and OpenBao" (ADR-0047). It opens by itself at each start, with
+# the key in .secrets/, so it is restarted. Only after the lift: until then
+# the control plane seals it again.
+cmd_unseal() {
+  need_installed
+  if [ "$(envget BASTION_INSTALL_OPENBAO)" = external ]; then
+    die "$(t "this installation uses an external OpenBao: open it with its own unseal keys, on its servers or from the Panic mode page" "cette installation utilise un OpenBao externe : ouvrez-le avec ses propres clés de descellement, sur ses serveurs ou depuis la page Mode panique")"
+  fi
+  if ! ha_witness_here; then
+    local state
+    state=$(compose exec -T controlplane service admin panic status 2>/dev/null || true)
+    case $(printf '%s' "$state" | tr -d ' ') in
+      *'"frozen":true'*) die "$(t "BastionOS is still frozen: lift the full freeze first (Panic mode page)" "BastionOS est encore gelé : levez d'abord le gel complet (page Mode panique)")" ;;
+      *'"frozen":false'*) ;;
+      *) warn "$(t "the control plane does not answer: if the full freeze is not lifted, OpenBao will be sealed again" "le plan de contrôle ne répond pas : si le gel complet n'est pas levé, OpenBao sera scellé de nouveau")" ;;
+    esac
+  fi
+  local rc=0
+  bao_sealed || rc=$?
+  if [ "$rc" -eq 1 ]; then
+    say "$(t "OpenBao is already open on this host." "OpenBao est déjà ouvert sur cette machine.")"
+  else
+    step "$(t "Restarting OpenBao" "Redémarrage d'OpenBao")"
+    compose restart openbao || die "$(t "OpenBao did not restart: bastionos logs openbao" "OpenBao n'a pas redémarré : bastionos logs openbao")"
+    for _ in $(seq 60); do
+      rc=0; bao_sealed || rc=$?
+      [ "$rc" -ne 1 ] || break
+      sleep 1
+    done
+    [ "$rc" -eq 1 ] || die "$(t "OpenBao is still sealed: bastionos logs openbao" "OpenBao est encore scellé : bastionos logs openbao")"
+    say "${G}$(t "OpenBao is open on this host." "OpenBao est ouvert sur cette machine.")$N"
+  fi
+  if [ "$(envget BASTION_HA_BUNDLED)" = yes ]; then
+    say "$(t "Run this command on every host, the witness included:" "Lancez cette commande sur chaque machine, témoin compris :") $(envget BASTION_HA_NODES | tr ',' ' ')"
+  fi
+}
+
 # cmd_usage: `usage export [file]` writes the usage report the control
 # plane would send the Control Center (ADR-0133), for an installation that
 # cannot reach it: the customer uploads the file in the portal.
@@ -2077,8 +2505,9 @@ cmd_usage() {
 
 # ------------------------------------------------------------------ HA, everything included
 # ADR-0146: two full hosts and a witness replicate PostgreSQL (Patroni,
-# etcd), OpenBao (raft) and the recordings (SeaweedFS) themselves. The
-# hosts are named and addressed once, on the first host
+# etcd), OpenBao (raft) and the recordings (SeaweedFS) themselves; an
+# OpenBao of the operator's stays where it is, and only the rest is
+# replicated. The hosts are named and addressed once, on the first host
 # (BASTION_HA_NODES=a=IP,b=IP,w=IP in the shared .env); each one's
 # certificate for the links between them is made here, from the internal
 # CA, and travels in the shared files.
@@ -2171,7 +2600,11 @@ ha_joined_env() {
 
 # ha_witness_start: the witness's etcd and OpenBao, nothing else.
 ha_witness_start() {
-  envset COMPOSE_FILE compose.ha-witness.yaml
+  if [ "$(envget BASTION_INSTALL_OPENBAO)" = external ]; then
+    envset COMPOSE_FILE compose.ha-witness.yaml:compose.ha-witness-external-openbao.yaml
+  else
+    envset COMPOSE_FILE compose.ha-witness.yaml
+  fi
   ha_bundled_env
   renew_certificates
   step "$(t "Witness of the replicated services" "Témoin des services répliqués")"
@@ -2179,8 +2612,12 @@ ha_witness_start() {
     pull_images || die "$(t "pull failed (login, version, network?)" "le téléchargement a échoué (connexion, version, réseau ?)")"
   fi
   compose_loud up -d --no-build --remove-orphans --wait --wait-timeout "${BASTION_INSTALL_WAIT:-900}" ||
-    die "$(t "the witness did not join: bastionos logs etcd openbao" "le témoin n'a pas rejoint : bastionos logs etcd openbao")"
-  say "${G}$(t "witness running: etcd and OpenBao joined the full hosts" "témoin en marche : etcd et OpenBao ont rejoint les machines complètes")$N"
+    die "$(t "the witness did not join: bastionos status, bastionos logs" "le témoin n'a pas rejoint : bastionos status, bastionos logs")"
+  if [ "$(envget BASTION_INSTALL_OPENBAO)" = external ]; then
+    say "${G}$(t "witness running: etcd joined the full hosts" "témoin en marche : etcd a rejoint les machines complètes")$N"
+  else
+    say "${G}$(t "witness running: etcd and OpenBao joined the full hosts" "témoin en marche : etcd et OpenBao ont rejoint les machines complètes")$N"
+  fi
   ha_firewall_auto
   link_command
   ntp_units
@@ -2213,8 +2650,6 @@ ha_init() {
     die "$(t "three different names" "trois noms différents")"
   [ "$(edition)" = enterprise ] ||
     die "$(t "high availability is an Enterprise function: import the license, then bastionos upgrade --edition enterprise" "la haute disponibilité est une fonction Enterprise : importez la licence, puis bastionos upgrade --edition enterprise")"
-  [ "$(envget BASTION_INSTALL_OPENBAO)" != external ] ||
-    die "$(t "this installation uses an OpenBao of your own: keep compose.ha-hosts.yaml with your services (docs/deployment/HA-TWO-HOSTS.md)" "cette installation utilise votre propre OpenBao : gardez compose.ha-hosts.yaml avec vos services (docs/deployment/HA-TWO-HOSTS.md)")"
   # Run again with the same hosts, it finishes what an interrupted run
   # left (the certificates and secrets made are kept).
   if [ "$(envget BASTION_HA_BUNDLED)" = yes ]; then
@@ -2617,6 +3052,8 @@ main() {
     status) cmd_status ;;
     certificate) cmd_certificate "$@" ;;
     backup) cmd_backup "$@" ;;
+    recordings) cmd_recordings "$@" ;;
+    unseal) cmd_unseal ;;
     restore) cmd_restore "$@" ;;
     admin-password) cmd_admin_password "$@" ;;
     usage) cmd_usage "$@" ;;

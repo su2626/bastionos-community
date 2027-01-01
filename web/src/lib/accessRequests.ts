@@ -88,8 +88,30 @@ export function useRequestTargets(org: string, q: string, enabled = true) {
   });
 }
 
+/** The duration and the start that apply: what was asked, or what an approver changed since. */
+export function inForce(r: AccessRequest): { duration: number; startsAt: string | undefined } {
+  return { duration: r.adjusted_duration_minutes ?? r.duration_minutes, startsAt: r.adjusted_starts_at ?? r.starts_at };
+}
+
+/** What the page shows of r, sent with an approval: the server refuses it when another approver changed it since. */
+export function seen(r: AccessRequest): Pick<Schemas['AccessRequestApprove'], 'seen_duration_minutes' | 'seen_starts_at'> {
+  const { duration, startsAt } = inForce(r);
+  return { seen_duration_minutes: duration, ...(startsAt ? { seen_starts_at: startsAt } : {}) };
+}
+
+/** Approves, with another duration or start when the approver changed them. */
+function useApprove(org: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, comment, ...change }: { id: string } & Schemas['AccessRequestApprove']) =>
+      api<AccessRequest>('POST', `/orgs/${org}/access-requests/${id}/approve`, { ...(comment ? { comment } : {}), ...change }),
+    // Refused too: the request may have changed since it was read.
+    onSettled: () => qc.invalidateQueries({ queryKey: ['access-requests', org] }),
+  });
+}
+
 /** One decision on a request; its answer refreshes the lists. */
-function useStep(org: string, verb: 'approve' | 'deny' | 'cancel' | 'revoke') {
+function useStep(org: string, verb: 'deny' | 'cancel' | 'revoke') {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ id, comment }: { id: string; comment?: string }) =>
@@ -106,7 +128,7 @@ export function useRequestActions(org: string) {
       mutationFn: (body: AccessRequestCreate) => api<AccessRequest>('POST', `/orgs/${org}/access-requests`, body),
       onSuccess: () => qc.invalidateQueries({ queryKey: ['access-requests', org] }),
     }),
-    approve: useStep(org, 'approve'),
+    approve: useApprove(org),
     deny: useStep(org, 'deny'),
     cancel: useStep(org, 'cancel'),
     revoke: useStep(org, 'revoke'),

@@ -160,8 +160,8 @@ const historyColumns = `cm.id, cm.connection_id, cm.channel, cm.source, cm.comma
 const historyFrom = ` FROM commands cm
 	JOIN connections c ON c.org_id = cm.org_id AND c.id = cm.connection_id
 	LEFT JOIN users u ON u.id = c.user_id
-	LEFT JOIN assets a ON a.org_id = c.org_id AND a.id = c.asset_id
-	LEFT JOIN accounts ac ON ac.org_id = c.org_id AND ac.id = c.account_id`
+	LEFT JOIN history_assets a ON a.org_id = c.org_id AND a.id = c.asset_id
+	LEFT JOIN history_accounts ac ON ac.org_id = c.org_id AND ac.id = c.account_id`
 
 // historyWhere is the condition of f, with its arguments ($1 is the
 // organization).

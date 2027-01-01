@@ -76,8 +76,8 @@ const connColumns = `c.id, c.org_id, c.user_id, COALESCE(u.username, ''), c.asse
 	c.started_at, c.ended_at, c.last_seen_at, c.terminate_requested_at, c.terminated_by, c.terminate_reason
 	FROM connections c
 	LEFT JOIN users u ON u.id = c.user_id
-	LEFT JOIN assets a ON a.org_id = c.org_id AND a.id = c.asset_id
-	LEFT JOIN accounts ac ON ac.org_id = c.org_id AND ac.id = c.account_id`
+	LEFT JOIN history_assets a ON a.org_id = c.org_id AND a.id = c.asset_id
+	LEFT JOIN history_accounts ac ON ac.org_id = c.org_id AND ac.id = c.account_id`
 
 func scanConn(row pgx.CollectableRow) (Connection, error) {
 	var c Connection
@@ -396,7 +396,7 @@ func (s *Service) Activity(ctx context.Context, org uuid.UUID, days int, loc *ti
 			return err
 		}
 		rows, err = tx.Query(ctx, `SELECT c.asset_id, COALESCE(a.name, ''), count(*) FROM connections c
-			LEFT JOIN assets a ON a.org_id = c.org_id AND a.id = c.asset_id
+			LEFT JOIN history_assets a ON a.org_id = c.org_id AND a.id = c.asset_id
 			WHERE c.org_id = $1 AND c.authorized_at >= $2 AND ($3::uuid[] IS NULL OR c.user_id = ANY($3))
 			GROUP BY c.asset_id, a.name ORDER BY count(*) DESC, a.name LIMIT 6`, org, from, within)
 		if err != nil {

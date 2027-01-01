@@ -51,7 +51,8 @@ func (f fakeChecker) CheckPassword(_ context.Context, dn, password string) error
 	return nil
 }
 
-func (fakeChecker) Close() error { return nil }
+func (fakeChecker) Close() error                                      { return nil }
+func (fakeChecker) NearLockout(context.Context, directory.Entry) bool { return false }
 
 func (f *fakeDirectory) dial(_ context.Context, _ directory.Directory, password string) (directory.Source, error) {
 	if password != f.password {

@@ -117,7 +117,9 @@ func Requirements(component string, c *Config) ([]Requirement, error) {
 		}
 		if c.AllowSeal {
 			reqs = append(reqs, Requirement{Path: SealPath, Capabilities: []string{"update", "sudo"},
-				Why: "seal OpenBao during a full freeze (\"Freeze BastionOS and OpenBao\", ADR-0047); only for an OpenBao dedicated to BastionOS"})
+				Why: "seal OpenBao during a full freeze (\"Freeze BastionOS and OpenBao\", ADR-0047); never for an OpenBao other applications use"},
+				Requirement{Path: HAStatusPath, Capabilities: []string{"read"},
+					Why: "list the nodes of the cluster, to tell whether one still serves once OpenBao is sealed (ADR-0047)"})
 		}
 	case "ssh-gateway", "db-gateway":
 		// Gateways never read secrets directly: they unwrap the single-use

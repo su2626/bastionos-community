@@ -50,7 +50,7 @@ const page = (items: object[]) => ({
   ssh_gateway: { port: 2222 },
 });
 
-function server(uiTheme: 'amber' | 'classic' = 'classic') {
+function server(uiTheme: 'amber' | 'paper' = 'amber') {
   return fakeServer([
     on('GET', '/auth/session', () => ({ status: 200, body: sessionInfo({ preferences: { ui_theme: uiTheme, terminal_theme: 'bastion', locale: 'fr', terminal_suggestions: true } }) })),
     on('GET', /^\/orgs\?/, () => ({ status: 200, body: { items: [ORG] } })),
@@ -123,19 +123,20 @@ describe('workspace', () => {
     expect(within(db).getByRole('img', { name: 'PostgreSQL' })).toBeInTheDocument();
     expect(within(db).getByRole('link', { name: /^Atelier SQL/ })).toHaveAttribute('href', '/terminal?asset=a-pg&account=c-pg&mode=sql');
     expect(within(db).getByRole('button', { name: /^Client natif/ })).toBeInTheDocument();
-    expect(within(db).getByText('production/bases')).toBeInTheDocument();
+    expect(within(screen.getByRole('region', { name: 'production / bases' })).getByText('pg-01')).toBeInTheDocument();
     // A Linux host: the account that opens a shell comes first; files only for deploy.
     const host = row('web-01');
-    expect(within(host).getByRole('radio', { name: 'deploy' })).toHaveAttribute('aria-checked', 'false');
+    const account = within(host).getByRole('combobox');
+    expect(account).toHaveDisplayValue('root');
     expect(within(host).getByRole('link', { name: 'Terminal sur web-01 avec root' })).toHaveAttribute('href', '/terminal?asset=a-web&account=c-root');
     expect(within(host).getByRole('link', { name: 'Fichiers sur web-01 avec root' })).toHaveAttribute('href', '/terminal?asset=a-web&account=c-root&mode=sftp');
-    await userEvent.setup().click(within(host).getByRole('radio', { name: 'deploy' }));
+    await userEvent.setup().selectOptions(account, 'deploy');
     expect(within(host).queryByRole('link', { name: /^Terminal/ })).not.toBeInTheDocument();
     expect(within(host).getByRole('link', { name: 'Fichiers sur web-01 avec deploy' })).toHaveClass('pri');
   });
 
   it('filters by type and by text on the server', async () => {
-    const calls = server('amber');
+    const calls = server();
     const user = userEvent.setup();
     renderApp('/');
     const kinds = await screen.findByRole('group', { name: 'Types d’asset' });
@@ -146,7 +147,7 @@ describe('workspace', () => {
     });
     expect(screen.getByText('srv-win-rdp', { selector: 'b' })).toBeInTheDocument();
     expect(calls.some((c) => c.path.includes('platform=windows'))).toBe(true);
-    await user.click(within(kinds).getByRole('button', { name: /^Tout/ }));
+    await user.click(within(kinds).getByRole('button', { name: /Windows/ }));
     await user.type(screen.getByRole('searchbox', { name: 'Chercher parmi mes accès' }), 'web');
     await waitFor(() => {
       expect(calls.some((c) => c.path.includes('q=web'))).toBe(true);
@@ -156,23 +157,27 @@ describe('workspace', () => {
     });
   });
 
-  it('keeps favourites and recent openings, and shows a native client token once', async () => {
+  it('folds a folder and keeps it folded', async () => {
+    server();
+    const user = userEvent.setup();
+    const { unmount } = renderApp('/');
+    const folder = within(await screen.findByRole('region', { name: 'production / bases' }));
+    await user.click(folder.getByRole('button', { name: /bases/ }));
+    expect(screen.queryByText('pg-01', { selector: 'b' })).not.toBeInTheDocument();
+    unmount();
+    renderApp('/');
+    await screen.findByText('web-01', { selector: 'b' });
+    expect(screen.queryByText('pg-01', { selector: 'b' })).not.toBeInTheDocument();
+  });
+
+  it('puts the favourites first, and shows a native client token once', async () => {
     server();
     const user = userEvent.setup();
     renderApp('/');
     await screen.findByText('pg-01', { selector: 'b' });
-    expect(screen.getByText('Vos dernières connexions et vos favoris s’afficheront ici.')).toBeInTheDocument();
     await user.click(within(row('srv-win-rdp')).getByRole('button', { name: 'Ajouter srv-win-rdp aux favoris' }));
-    const quick = screen.getByRole('region', { name: 'Récents' });
-    expect(within(quick).getByText('Favoris')).toBeInTheDocument();
-    // A favourite never opened yet shows its row in the list.
-    await user.click(within(quick).getByRole('button', { name: 'afficher srv-win-rdp dans la liste' }));
-    expect(screen.getByRole('searchbox', { name: 'Chercher parmi mes accès' })).toHaveValue('srv-win-rdp');
-    await waitFor(() => {
-      expect(screen.queryByText('pg-01', { selector: 'b' })).not.toBeInTheDocument();
-    });
-    await user.clear(screen.getByRole('searchbox', { name: 'Chercher parmi mes accès' }));
-    await screen.findByText('pg-01', { selector: 'b' });
+    const favourites = screen.getByRole('region', { name: 'Favoris' });
+    expect(within(favourites).getByText('srv-win-rdp')).toBeInTheDocument();
     await user.click(within(row('pg-01')).getByRole('button', { name: /^Client natif/ }));
     expect(await screen.findByText('secret-once')).toBeInTheDocument();
   });
@@ -203,5 +208,32 @@ describe('workspace', () => {
       click.mockRestore();
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('nothing allowed yet', () => {
+  const empty = (targets: object[]) =>
+    fakeServer([
+      on('GET', '/auth/session', () => ({ status: 200, body: sessionInfo({ preferences: { ui_theme: 'amber', terminal_theme: 'bastion', locale: 'fr', terminal_suggestions: true } }) })),
+      on('GET', /^\/orgs\?/, () => ({ status: 200, body: { items: [ORG] } })),
+      on('GET', `${base}/permissions`, () => ({ status: 200, body: { permissions: [] } })),
+      on('GET', `${base}/modules`, () => ({ status: 200, body: { items: [{ id: 'access-workflow', entitled: true, configured: true }] } })),
+      on('GET', new RegExp(`^${base}/my-access`), () => ({ status: 200, body: { ...page([]), platforms: {}, nodes: [] } })),
+      on('GET', new RegExp(`^${base}/access-request-targets`), () => ({ status: 200, body: { items: targets } })),
+      on('GET', new RegExp(`^${base}/access-requests\\?`), () => ({ status: 200, body: { items: [] } })),
+    ]);
+
+  it('offers to ask for an access when a workflow lets the user', async () => {
+    empty([{ id: 'c-1', username: 'root', asset_id: 'a-1', asset_name: 'web-01', protocols: ['ssh'] }]);
+    renderApp('/');
+    await userEvent.click(await screen.findByRole('link', { name: 'demander un accès' }));
+    expect(await screen.findByRole('form', { name: 'demander un accès' })).toBeInTheDocument();
+  });
+
+  it('sends to an administrator when nothing can be requested', async () => {
+    empty([]);
+    renderApp('/');
+    expect(await screen.findByText(/Un administrateur doit vous donner une règle/)).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'demander un accès' })).toBeNull();
   });
 });

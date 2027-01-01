@@ -4,6 +4,7 @@
 package service
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -19,8 +20,14 @@ import (
 	"github.com/su2626/bastionos/services/controlplane/internal/sso"
 )
 
-// ssoOn stands for an installation with single sign-on.
-type ssoOn struct{ sso.Service }
+// ssoOn stands for an installation with single sign-on; refusal is what the
+// provider answers about its users.
+type ssoOn struct {
+	sso.Service
+	refusal *error
+}
+
+func (s ssoOn) Check(context.Context, uuid.UUID) error { return *s.refusal }
 
 // The SSH key of a user of an identity provider opens only while the
 // provider is active and signed them in lately (ADR-0161).
@@ -32,7 +39,8 @@ func TestSSHKeyOfASingleSignOnUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.auth.SetRequireUserMFA(false)
-	var providers sso.Service = ssoOn{}
+	var refusal error
+	var providers sso.Service = ssoOn{refusal: &refusal}
 	a.auth.Present = KeyHolderPresent(directory.New(a.db), a.srv.SSHKeys, func() sso.Service { return providers }, nil)
 	bob := a.user(acme.ID, "bob", "")
 	sam, err := a.iam.CreateMember(ctx, acme.ID, iam.UserCreate{Username: "sam", DisplayName: "Sam"})
@@ -74,6 +82,11 @@ func TestSSHKeyOfASingleSignOnUser(t *testing.T) {
 	signIn("bob", http.StatusOK, "") // not a user of the provider
 	signIn("sam", http.StatusForbidden, "SSO_REQUIRED")
 	last(6 * 24 * time.Hour)
+	signIn("sam", http.StatusOK, "")
+	// The provider, asked, no longer accepts them.
+	refusal = &sso.Refusal{Reason: sso.RefusedUserDisabled}
+	signIn("sam", http.StatusUnauthorized, "INVALID_CREDENTIALS")
+	refusal = nil
 	signIn("sam", http.StatusOK, "")
 	last(8 * 24 * time.Hour)
 	signIn("sam", http.StatusForbidden, "SSO_REQUIRED")

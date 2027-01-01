@@ -11,18 +11,18 @@ import { CopyButton } from './ui';
 export const UPDATE_HREF = '/admin/license#version';
 
 /**
- * In the top bar of both layouts, for those who manage the installation:
+ * In the top bar, for those who manage the installation:
  * the newer release, linking to how to install it (ADR-0107). Nothing
  * otherwise, not even while the check is pending or failed.
  */
-export function UpdateChip({ className }: { className?: string }) {
+export function UpdateChip() {
   const t = useT();
   const up = useAvailableUpdate();
   if (!up?.latest) return null;
   return (
     <Link
       to={UPDATE_HREF}
-      className={`upd${className ? ` ${className}` : ''}`}
+      className="upd"
       title={t('update.chipTitle', { v: up.latest, current: up.current })}
     >
       <span aria-hidden="true">↑</span> {t('update.chip', { v: up.latest })}

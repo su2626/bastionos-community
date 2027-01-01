@@ -7,7 +7,8 @@ import { AdminIndex, ConsoleLayout, NotFound, RequireAdmin } from './components/
 import { ErrorLine, Loading } from './components/ui';
 import { BrandingEffect } from './components/Brand';
 import { SessionProvider } from './components/SessionProvider';
-import { currentTheme } from './lib/brand';
+import { currentMode } from './lib/brand';
+import { THEME_OF_MODE } from './lib/themes';
 import { LangContext, resolveLang, useLoadedLang, type Lang } from './lib/i18n';
 import { useSessionQuery } from './lib/session';
 import { AccessRequestsPage } from './pages/AccessRequests';
@@ -29,6 +30,7 @@ import { AdhocPage } from './pages/Adhoc';
 import { DirectoriesPage } from './pages/Directories';
 import { IdentityProvidersPage } from './pages/IdentityProviders';
 import { AssetDetailPage } from './pages/AssetDetail';
+import { DeletionRequestsPage } from './pages/DeletionRequests';
 import { AssetsPage } from './pages/Assets';
 import { AuditPage } from './pages/Audit';
 import { AuditOverviewPage } from './pages/AuditOverview';
@@ -118,7 +120,7 @@ export function App() {
   }, [lang]);
   return (
     <LangContext value={lang}>
-      <BrandingEffect theme={session.data?.preferences.ui_theme ?? currentTheme()} />
+      <BrandingEffect theme={session.data?.preferences.ui_theme ?? THEME_OF_MODE[currentMode()]} />
       <Routes>
         <Route path="/login" element={<LoginPage lang={wanted} onLang={choose} />} />
         <Route path="/guest" element={<GuestPage />} />
@@ -137,6 +139,7 @@ export function App() {
             <Route path="approvals" element={<ApprovalsPage />} />
             <Route path="requests" element={<AccessRequestsPage />} />
             <Route path="command-reviews" element={<CommandReviewsPage />} />
+            <Route path="deletion-requests" element={<DeletionRequestsPage />} />
             <Route path="sign-in-reviews" element={<SignInReviewsPage />} />
             <Route path="access-reviews" element={<AccessReviewsPage />} />
             <Route path="access-reviews/:campaignId" element={<AccessReviewPage />} />

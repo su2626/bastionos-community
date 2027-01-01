@@ -120,7 +120,7 @@ func (s *Store) fetch(ctx context.Context, d Directory) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
-	src, err := s.Dial(ctx, d, pw)
+	src, err := s.Dial(ctx, s.located(d), pw)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -207,6 +207,12 @@ func (s *Store) Sync(ctx context.Context, org, id uuid.UUID, opt Options) (Run, 
 		if !opt.DryRun {
 			if err := apply(ctx, tx, org, id, &plan); err != nil {
 				return err
+			}
+			if snap.DNSDomain != "" {
+				if _, err := tx.Exec(ctx, "UPDATE directories SET dns_domain = $3, netbios_name = $4 WHERE org_id = $1 AND id = $2",
+					org, id, snap.DNSDomain, snap.NetBIOS); err != nil {
+					return err
+				}
 			}
 			run.Counts = plan.Counts(snap)
 		}
@@ -378,10 +384,9 @@ func loadState(ctx context.Context, tx pgx.Tx, org, id uuid.UUID, snap Snapshot)
 	}
 	var candidates []string
 	for _, e := range snap.Users {
-		if _, linked := st.Users[e.ExternalID]; !linked {
-			if u := Username(e.Username); u != "" {
-				candidates = append(candidates, u)
-			}
+		// Read for those to create and those to rename.
+		if u := Username(e.Username); u != "" && u != st.Users[e.ExternalID].Username {
+			candidates = append(candidates, u)
 		}
 	}
 	if len(candidates) > 0 {
@@ -429,8 +434,8 @@ func apply(ctx context.Context, tx pgx.Tx, org, dir uuid.UUID, plan *Plan) error
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO directory_users (org_id, directory_id, external_id, user_id, dn, seen_at)
-			VALUES ($1, $2, $3, $4, $5, $6)`, org, dir, c.ExternalID, u.ID, c.DN, t); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO directory_users (org_id, directory_id, external_id, user_id, dn, seen_at, principal_name)
+			VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''))`, org, dir, c.ExternalID, u.ID, c.DN, t, c.Principal); err != nil {
 			return err
 		}
 		userIDs[c.ExternalID] = u.ID
@@ -438,21 +443,21 @@ func apply(ctx context.Context, tx pgx.Tx, org, dir uuid.UUID, plan *Plan) error
 	for _, u := range plan.Update {
 		if u.Adopt {
 			// Released by a deleted directory (ADR-0115): linked again.
-			tag, err := tx.Exec(ctx, `INSERT INTO directory_users (org_id, directory_id, external_id, user_id, dn, seen_at, disabled_by_sync, sync_disabled_at)
-				SELECT $1, $2, $3, $4, $5, $6, $7, CASE WHEN $7 THEN (SELECT disabled_at FROM users WHERE id = $4) END
+			tag, err := tx.Exec(ctx, `INSERT INTO directory_users (org_id, directory_id, external_id, user_id, dn, seen_at, disabled_by_sync, sync_disabled_at, principal_name)
+				SELECT $1, $2, $3, $4, $5, $6, $7, CASE WHEN $7 THEN (SELECT disabled_at FROM users WHERE id = $4) END, NULLIF($8, '')
 				WHERE NOT EXISTS (SELECT 1 FROM directory_users WHERE user_id = $4 AND released_at IS NULL)`,
-				org, dir, u.ExternalID, u.UserID, u.DN, t, u.DisabledBySync)
+				org, dir, u.ExternalID, u.UserID, u.DN, t, u.DisabledBySync, u.Principal)
 			if err != nil {
 				return err
 			}
 			if tag.RowsAffected() == 0 {
 				return ErrBusy // linked by another directory since the state was read
 			}
-		} else if _, err := tx.Exec(ctx, `UPDATE directory_users SET dn = $4, seen_at = $5
-			WHERE org_id = $1 AND directory_id = $2 AND external_id = $3`, org, dir, u.ExternalID, u.DN, t); err != nil {
+		} else if _, err := tx.Exec(ctx, `UPDATE directory_users SET dn = $4, seen_at = $5, principal_name = NULLIF($6, '')
+			WHERE org_id = $1 AND directory_id = $2 AND external_id = $3`, org, dir, u.ExternalID, u.DN, t, u.Principal); err != nil {
 			return err
 		}
-		if u.DisplayName == nil && u.Email == nil {
+		if u.DisplayName == nil && u.Email == nil && u.Username == nil {
 			continue
 		}
 		var email *string
@@ -465,6 +470,17 @@ func apply(ctx context.Context, tx pgx.Tx, org, dir uuid.UUID, plan *Plan) error
 			return err
 		}
 		fields := []string{}
+		if u.Username != nil {
+			var renamed bool
+			if err := tx.QueryRow(ctx, "SELECT bastionos_rename_directory_user($1, $2, $3)", dir, u.UserID, *u.Username).Scan(&renamed); err != nil {
+				return err
+			}
+			if !renamed { // taken since the state was read
+				plan.Conflicts = append(plan.Conflicts, Conflict{Code: ConflictUsernameChanged, Subject: u.DN})
+			} else {
+				fields = append(fields, "username")
+			}
+		}
 		if u.DisplayName != nil {
 			fields = append(fields, "display_name")
 		}
@@ -612,6 +628,12 @@ func setStatus(ctx context.Context, tx pgx.Tx, id uuid.UUID, status string, t ti
 			return err
 		}
 		extra["sessions_revoked"] = tag.RowsAffected()
+		// API tokens die with the account, whoever disables it (ADR-0141).
+		// SSH keys stay, refused meanwhile (ADR-0161).
+		if tag, err = tx.Exec(ctx, "UPDATE api_tokens SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL", id, t); err != nil {
+			return err
+		}
+		extra["api_tokens_revoked"] = tag.RowsAffected()
 		if extra["database_tokens_revoked"], extra["terminal_tickets_revoked"], err = iam.RevokeConnectionTokens(ctx, tx, id, t); err != nil {
 			return err
 		}

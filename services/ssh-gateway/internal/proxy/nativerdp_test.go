@@ -157,6 +157,10 @@ func TestNativeRDPThroughGuacd(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the key did not reach the desktop")
 	}
+	if err := c.Mouse(rdpsrv.PtrMove, 30, 20); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond) // read by the gateway before the client leaves
 	_ = c.Close()
 	if r := waitEnd(t, cp); r != "client_disconnected" {
 		t.Fatalf("end reason %q", r)
@@ -174,6 +178,9 @@ func TestNativeRDPThroughGuacd(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "4.size,1.0,2.64,2.48;") {
 		t.Fatalf("recorded %.400q", out.String())
+	}
+	if !strings.Contains(out.String(), "5.mouse,2.30,2.20,1.0,") {
+		t.Fatalf("the pointer is not recorded: %.4000q", out.String())
 	}
 	if strings.Contains(out.String(), "root-pw") {
 		t.Fatal("the password is in the recording")

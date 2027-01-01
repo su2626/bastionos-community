@@ -2,167 +2,18 @@
 // Copyright (c) 2026 Lefeuvre IT Systems
 
 import type { ReactNode } from 'react';
-import { Link, NavLink, Navigate, Outlet, useLocation, useNavigate } from 'react-router';
+import { Link, Navigate, Outlet, useLocation } from 'react-router';
 import { useT } from '../lib/i18n';
 import { useGoKeys } from '../lib/gokeys';
-import { SETTINGS, useNav, type NavItem } from '../lib/nav';
-import { useIsAdmin, useLogout, useReadsInventory, useSession } from '../lib/session';
-import { skinOf } from '../lib/themes';
-import { BrandBanner, BrandMark } from './Brand';
-import { ClassicLayout } from './Classic';
-import { Clock } from './Clock';
-import { Palette, PaletteButton } from './Palette';
+import { useNav } from '../lib/nav';
+import { useIsAdmin, useReadsInventory, useSession } from '../lib/session';
+import { BrandBanner } from './Brand';
 import { LicenseBanner } from './LicenseBanner';
+import { Palette } from './Palette';
 import { PanicBanner } from './PanicBanner';
-import { SkinSwitch } from './SkinSwitch';
-import { UpdateChip } from './UpdateNotice';
-
-/** The amber status line at the top of every signed-in screen. */
-export function StatusBar() {
-  const t = useT();
-  const { session, orgs, org, setOrg } = useSession();
-  const logout = useLogout();
-  const navigate = useNavigate();
-  return (
-    <header className="status">
-      <span className="brand">
-        <BrandMark theme={session.preferences.ui_theme} upper />
-      </span>
-      {orgs.length > 1 ? (
-        <label>
-          <span className="sr-only">{t('status.org')}</span>
-          <select
-            value={org?.id ?? ''}
-            onChange={(e) => {
-              setOrg(e.target.value);
-            }}
-          >
-            {orgs.map((o) => (
-              <option key={o.id} value={o.id}>
-                {o.slug}
-              </option>
-            ))}
-          </select>
-        </label>
-      ) : (
-        <span>{org?.slug ?? t('status.noOrg')}</span>
-      )}
-      <span>{session.user.username}</span>
-      <span className="r">
-        <PaletteButton />
-      </span>
-      <UpdateChip />
-      <Clock />
-      <SkinSwitch />
-      <button
-        type="button"
-        onClick={() => {
-          logout.mutate(undefined, {
-            onSettled: () => {
-              void navigate('/login');
-            },
-          });
-        }}
-      >
-        {t('nav.logout')}
-      </button>
-    </header>
-  );
-}
-
-/** A link of the menu, in a new browser tab for the terminal space. */
-function RailLink({ item, collapsed }: { item: NavItem; collapsed: boolean }) {
-  const t = useT();
-  const label = t(item.label);
-  return (
-    <NavLink
-      to={item.to}
-      end={item.end ?? false}
-      {...(collapsed ? { 'aria-label': label, title: label } : {})}
-      {...(item.newTab ? { target: '_blank', rel: 'noopener', title: `${label} · ${t('terminal.newTab')}` } : {})}
-    >
-      <b>{item.code}</b>
-      {!collapsed && <span className="lb">{label}</span>}
-      {item.count && (
-        <span className="nc num" aria-label={t('nav.waiting', { n: item.count })}>
-          {item.count}
-        </span>
-      )}
-      {!collapsed && item.newTab && (
-        <span className="nt" aria-hidden="true">
-          ↗
-        </span>
-      )}
-    </NavLink>
-  );
-}
-
-/**
- * The left rail of the console: the space selector on top (three-letter
- * codes, the open one in reverse video), the sections of that space, the
- * settings and the fold switch at the foot. Folded, only the codes remain.
- */
-export function Rail() {
-  const t = useT();
-  const { spaces, space, collapsed, toggle, open, shut, fold } = useNav();
-  return (
-    <nav className={`rail${collapsed ? ' folded' : ''}`} aria-label={t('rail.label')}>
-      {spaces.length > 1 && (
-        <div className="spaces" role="group" aria-label={t('nav.spaces')}>
-          {spaces.map((s, i) => (
-            <button
-              key={s.id}
-              type="button"
-              aria-pressed={s.id === space.id}
-              title={`${t(s.title)} · g ${String(i + 1)}`}
-              onClick={() => {
-                open(s.id);
-              }}
-            >
-              {s.code}
-            </button>
-          ))}
-        </div>
-      )}
-      {!collapsed && (
-        <div className="space-name">
-          <b>{t(space.title)}</b>
-        </div>
-      )}
-      {space.sections.map((sec, i) => {
-        const hidden = !collapsed && shut(sec);
-        return (
-          <div key={sec.title ?? i} className={`sect${hidden ? ' shut' : ''}`}>
-            {sec.title && !collapsed ? (
-              <button type="button" className="st" aria-expanded={!hidden} onClick={() => { fold(sec); }}>
-                {t(sec.title)}
-                {hidden && <span className="n">{sec.items.length}</span>}
-              </button>
-            ) : (
-              i > 0 && <div className="gap" />
-            )}
-            {sec.items.map((item) => (
-              <RailLink key={item.to} item={item} collapsed={collapsed} />
-            ))}
-          </div>
-        );
-      })}
-      <div className="foot">
-        <RailLink item={SETTINGS} collapsed={collapsed} />
-        <button
-          type="button"
-          className="fold"
-          aria-expanded={!collapsed}
-          title={`${t(collapsed ? 'nav.expand' : 'nav.collapse')} · g m`}
-          onClick={toggle}
-        >
-          <b aria-hidden="true">{collapsed ? '»' : '«'}</b>
-          {collapsed ? <span className="sr-only">{t('nav.expand')}</span> : <span className="lb">{t('nav.collapse')}</span>}
-        </button>
-      </div>
-    </nav>
-  );
-}
+import { Shortcuts } from './Shortcuts';
+import { PageTabs, SideMenu } from './SideMenu';
+import { TopBar } from './TopBar';
 
 /**
  * Warning for an administrator without a second factor: shown while the
@@ -180,34 +31,35 @@ export function MFABanner() {
   );
 }
 
-/** Layout of the signed-in screens: status bar, rail, page; or the classic layout. */
 /**
  * The terminal space is a page of its own, opened in a tab of its own: the
- * whole window for the terminals, without the menu nor the page title.
+ * whole window for the terminals, under a bar that it draws itself.
  */
 function useFullPage(): boolean {
   return useLocation().pathname === '/terminal';
 }
 
+/** Layout of the signed-in screens: top bar, menu, page. */
 export function ConsoleLayout() {
   useGoKeys();
-  const { session } = useSession();
+  const nav = useNav();
   const full = useFullPage();
-  if (skinOf(session.preferences.ui_theme) === 'classic') return <ClassicLayout />;
   return (
     <div className={`app${full ? ' app-full' : ''}`}>
       <BrandBanner />
-      <StatusBar />
+      {!full && <TopBar nav={nav} />}
       <MFABanner />
       <PanicBanner />
       <LicenseBanner />
       <div className="body">
-        {!full && <Rail />}
+        {!full && <SideMenu nav={nav} />}
         <main className="main">
+          {!full && <PageTabs nav={nav} />}
           <Outlet />
         </main>
       </div>
       <Palette />
+      <Shortcuts terminal={full} />
     </div>
   );
 }

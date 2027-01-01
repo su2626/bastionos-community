@@ -6,6 +6,7 @@ import { useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { Combo } from '../components/Combo';
 import { Info } from '../components/Info';
+import { Choice, Panel, PanelFoot, Part } from '../components/Panel';
 import { DeleteButton, ErrorLine, Loading, StatusLabel } from '../components/ui';
 import { useDebounced } from '../lib/debounce';
 import { useAllMemberships, useGroups, useMembers, useRemoveMember, type User } from '../lib/identities';
@@ -192,133 +193,134 @@ function OrganizationPanel({ org }: { org: Organization }) {
   const groups = useGroups(org.id).data?.items ?? [];
   const { byGroup } = useAllMemberships(org.id, groups);
   return (
-    <section className="pn idn-panel" aria-label={org.slug}>
-      <div className="sec">
-        <b>{org.display_name}</b>
-        <span className="d">{org.slug}</span>
+    <Panel
+      label={org.slug}
+      title={org.display_name}
+      sub={org.slug}
+      state={<>
         <StatusLabel status={org.status} />
         {org.is_system && <Info text={t('org.systemHint')} />}
-        <span className="r">
-          <button type="button" className="btn" onClick={() => { setParams({}, { replace: true }); }} aria-label={t('common.close')}>×</button>
-        </span>
-      </div>
-      <div className="kv">
-        <span className="d">{t('idn.created')}</span>
-        <span>{fmt.dateTime(org.created_at)}</span>
-      </div>
-      {write && (
-        <form
-          className="form"
-          aria-label={t('org.edit')}
-          onSubmit={(e) => {
-            e.preventDefault();
-            update.mutate({ id: org.id, body: { display_name: name.trim() } });
-          }}
-        >
-          <label htmlFor="eo-name" className="d">{t('org.name')}</label>
-          <input id="eo-name" className="box" required maxLength={200} value={name} onChange={(e) => { setName(e.target.value); }} />
-          <span />
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={org.session_watermark}
-              disabled={update.isPending}
-              onChange={(e) => { update.mutate({ id: org.id, body: { session_watermark: e.target.checked } }); }}
-            />
-            {t('org.watermark')} <Info text={t('org.watermarkHint')} />
-          </label>
-          <label htmlFor="eo-guests" className="d">{t('org.guestShares')} <Info text={t('org.guestSharesHint')} /></label>
-          <select
-            id="eo-guests"
-            className="box"
-            value={org.guest_shares}
-            disabled={update.isPending}
-            onChange={(e) => { update.mutate({ id: org.id, body: { guest_shares: e.target.value as GuestShares } }); }}
-          >
-            {(['control', 'observe', 'off'] as const).map((g) => (
-              <option key={g} value={g}>{t(`org.guestShares.${g}`)}</option>
-            ))}
-          </select>
-          {update.isError && <div className="full"><ErrorLine error={update.error} /></div>}
-          <div className="full actions">
-            <button className="btn pri" type="submit" disabled={update.isPending || name.trim() === org.display_name || name.trim() === ''}>{t('common.save')}</button>
-            {!org.is_system && (
-              <button
-                className="btn"
-                type="button"
-                disabled={update.isPending}
-                onClick={() => { update.mutate({ id: org.id, body: { status: org.status === 'active' ? 'disabled' : 'active' } }); }}
-              >
-                {org.status === 'active' ? t('idn.disable') : t('idn.enable')}
-              </button>
-            )}
-            {org.status !== 'active' && <span className="f">{t('org.disabledHint')}</span>}
-          </div>
-        </form>
-      )}
-      <div className="sec pad-top">
-        <b>{t('idn.members')}</b>
-        <span className="d">{members.data ? members.data.items.length : '·'}</span>
-      </div>
-      {usersWrite && (
-        <div className="org-add">
-          <div className="roles" role="radiogroup" aria-label={t('org.roleOnAdd')}>
-            {[undefined, ...refs].map((r) => (
-              <label key={r?.key ?? 'none'} className="role-row">
-                <input type="radio" name={`add-role-${org.id}`} checked={role === (r?.key ?? '')} onChange={() => { setRole(r?.key ?? ''); }} />
-                <b>{r ? refName(t, r, org.is_system) : t('role.none')}</b>
-              </label>
-            ))}
-          </div>
-          <UserPicker
-            id={`add-user-${org.id}`}
-            exclude={new Set((members.data?.items ?? []).map((u) => u.id))}
-            disabled={add.isPending}
-            onPick={(u) => {
-              const chosen = refs.find((r) => r.key === role);
-              add.mutate({ user: u.id, ...(chosen ? { role: refBody(chosen) } : {}) });
+      </>}
+      onClose={() => { setParams({}, { replace: true }); }}
+    >
+      <Part>
+        <div className="kv">
+          <span>{t('idn.created')}</span>
+          <span>{fmt.dateTime(org.created_at)}</span>
+        </div>
+        {write && (
+          <form
+            className="form"
+            aria-label={t('org.edit')}
+            onSubmit={(e) => {
+              e.preventDefault();
+              update.mutate({ id: org.id, body: { display_name: name.trim() } });
             }}
-          />
-          {add.isError && <ErrorLine error={add.error} />}
-        </div>
+          >
+            <label htmlFor="eo-name" className="d">{t('org.name')}</label>
+            <input id="eo-name" className="box" required maxLength={200} value={name} onChange={(e) => { setName(e.target.value); }} />
+            <label htmlFor="eo-guests" className="d">{t('org.guestShares')} <Info text={t('org.guestSharesHint')} /></label>
+            <select
+              id="eo-guests"
+              className="box"
+              value={org.guest_shares}
+              disabled={update.isPending}
+              onChange={(e) => { update.mutate({ id: org.id, body: { guest_shares: e.target.value as GuestShares } }); }}
+            >
+              {(['control', 'observe', 'off'] as const).map((g) => (
+                <option key={g} value={g}>{t(`org.guestShares.${g}`)}</option>
+              ))}
+            </select>
+            <div className="full">
+              <Choice
+                type="checkbox"
+                checked={org.session_watermark}
+                disabled={update.isPending}
+                onChange={(e) => { update.mutate({ id: org.id, body: { session_watermark: e.target.checked } }); }}
+                name={t('org.watermark')}
+                info={t('org.watermarkHint')}
+              />
+            </div>
+            {update.isError && <div className="full"><ErrorLine error={update.error} /></div>}
+            <div className="full actions">
+              <button className="btn pri" type="submit" disabled={update.isPending || name.trim() === org.display_name || name.trim() === ''}>{t('common.save')}</button>
+            </div>
+          </form>
+        )}
+      </Part>
+      <Part title={t('idn.members')} count={members.data?.items.length}>
+        {usersWrite && (
+          <div className="org-add">
+            <div className="roles" role="radiogroup" aria-label={t('org.roleOnAdd')}>
+              {[undefined, ...refs].map((r) => (
+                <Choice key={r?.key ?? 'none'} type="radio" group={`add-role-${org.id}`} checked={role === (r?.key ?? '')} onChange={() => { setRole(r?.key ?? ''); }} name={r ? refName(t, r, org.is_system) : t('role.none')} />
+              ))}
+            </div>
+            <UserPicker
+              id={`add-user-${org.id}`}
+              exclude={new Set((members.data?.items ?? []).map((u) => u.id))}
+              disabled={add.isPending}
+              onPick={(u) => {
+                const chosen = refs.find((r) => r.key === role);
+                add.mutate({ user: u.id, ...(chosen ? { role: refBody(chosen) } : {}) });
+              }}
+            />
+            {add.isError && <ErrorLine error={add.error} />}
+          </div>
+        )}
+        {(members.data?.items.length ?? 0) > 10 && (
+          <div className="filter">
+            <span aria-hidden="true">/</span>
+            <input value={q} onChange={(e) => { setQ(e.target.value); }} placeholder={t('idn.filterUsers')} aria-label={t('org.filterMembers')} maxLength={200} />
+            <span className="d">{t('idn.count', { n: list.length })}</span>
+          </div>
+        )}
+        {members.isError && <ErrorLine error={members.error} />}
+        {members.isPending ? (
+          <Loading />
+        ) : list.length === 0 ? (
+          <p className="f">{t('idn.noMembers')}</p>
+        ) : (
+          <ul className="idn-members org-members">
+            {shown.map((u) => (
+              <li key={u.id}>
+                <span className="who">
+                  <span className="b">{u.username}</span> <span className="d">{u.display_name}</span>
+                  <ViaGroups inherited={rolesOfUser(u.id, bindings, groups, byGroup, customs)} bindings={bindings} user={u.id} system={org.is_system} />
+                </span>
+                <span className="end">
+                  <MemberRole org={org.id} system={org.is_system} user={u.id} bindings={bindings} customs={customs} canWrite={usersWrite} inherited={rolesOfUser(u.id, bindings, groups, byGroup, customs)} />
+                </span>
+                {usersWrite && (
+                  <DeleteButton
+                    icon="x"
+                    label={t('org.removeMember')}
+                    confirm={t('org.removeConfirm', { user: u.username, org: org.slug })}
+                    busy={remove.isPending}
+                    onDelete={() => { remove.mutate(u.id); }}
+                  />
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        {list.length > shown.length && <p className="f">{t('org.more', { n: list.length - shown.length })}</p>}
+        {remove.isError && <ErrorLine error={remove.error} />}
+      </Part>
+      {write && !org.is_system && (
+        <PanelFoot>
+          <button
+            className="btn"
+            type="button"
+            disabled={update.isPending}
+            onClick={() => { update.mutate({ id: org.id, body: { status: org.status === 'active' ? 'disabled' : 'active' } }); }}
+          >
+            {org.status === 'active' ? t('idn.disable') : t('idn.enable')}
+          </button>
+          {org.status !== 'active' && <Info text={t('org.disabledHint')} />}
+        </PanelFoot>
       )}
-      {(members.data?.items.length ?? 0) > 10 && (
-        <div className="filter">
-          <span aria-hidden="true">/</span>
-          <input value={q} onChange={(e) => { setQ(e.target.value); }} placeholder={t('idn.filterUsers')} aria-label={t('org.filterMembers')} maxLength={200} />
-          <span className="d">{t('idn.count', { n: list.length })}</span>
-        </div>
-      )}
-      {members.isError && <ErrorLine error={members.error} />}
-      {members.isPending ? (
-        <Loading />
-      ) : list.length === 0 ? (
-        <p className="f">{t('idn.noMembers')}</p>
-      ) : (
-        <ul className="idn-members org-members">
-          {shown.map((u) => (
-            <li key={u.id}>
-              <span className="b">{u.username}</span>
-              <span className="d">{u.display_name}</span>
-              <ViaGroups inherited={rolesOfUser(u.id, bindings, groups, byGroup, customs)} bindings={bindings} user={u.id} system={org.is_system} />
-              <span className="r">
-                <MemberRole org={org.id} system={org.is_system} user={u.id} bindings={bindings} customs={customs} canWrite={usersWrite} inherited={rolesOfUser(u.id, bindings, groups, byGroup, customs)} />
-              </span>
-              {usersWrite && (
-                <DeleteButton
-                  label={t('org.removeMember')}
-                  confirm={t('org.removeConfirm', { user: u.username, org: org.slug })}
-                  busy={remove.isPending}
-                  onDelete={() => { remove.mutate(u.id); }}
-                />
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-      {list.length > shown.length && <p className="f">{t('org.more', { n: list.length - shown.length })}</p>}
-      {remove.isError && <ErrorLine error={remove.error} />}
-    </section>
+    </Panel>
   );
 }
 
@@ -393,11 +395,6 @@ export function OrganizationsPage() {
           {selected && <OrganizationPanel key={selected.id + selected.updated_at} org={selected} />}
         </div>
       )}
-      <div className="keys">
-        <span><kbd>/</kbd>{t('keys.filter')}</span>
-        {write && <span><kbd>n</kbd>{t('org.new')}</span>}
-        <span><kbd>esc</kbd>{t('common.close')}</span>
-      </div>
     </>
   );
 }

@@ -3,6 +3,9 @@
 
 import { useState, type SyntheticEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
+import { IconBtn } from '../components/Icon';
+import { Info } from '../components/Info';
+import { Panel, PanelFoot, Part } from '../components/Panel';
 import { CopyButton, DeleteButton, ErrorLine, Loading } from '../components/ui';
 import {
   useConnector,
@@ -118,66 +121,57 @@ function ConnectorPanel({ org, connector, write, onClose, onToken }: { org: stri
   const error = update.error ?? token.error ?? del.error;
   const active = connector.status === 'active';
   return (
-    <section className="pn" aria-label={connector.name}>
-      <div className="sec">
-        <b>{connector.name}</b>
-        <span className="r actions">
-          {write && <button type="button" className="btn" onClick={() => { setEditing(true); }}>{t('common.edit')}</button>}
-          <button type="button" className="btn" onClick={onClose}>{t('common.close')}</button>
-        </span>
-      </div>
-      {error && <ErrorLine error={error} />}
-      <div className="kv">
-        <span>{t('connectors.state')}</span>
-        <span><State connector={connector} /></span>
-        <span>{t('connectors.seen')}</span>
-        <span>{connector.seen_at ? fmt.dateTime(connector.seen_at) : <span className="f">{t('connectors.never')}</span>}</span>
-        <span>{t('connectors.address')}</span>
-        <span>{connector.seen_address ?? <span className="f">—</span>}</span>
-        <span>{t('connectors.replica')}</span>
-        <span>{connector.seen_instance ?? <span className="f">—</span>}</span>
-        <span>{t('connectors.hostKey')}</span>
-        <span>{connector.host_key_fingerprint ?? <span className="f">{t('connectors.noHostKey')}</span>}</span>
-        <span>{t('connectors.zones')}</span>
-        <span>
-          <Link to="/admin/zones">{t('connectors.zonesCount', { n: connector.zones })}</Link>
-        </span>
-        <span>{t('assets.description')}</span>
-        <span>{connector.description || <span className="f">—</span>}</span>
-        <span>{t('assets.updated')}</span>
-        <span>{fmt.dateTime(connector.updated_at)}</span>
-      </div>
-      {write && (
-        <div className="pad">
-          <p className="actions">
-            <button
-              type="button"
-              className="btn"
-              disabled={update.isPending}
-              onClick={() => { update.mutate({ id: connector.id, body: { status: active ? 'disabled' : 'active' } }); }}
-            >
-              {active ? t('connectors.disable') : t('connectors.enable')}
-            </button>
-            <DeleteButton
-              label={t('connectors.newToken')}
-              confirm={t('connectors.newTokenConfirm')}
-              busy={token.isPending}
-              onDelete={() => { token.mutate(connector.id, { onSuccess: (r) => { onToken(r.token); } }); }}
-            />
-            {connector.host_key_fingerprint && (
-              <DeleteButton
-                label={t('connectors.forgetKey')}
-                confirm={t('connectors.forgetKeyConfirm')}
-                busy={update.isPending}
-                onDelete={() => { update.mutate({ id: connector.id, body: { forget_host_key: true } }); }}
-              />
-            )}
-            <DeleteButton label={t('common.delete')} confirm={t('connectors.deleteConfirm')} busy={del.isPending} onDelete={() => { del.mutate(connector.id, { onSuccess: onClose }); }} />
-          </p>
-          {connector.host_key_fingerprint && <p className="f">{t('connectors.forgetKeyHint')}</p>}
+    <Panel label={connector.name} title={connector.name} state={<State connector={connector} />} acts={write && <IconBtn id="edit" label={t('common.edit')} onClick={() => { setEditing(true); }} />} onClose={onClose}>
+      {error && <Part><ErrorLine error={error} /></Part>}
+      <Part>
+        <div className="kv">
+          <span>{t('connectors.seen')}</span>
+          <span>{connector.seen_at ? fmt.dateTime(connector.seen_at) : <span className="f">{t('connectors.never')}</span>}</span>
+          <span>{t('connectors.address')}</span>
+          <span>{connector.seen_address ?? <span className="f">—</span>}</span>
+          <span>{t('connectors.replica')}</span>
+          <span>{connector.seen_instance ?? <span className="f">—</span>}</span>
+          <span>{t('connectors.hostKey')}</span>
+          <span>{connector.host_key_fingerprint ?? <span className="f">{t('connectors.noHostKey')}</span>}</span>
+          <span>{t('connectors.zones')}</span>
+          <span>
+            <Link to="/admin/zones">{t('connectors.zonesCount', { n: connector.zones })}</Link>
+          </span>
+          <span>{t('assets.description')}</span>
+          <span>{connector.description || <span className="f">—</span>}</span>
+          <span>{t('assets.updated')}</span>
+          <span>{fmt.dateTime(connector.updated_at)}</span>
         </div>
+      </Part>
+      {write && (
+        <PanelFoot>
+          <button
+            type="button"
+            className="btn"
+            disabled={update.isPending}
+            onClick={() => { update.mutate({ id: connector.id, body: { status: active ? 'disabled' : 'active' } }); }}
+          >
+            {active ? t('connectors.disable') : t('connectors.enable')}
+          </button>
+          <DeleteButton
+            label={t('connectors.newToken')}
+            confirm={t('connectors.newTokenConfirm')}
+            busy={token.isPending}
+            onDelete={() => { token.mutate(connector.id, { onSuccess: (r) => { onToken(r.token); } }); }}
+          />
+          {connector.host_key_fingerprint && (
+            <DeleteButton
+              label={t('connectors.forgetKey')}
+              confirm={t('connectors.forgetKeyConfirm')}
+              busy={update.isPending}
+              onDelete={() => { update.mutate({ id: connector.id, body: { forget_host_key: true } }); }}
+            />
+          )}
+          <DeleteButton label={t('common.delete')} confirm={t('connectors.deleteConfirm')} busy={del.isPending} onDelete={() => { del.mutate(connector.id, { onSuccess: onClose }); }} />
+          {connector.host_key_fingerprint && <Info text={t('connectors.forgetKeyHint')} />}
+        </PanelFoot>
       )}
-    </section>
+    </Panel>
   );
 }
 

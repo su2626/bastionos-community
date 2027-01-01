@@ -66,9 +66,9 @@ describe('branding', () => {
     await user.clear(hex);
     await user.type(hex, '#ffd400');
     // A pale yellow reads on the dark console as it is, but not on the
-    // light classic page: the table says which themes darken it.
+    // light page: the table says which themes darken it.
     const table = await screen.findByRole('table', { name: 'Lisibilité de la couleur d’accent dans chaque thème' });
-    expect(within(table).getByRole('rowheader', { name: 'Classique clair' }).closest('tr')).toHaveTextContent('ajustée pour rester lisible');
+    expect(within(table).getByRole('rowheader', { name: /clair/i }).closest('tr')).toHaveTextContent('ajustée pour rester lisible');
     // Live preview of the accent.
     expect(document.documentElement.style.getPropertyValue('--hi')).toBe('#ffd400');
     await user.type(screen.getByLabelText('texte'), 'PRODUCTION');
@@ -82,7 +82,7 @@ describe('branding', () => {
         banner_level: 'critical',
       });
     });
-    expect(await screen.findByText('ACME BASTION')).toBeInTheDocument();
+    expect(await screen.findByText('Acme Bastion')).toBeInTheDocument();
     expect(screen.getAllByRole('note').some((n) => n.textContent === 'PRODUCTION' && n.classList.contains('critical'))).toBe(true);
     expect(document.title).toBe('Acme Bastion');
   });

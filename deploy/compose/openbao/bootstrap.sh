@@ -57,6 +57,12 @@ if bao status -format=json 2>/dev/null | grep -q '"initialized": *false'; then
 fi
 export BAO_TOKEN="$token"
 
+# Sealed by a full freeze: only a restart opens it, on purpose.
+if bao status -format=json 2>/dev/null | grep -q '"sealed": *true'; then
+  echo "openbao bootstrap: OpenBao is sealed by a full freeze (panic mode): lift the freeze, then run 'sudo bastionos unseal' on each host" >&2
+  exit 1
+fi
+
 # identities writes the AppRole credentials of each component to /identities.
 identities() {
   for c in controlplane ssh-gateway db-gateway; do
@@ -126,8 +132,23 @@ bao write bastionos-pki/roles/db-client allow_any_name=true enforce_hostnames=fa
 # sets the authority up; certificates last minutes.
 mounted secrets bastionos-ssh || bao secrets enable -path=bastionos-ssh -max-lease-ttl=15m ssh >/dev/null
 
+# policy prints the shipped policy of a component. This OpenBao serves
+# BastionOS alone: its control plane may seal it with a full freeze
+# (ADR-0047), a right an external OpenBao gives only on purpose
+# (`openbao policy --allow-seal`). Written again at each `up`, so an
+# installation made before gets it with its next upgrade.
+policy() {
+  cat "/policies/$1.hcl"
+  [ "$1" = controlplane ] || return 0
+  cat <<'HCL'
+
+path "sys/seal" { capabilities = ["update", "sudo"] }
+path "sys/ha-status" { capabilities = ["read"] }
+HCL
+}
+
 for c in controlplane ssh-gateway db-gateway; do
-  bao policy write "bastionos-$c" "/policies/$c.hcl" >/dev/null
+  policy "$c" | bao policy write "bastionos-$c" - >/dev/null
   bao write "auth/approle/role/bastionos-$c" token_policies="bastionos-$c" \
     token_no_default_policy=true token_ttl=1h token_max_ttl=24h secret_id_ttl=0 >/dev/null
 done

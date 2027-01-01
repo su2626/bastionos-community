@@ -202,6 +202,31 @@ describe('remote desktops', () => {
     expect(FakeSocket.all).toHaveLength(0);
   });
 
+  it.each([
+    ['rdp', 'Server refused connection (wrong security type?)', '519', /^Windows a refusé ce compte\. .*DOMAINE\\utilisateur.*Bureau à distance\.$/],
+    ['rdp', 'Authentication failure (invalid credentials?)', '769', /^Windows a refusé ce compte\./],
+    ['vnc', 'Authentication failure', '769', /^La machine a refusé ce compte/],
+    ['rdp', 'Insufficient privileges.', '771', /^Ce compte n’a pas le droit d’ouvrir une session à distance/],
+    ['vnc', 'Too many clients', '519', /^Le bureau a refusé la connexion : Too many clients$/],
+  ])('says what to check when the target refuses (%s, %s)', async (mode, message, status, text) => {
+    server([
+      on('POST', `${base}/terminal-tickets`, () => ({
+        status: 201,
+        body: { ticket: 'tk-desk', account_id: 'c-adm', asset_name: 'win-01', account_username: 'bob', mode, expires_at: '2026-11-20T09:00:30Z' },
+      })),
+    ]);
+    renderApp(`/desktops/open?mode=${mode}&asset=win-01&account=bob`);
+    await waitFor(() => { expect(FakeSocket.all[0]?.controls().length).toBe(1); });
+    const ws = FakeSocket.all[0];
+    if (!ws) throw new Error('no socket');
+    act(() => {
+      ws.control({ type: 'ready', mode, asset: 'win-01', account: 'bob', connection: 'c1', recorded: true, actions: ['connect'] });
+      ws.guac(`5.error,${String(message.length)}.${message},3.${status};`);
+      ws.control({ type: 'exit', reason: 'target_refused' });
+    });
+    expect(await screen.findByText(text)).toBeInTheDocument();
+  });
+
   it('refuses a link that names no desktop', async () => {
     server();
     renderApp('/desktops/open?mode=ssh&asset=web-01&account=root');

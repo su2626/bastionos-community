@@ -242,24 +242,9 @@ export function defaultAccountOf(asset: AccessAsset, remembered?: string): Acces
 }
 
 /*
- * Recent openings and favourites of the workspace, in this browser only:
- * each holds what it needs to be drawn and opened again without the page
- * it came from (the server decides again at each connection).
+ * Favourites of the workspace, in this browser only: each holds what it
+ * needs to be drawn without the page it came from.
  */
-export interface RecentOpening {
-  asset: string;
-  name: string;
-  platform: string;
-  account: string;
-  username: string;
-  opening: string; // Opening.id
-  protocol: string;
-  label: Key;
-  href?: string;
-  to?: string;
-  at: number;
-}
-
 export interface Favorite {
   asset: string;
   name: string;
@@ -292,17 +277,6 @@ export function useStored<T>(key: string, fallback: T): [T, (v: T) => void] {
       write(key, next);
     },
   ];
-}
-
-export const MAX_RECENT_OPENINGS = 8;
-
-export function useRecentOpenings(org: string) {
-  const [recent, set] = useStored<RecentOpening[]>(`bastionos.work.recent.${org}`, []);
-  const add = (r: Omit<RecentOpening, 'at'>) => {
-    const rest = recent.filter((x) => !(x.asset === r.asset && x.account === r.account && x.opening === r.opening));
-    set([{ ...r, at: Date.now() }, ...rest].slice(0, MAX_RECENT_OPENINGS));
-  };
-  return { recent, add };
 }
 
 export function useFavoriteAssets(org: string) {

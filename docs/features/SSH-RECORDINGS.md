@@ -29,7 +29,7 @@ needed.
 | Key | gateway | A new 256-bit data key for each recording, from OpenBao Transit `datakey/plaintext/recordings`, derived for the organization (`derived=true`, context = organization ID). The plaintext key stays in gateway memory while the recording runs; the gateway cannot decrypt a data key afterwards |
 | Encryption | gateway | Tink AES-GCM-HKDF streaming AEAD, 64 KiB segments. The object starts with `BOSREC1\n` and clear-text metadata (organization, connection, channel, data key ciphertext, start time), which is the stream's associated data |
 | While the session runs | gateway | Ciphertext only, in `BASTION_RECORDING_DIR` (a volume per gateway in Compose; in Helm an `emptyDir`, or a persistent volume per pod with `sshGateway.recording.persistence`, ADR-0053). What is not settled there is settled when the gateway starts again (ADR-0052) |
-| Storage | object storage | `recordings/<org>/<connection>/<channel>.bosrec` under `BASTION_S3_PREFIX`. Never plaintext; the bucket and its retention (Object Lock) are the operator's |
+| Storage | object storage | `recordings/<org>/<connection>/<channel>.bosrec` under `BASTION_S3_PREFIX`, or in the bucket chosen in the console ([RECORDING-STORAGE](../deployment/RECORDING-STORAGE.md)): the gateway asks the control plane before each upload, and the recording says where it is (ADR-0166). Never plaintext; the bucket and its retention (Object Lock) are the operator's |
 | Report | control plane | Size, SHA-256 and data key ciphertext of the object, in table `recordings` |
 | Replay | control plane | Decrypts the data key (`decrypt/recordings`), checks the object against its row and streams the asciicast |
 
@@ -75,6 +75,11 @@ its log at startup.
 | `BASTION_S3_CREATE_BUCKET` | control plane | Creates the bucket (development store) |
 | `BASTION_SESSION_RECORDING` | SSH gateway | `auto` (default) or `required` |
 | `BASTION_RECORDING_DIR` | SSH gateway | Encrypted files while sessions run; default the system temporary directory |
+| `BASTION_RECORDING_UPLOAD_PATIENCE` | gateways | How long an upload the bucket cannot take is retried before the recording is reported failed; default `24h` |
+
+Compose: the bundled SeaweedFS, or your own bucket with `bastionos
+recordings storage s3`
+([RECORDING-STORAGE](../deployment/RECORDING-STORAGE.md)).
 
 Helm: `externalServices.s3` (bucket, endpoint, region, prefix, path style,
 `caSecret`, `credentialsSecret`) and `sshGateway.recording` (`required`,
@@ -136,6 +141,6 @@ explicit click, since each download is audited.
 
 ## 7. Later
 
-- Upload in parts during long sessions; a durable queue of pending reports; retention and deletion jobs.
+- Upload in parts during long sessions; a durable queue of pending reports; retention and deletion jobs (purge by age: ADR-0082; erased with a deleted asset: ADR-0164).
 - Session sharing shows the same copy to an invitee: [SESSION-SHARING](SESSION-SHARING.md). Live monitoring shows a copy of the recording: [LIVE-MONITORING](LIVE-MONITORING.md).
 - Search in recordings: done in 1.5.9, see [RECORDING-SEARCH](RECORDING-SEARCH.md).

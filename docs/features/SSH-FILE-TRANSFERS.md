@@ -90,6 +90,11 @@ in the order OpenSSH uses (the reverse of the SFTP draft).
   gateway chooses, so a retried report is stored once, and an audit event
   `bastionos.audit.transfer.file/v1` ([API-AND-EVENTS](../architecture/API-AND-EVENTS.md)).
   A gateway can report only for the connections it holds.
+- **Copies between two assets** ([SSH-WEB-TERMINAL](SSH-WEB-TERMINAL.md)):
+  a download on one connection and an upload on the other. The audit events
+  of both carry the same `copy_id`, and each the other side
+  (`copy_connection_id`, `copy_asset`, `copy_path`), left out when that
+  connection belongs to another organization.
 - **Not recorded as a screen**: an SFTP channel has no terminal; it leaves
   no asciicast recording ([SSH-RECORDINGS](SSH-RECORDINGS.md)). The
   content of the files is not kept.

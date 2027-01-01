@@ -3,12 +3,14 @@
 
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
+import { ReviewDeletion } from '../components/AssetDeletion';
 import { ErrorLine, Loading } from '../components/ui';
-import { formatMinutes, useAccessRequests, useAccessWorkflow, useRequestActions } from '../lib/accessRequests';
+import { inForce, seen, formatMinutes, useAccessRequests, useAccessWorkflow, useRequestActions } from '../lib/accessRequests';
 import { useDecideReview, useCommandReviews } from '../lib/commandReviews';
 import { useCompliance, useMyReviews } from '../lib/compliance';
 import { useDecideConnection, useConnectionReviews } from '../lib/connectionReviews';
 import { useConnections } from '../lib/connections';
+import { useDeletionRequests } from '../lib/deletionRequests';
 import { useDateFormat, useT } from '../lib/i18n';
 import { useCanMonitor } from '../lib/live';
 import type { Key } from '../lib/messages';
@@ -18,9 +20,10 @@ import { useDecideSignIn, useSignInReviews } from '../lib/signIn';
 /*
  * Everything that waits on the caller, on one page: the commands held at a
  * terminal and the connections to confirm first (someone is waiting, the
- * clock runs), then the access requests to approve and the access reviews
- * with decisions left. Each line is decided here: approve in one click,
- * refuse with a word of why. Beside them, for who reads sessions, the
+ * clock runs), then the access requests to approve, the asset deletions
+ * and the access reviews with decisions left. Each line is decided here:
+ * approve in one click (a deletion only after reading what goes), refuse
+ * with a word of why. Beside them, for who reads sessions, the
  * sessions running now. The full lists, with past decisions, stay on their
  * own pages.
  */
@@ -113,6 +116,8 @@ export function ApprovalsPage() {
   const commands = useCommandReviews(id, 'to_review', '');
   const connections = useConnectionReviews(id, 'to_review', '');
   const signIns = useSignInReviews('to_review', '');
+  const deletions = useDeletionRequests(id, 'to_review', '');
+  const [examined, setExamined] = useState<string | null>(null);
   const requests = useAccessRequests(id, 'to_approve', '', workflow);
   const reviews = useMyReviews(id, recert);
   const live = useConnections(id, true, undefined, 20, readsSessions);
@@ -126,10 +131,12 @@ export function ApprovalsPage() {
   const cnx = (connections.data?.pages.flatMap((p) => p.items) ?? []).filter((r) => r.status === 'pending');
   const sgn = (signIns.data?.pages.flatMap((p) => p.items) ?? []).filter((r) => r.status === 'pending');
   const req = requests.data?.pages.flatMap((p) => p.items) ?? [];
+  const del = deletions.data?.pages.flatMap((p) => p.items) ?? [];
+  const examining = del.find((r) => r.id === examined);
   const rev = (reviews.data?.items ?? []).filter((r) => r.pending > 0);
   const now = Math.max(commands.dataUpdatedAt, connections.dataUpdatedAt, signIns.dataUpdatedAt);
-  const total = cmd.length + cnx.length + sgn.length + req.length + rev.length;
-  const loading = commands.isPending || connections.isPending || signIns.isPending;
+  const total = cmd.length + cnx.length + sgn.length + req.length + del.length + rev.length;
+  const loading = commands.isPending || connections.isPending || signIns.isPending || deletions.isPending;
   const minutes = (m: number) => formatMinutes(m, { d: t('areq.unit.d'), h: t('areq.unit.h'), min: t('areq.unit.min') });
   const sessions = readsSessions ? (live.data?.items ?? []).filter((c) => c.status === 'active') : [];
 
@@ -139,7 +146,7 @@ export function ApprovalsPage() {
         <h1>{t('cls.approvals')}</h1>
         {!loading && <span className="d">{total === 0 ? t('apv.nothing') : t('apv.count', { n: total })}</span>}
       </div>
-      {[commands, connections, signIns, requests].map((q, i) => q.isError && <ErrorLine key={i} error={q.error} />)}
+      {[commands, connections, signIns, requests, deletions].map((q, i) => q.isError && <ErrorLine key={i} error={q.error} />)}
       <div className={`apv${readsSessions ? ' with-side' : ''}`}>
         <div className="apv-main">
           {loading && <Loading />}
@@ -234,7 +241,8 @@ export function ApprovalsPage() {
                     <>
                       <b>{r.account.username}@{r.account.asset_name}</b>{' '}
                       <span className="d">
-                        {r.actions.map((a) => t(`action.${a}`)).join(', ')} · {minutes(r.duration_minutes)}
+                        {r.actions.map((a) => t(`action.${a}`)).join(', ')} · {minutes(inForce(r).duration)}
+                        {inForce(r).startsAt && ` · ${t('areq.fromAt', { at: fmt.dateTime(inForce(r).startsAt ?? '') })}`}
                       </span>
                       {r.reason && <span className="apv-reason">« {r.reason} »</span>}
                     </>
@@ -247,7 +255,7 @@ export function ApprovalsPage() {
                     <Decide
                       busy={act.approve.isPending || act.deny.isPending}
                       error={act.approve.variables?.id === r.id ? act.approve.error : act.deny.variables?.id === r.id ? act.deny.error : null}
-                      onApprove={() => { act.approve.mutate({ id: r.id }); }}
+                      onApprove={() => { act.approve.mutate({ id: r.id, ...seen(r) }); }}
                       onDeny={(comment) => { act.deny.mutate({ id: r.id, comment }); }}
                     />
                   )}
@@ -255,6 +263,32 @@ export function ApprovalsPage() {
               ))}
             </Group>
           )}
+
+          {del.length > 0 && (
+            <Group title="dreq.title" to="/deletion-requests" n={del.length}>
+              {del.map((r) => (
+                <Item
+                  key={r.id}
+                  what={
+                    <>
+                      <b>{r.asset_name}</b> <span className="d">{t(r.history === 'erase' ? 'assets.del.erase' : 'assets.del.keep')}</span>
+                      <span className="apv-reason">« {r.reason} »</span>
+                    </>
+                  }
+                  who={r.requested_by_username}
+                  detail={fmt.stamp(r.created_at)}
+                  clock=""
+                >
+                  <div className="apv-do">
+                    <button className="btn pri" type="button" onClick={() => { setExamined(r.id); }}>
+                      {t('assets.del.examine')}
+                    </button>
+                  </div>
+                </Item>
+              ))}
+            </Group>
+          )}
+          {examining && <ReviewDeletion org={id} request={examining} onClose={() => { setExamined(null); }} />}
 
           {rev.length > 0 && (
             <Group title="apv.reviews" to="/access-reviews" n={rev.length}>

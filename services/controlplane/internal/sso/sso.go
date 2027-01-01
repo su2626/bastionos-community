@@ -313,4 +313,8 @@ type Service interface {
 	Finish(ctx context.Context, state, code, binding string, relay *Relay) (Result, error)
 	// Owns reports whether user logs in through an identity provider.
 	Owns(ctx context.Context, user uuid.UUID) (bool, error)
+	// Check asks the provider of user whether it still accepts them,
+	// without a browser (ADR-0031, amended 2026-12-30): a *Refusal when it
+	// does not, nil when it does or cannot be asked about them.
+	Check(ctx context.Context, user uuid.UUID) error
 }

@@ -64,6 +64,19 @@ export const groupMembers: Record<string, string[]> = {
   [groups[4]!.id]: [users[4]!.id],
 };
 
+type Party = { kind: string; id?: string; name?: string };
+const person = (i: number): Party => ({ kind: 'user', id: users[i]!.id, name: users[i]!.username });
+const team = (i: number): Party => ({ kind: 'group', id: groups[i]!.id, name: groups[i]!.name });
+const link = (supervisor: Party, target: Party, days: number) => ({ id: id('0000cccc'), org_id: ORG, supervisor, target, created_at: iso(now - days * DAY) });
+export const supervisionLinks = [
+  link(person(2), team(1), 90),
+  link(person(2), team(0), 90),
+  link(person(3), team(2), 61),
+  link(person(6), team(3), 40),
+  link(person(1), team(4), 12),
+  link(person(0), { kind: 'organization' }, 118),
+];
+
 function node(name: string, parent?: string) {
   return { id: id('0000cccc'), org_id: ORG, name, ...(parent ? { parent_id: parent } : {}), created_at: created, updated_at: created };
 }
@@ -429,9 +442,9 @@ export const commandPolicies = [
 }));
 
 export const maskingPolicies = [
-  { id: id('00001112'), name: 'cartes-bancaires', description: 'Numéros de carte et IBAN pour le support', priority: 10, columns: ['card_number', '*iban*'], method: 'partial', keep_start: 0, keep_end: 4, targets: { nodes: [nDb.id] } },
-  { id: id('00001112'), name: 'adresses-e-mail', description: '', priority: 20, columns: ['email', '*_email'], method: 'email', keep_start: 0, keep_end: 0, targets: {} },
-  { id: id('00001112'), name: 'telephones', description: '', priority: 30, columns: ['phone*', 'mobile'], method: 'redact', keep_start: 0, keep_end: 0, targets: {} },
+  { id: id('00001112'), name: 'card-numbers', description: 'Card numbers and IBANs for support', priority: 10, columns: ['card_number', '*iban*'], method: 'partial', keep_start: 0, keep_end: 4, targets: { nodes: [nDb.id] } },
+  { id: id('00001112'), name: 'email-addresses', description: '', priority: 20, columns: ['email', '*_email'], method: 'email', keep_start: 0, keep_end: 0, targets: {} },
+  { id: id('00001112'), name: 'phone-numbers', description: '', priority: 30, columns: ['phone*', 'mobile'], method: 'redact', keep_start: 0, keep_end: 0, targets: {} },
 ].map((p) => ({
   org_id: ORG,
   status: 'active',
@@ -505,7 +518,7 @@ export const license = {
 
 export const PERMISSIONS = [
   'organization:read', 'organization:update', 'members:read', 'members:write', 'groups:read', 'groups:write', 'roles:read', 'roles:write', 'audit:read',
-  'assets:read', 'assets:write', 'accounts:read', 'accounts:write', 'secrets:write', 'secrets:export', 'policies:read', 'policies:write', 'sessions:read', 'sessions:terminate',
+  'assets:read', 'assets:write', 'assets:disable', 'assets:delete', 'history:erase', 'accounts:read', 'accounts:write', 'secrets:write', 'secrets:export', 'policies:read', 'policies:write', 'sessions:read', 'sessions:terminate',
   'sessions:monitor', 'recordings:read', 'directories:read', 'directories:write', 'identity_providers:read', 'identity_providers:write', 'panic:freeze', 'panic:lift',
   'access_requests:read', 'access_requests:configure', 'compliance:read', 'compliance:manage', 'security:read', 'security:manage',
   'installation:organizations:read', 'installation:organizations:write', 'installation:users:read', 'installation:users:write', 'installation:audit:read',
@@ -519,13 +532,13 @@ export const API_TOKEN_PRESETS = {
   presets: [
     { name: 'read_only', permissions: PERMISSIONS.filter((p) => p.endsWith(':read')) },
     { name: 'inventory_read', permissions: ['organization:read', 'assets:read', 'accounts:read'] },
-    { name: 'inventory_manage', permissions: ['organization:read', 'assets:read', 'assets:write', 'accounts:read', 'accounts:write', 'secrets:write'] },
+    { name: 'inventory_manage', permissions: ['organization:read', 'assets:read', 'assets:write', 'assets:disable', 'accounts:read', 'accounts:write', 'secrets:write'] },
     { name: 'audit_read', permissions: ['organization:read', 'audit:read', 'sessions:read', 'recordings:read', 'installation:audit:read', 'installation:audit-export:read'] },
     { name: 'identities_manage', permissions: ['organization:read', 'members:read', 'members:write', 'groups:read', 'groups:write', 'installation:organizations:read', 'installation:users:read', 'installation:users:write'] },
     { name: 'access_manage', permissions: ['organization:read', 'members:read', 'groups:read', 'assets:read', 'accounts:read', 'policies:read', 'policies:write', 'access_requests:read'] },
     { name: 'monitoring', permissions: ['organization:read', 'sessions:read', 'installation:operations:read', 'installation:alerts:read'] },
   ],
-  permissions: PERMISSIONS.filter((p) => p !== 'secrets:export'),
+  permissions: PERMISSIONS.filter((p) => p !== 'secrets:export' && p !== 'history:erase'),
 };
 
 export interface DemoApiToken {
@@ -562,9 +575,9 @@ export function apiTokens(): DemoApiToken[] {
   ];
 }
 
-export function activity() {
+export function activity(count: number) {
   const days = [];
-  for (let i = 13; i >= 0; i--) {
+  for (let i = count - 1; i >= 0; i--) {
     const d = new Date(now - i * DAY);
     const weekend = d.getDay() === 0 || d.getDay() === 6;
     const base = weekend ? 6 : 38;

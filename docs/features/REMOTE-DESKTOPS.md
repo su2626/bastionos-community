@@ -133,8 +133,8 @@ Clipboard and exchange drive ([ADR-0135](../adr/0135-native-rdp-clipboard-drive-
   `BASTION_SSH_RDP_TLS_CERT_FILE` and `BASTION_SSH_RDP_TLS_KEY_FILE` name a
   certificate. The client warns once on a self-signed one.
 - The keyboard layout is the client's (24 layouts of guacd).
-- The window may be resized: the gateway reactivates the client at the new
-  size.
+- The `.rdp` file opens in full screen, at the size of the screen. That size
+  holds for the whole session: back in a window, mstsc scales the picture.
 - `BASTION_RDP_PUBLIC_PORT` on the control plane is the port written in the
   file (3389 by default), for a listener published on another port.
 

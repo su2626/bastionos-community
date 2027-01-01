@@ -3,7 +3,7 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type Schemas } from './http';
-import type { UITheme } from './themes';
+import type { UIMode } from './themes';
 
 // The console in the customer's colours (ADR-0104), Enterprise Basic. The
 // branding is public (the sign-in page shows it); the Community build
@@ -126,107 +126,44 @@ export function inkOn(fills: readonly string[], candidates: readonly string[]): 
   return [...candidates].sort((a, b) => minContrast(b, fills) - minContrast(a, fills))[0] ?? '#000000';
 }
 
-/** A hover shade of a fill that keeps its text readable. */
-function hoverOf(fill: string, ink: string): string {
-  // Lighter under dark text, darker under light text.
-  const to = luminance(ink) < 0.5 ? '#ffffff' : '#000000';
-  for (let t = 0.16; t > 0; t -= 0.04) {
-    const h = mix(fill, to, t);
-    if (contrast(h, ink) >= 4.5) return h;
-  }
-  return fill;
-}
-
 // --- themes -----------------------------------------------------------
 
 /**
- * The surfaces of each theme that accent text sits on, and its own ink.
- * Copies of theme.css (brand.test.ts checks them). The high-contrast
- * theme keeps its own colours: it is there for those who need them.
+ * The surfaces of each mode that accent text sits on, and its own ink.
+ * Copies of theme.css (brand.test.ts checks them).
  */
 export interface ThemeSurfaces {
-  skin: 'console' | 'classic';
   bg: string;
   fg: string;
   ink: string;
-  /** The theme's own accent, --hi (and the classic top bar's). */
+  /** The mode's own accent, --hi. */
   hi: string;
   surfaces: readonly string[];
 }
 
-export const THEME_SURFACES: Partial<Record<UITheme, ThemeSurfaces>> = {
-  amber: { skin: 'console', bg: '#0c0c0b', fg: '#dcd8cc', ink: '#121006', hi: '#e8a53a', surfaces: ['#0c0c0b', '#131311', '#191815'] },
-  slate: { skin: 'console', bg: '#0f1216', fg: '#d5dbe3', ink: '#06101f', hi: '#7fb2ff', surfaces: ['#0f1216', '#151a20', '#18202a'] },
-  phosphor: { skin: 'console', bg: '#070b08', fg: '#bfe9c7', ink: '#03120a', hi: '#5fe08a', surfaces: ['#070b08', '#0d140f', '#0f1a12'] },
-  paper: { skin: 'console', bg: '#f4f1e8', fg: '#1d1c18', ink: '#f4f1e8', hi: '#1d1c18', surfaces: ['#f4f1e8', '#ebe7db', '#e7e2d4'] },
-  classic: { skin: 'classic', bg: '#f1eee6', fg: '#1d1c18', ink: '#fbfaf6', hi: '#e8a53a', surfaces: ['#f1eee6', '#fbfaf6', '#f3eddf', '#efebe0', '#e8e4d8'] },
-  'classic-dark': { skin: 'classic', bg: '#0c0c0b', fg: '#dcd8cc', ink: '#121006', hi: '#e8a53a', surfaces: ['#0c0c0b', '#131311', '#1b1a17', '#191815', '#0f0f0d'] },
+export const THEME_SURFACES: Record<UIMode, ThemeSurfaces> = {
+  dark: { bg: '#111110', fg: '#dcd8cc', ink: '#121006', hi: '#e8a53a', surfaces: ['#111110', '#0c0c0b', '#1c1c1a', '#1e1d1a'] },
+  light: { bg: '#fbfaf6', fg: '#1d1c18', ink: '#ffffff', hi: '#8f5300', surfaces: ['#fbfaf6', '#f1eee6', '#fdfcf8', '#eae6da'] },
 };
 
 /** The tokens branding sets: the ones derived from the accent. */
-export const BRAND_TOKENS = [
-  '--hi', '--hi-hover', '--on-hi',
-  '--amber', '--amber-hover', '--on-amber', '--top', '--top-fg', '--top-dim', '--top-hover', '--top-rule',
-  '--mark', '--bar', '--sel', '--acc-l', '--acc-m',
-] as const;
+export const BRAND_TOKENS = ['--hi', '--hi-hover', '--on-hi'] as const;
 
 export type BrandTokens = Partial<Record<(typeof BRAND_TOKENS)[number], string>>;
 
 /**
- * The accent's tokens for a theme, every text at WCAG AA (4.5:1) on what
- * it sits on: links and figures on the page's surfaces, text on the
- * status bar, the top bar, the main buttons and selections. Nothing for
- * the high-contrast theme, nor without an accent.
+ * The accent's tokens for a mode, every text at WCAG AA (4.5:1) on what
+ * it sits on: links and figures on the page's surfaces, text on the main
+ * buttons. Nothing without an accent.
  */
-export function brandTokens(theme: UITheme, accent: string | undefined): BrandTokens {
-  const th = THEME_SURFACES[theme];
-  if (!th || !accent || !parseHex(accent)) return {};
-  const a = accent.toLowerCase();
-  const hi = readable(a, th.surfaces);
-  const dark = luminance(th.bg) < 0.18;
+export function brandTokens(mode: UIMode, accent: string | undefined): BrandTokens {
+  const th = THEME_SURFACES[mode];
+  if (!accent || !parseHex(accent)) return {};
+  const hi = readable(accent.toLowerCase(), th.surfaces);
+  const dark = mode === 'dark';
   const hiHover = readable(mix(hi, dark ? '#ffffff' : '#000000', 0.18), th.surfaces);
   const onHi = inkOn([hi, hiHover], [th.ink, dark ? '#000000' : '#ffffff', dark ? '#ffffff' : '#000000']);
-  const out: BrandTokens = { '--hi': hi, '--hi-hover': hiHover, '--on-hi': onHi };
-  if (th.skin === 'classic') {
-    // The top bar and the main buttons wear the accent itself.
-    const onA = inkOn([a], ['#121006', '#ffffff', '#000000']);
-    const aHover = hoverOf(a, onA);
-    const dim = mix(onA, a, 0.28);
-    // Marks and bars are not text: 3:1 on the page (WCAG 1.4.11).
-    const mark = contrast(a, th.bg) >= 3 ? a : hi;
-    // A tint for selections that keeps the text at least at 7:1.
-    let sel = th.bg;
-    for (const t of [0.18, 0.14, 0.1, 0.06]) {
-      const s = mix(th.bg, a, t);
-      if (contrast(th.fg, s) >= 7) {
-        sel = s;
-        break;
-      }
-    }
-    Object.assign(out, {
-      '--amber': a, '--amber-hover': aHover, '--on-amber': onA,
-      '--top': a, '--top-fg': onA, '--top-dim': contrast(dim, a) >= 4.5 ? dim : onA, '--top-hover': aHover,
-      '--top-rule': luminance(onA) < 0.5 ? 'rgb(0 0 0 / 22%)' : 'rgb(255 255 255 / 26%)',
-      '--mark': mark, '--bar': mark, '--sel': sel,
-      '--acc-l': mix(th.bg, a, dark ? 0.1 : 0.08), '--acc-m': mix(th.bg, a, 0.42),
-    } satisfies BrandTokens);
-  }
-  return out;
-}
-
-/**
- * The fill of the bar that carries the product's name: the status bar
- * (--hi) in the console layout, the top bar (--top) in the classic one.
- */
-export function barFill(theme: UITheme, accent: string | undefined): string {
-  const tokens = brandTokens(theme, accent);
-  const th = THEME_SURFACES[theme];
-  return tokens['--top'] ?? tokens['--hi'] ?? th?.hi ?? '#38e1ff';
-}
-
-/** Does the fill read better with a dark text (so it takes the light-background logo)? */
-export function lightFill(fill: string): boolean {
-  return contrast(fill, '#000000') >= contrast(fill, '#ffffff');
+  return { '--hi': hi, '--hi-hover': hiHover, '--on-hi': onHi };
 }
 
 /** The logo for a background: the one made for it, else the other one. */
@@ -242,9 +179,9 @@ const FAVICON_ID = 'brand-favicon';
  * (inline custom properties, which the Content-Security-Policy allows,
  * unlike a <style> element), the tab's title and icon.
  */
-export function applyBranding(theme: UITheme, b: Branding | undefined) {
+export function applyBranding(mode: UIMode, b: Branding | undefined) {
   const root = document.documentElement;
-  const tokens = brandTokens(theme, b?.accent);
+  const tokens = brandTokens(mode, b?.accent);
   for (const k of BRAND_TOKENS) {
     const v = tokens[k];
     if (v) root.style.setProperty(k, v);
@@ -273,9 +210,9 @@ export function applyBranding(theme: UITheme, b: Branding | undefined) {
   }
 }
 
-/** The theme the document wears now: the signed-in user's, else the default. */
-export function currentTheme(): UITheme {
-  return (document.documentElement.dataset.theme as UITheme | undefined) ?? 'amber';
+/** The mode the document wears now: the signed-in user's, else dark. */
+export function currentMode(): UIMode {
+  return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
 }
 
 export function readDataURI(file: Blob): Promise<string> {

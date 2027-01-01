@@ -1,0 +1,7 @@
+# "Everything included" (compose.ha-bundled.yaml) with the recordings in an
+# S3 bucket of your own: after compose.external-s3.yaml, it stops the copy
+# of the bundled SeaweedFS to the other full host, which has nothing left
+# to copy (ADR-0163).
+services:
+  seaweedfs-sync:
+    profiles: [bundled-seaweedfs-disabled]

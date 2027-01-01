@@ -76,7 +76,8 @@ extension, exact bytes, verified again on every read. Consequences:
   to the current one;
 - with a license in place, a newer registry that comes with a refused
   license is kept: it revokes an isolated license also when the file
-  imported is that very license;
+  imported is that very license. A registry can also be imported alone, in
+  place of the license file;
 - a cluster has one state: whichever node made the contact, all of them
   read it, and a database that fails over carries it.
 

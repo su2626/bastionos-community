@@ -34,7 +34,7 @@ set -euo pipefail
 image=${IMAGE:-bastionos/ha-node:dev}
 bao_image=openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9
 root=$(cd "$(dirname "$0")/.." && pwd)
-sw_image=chrislusf/seaweedfs:4.54@sha256:4b42c212543a0acd4c0e675215ecdcaf62a186ef98def76c7e12701871222d15
+sw_image=chrislusf/seaweedfs:4.58@sha256:f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168
 pg_image=postgres:17-alpine@sha256:a77aa70e641402a21411b92b721c58d10f23b50ae5fdd2333efd22d166e1e5f7
 net=bos-ha-drill
 subnet=172.31.240

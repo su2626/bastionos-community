@@ -222,7 +222,11 @@ func redactLine(line string) string {
 func (s *Service) indexRecording(ctx context.Context, rec Recording) error {
 	status := TextIndexed
 	var res casttext.Result
-	stream, err := s.openRecording(ctx, rec)
+	// A storage that stops in the middle of an object holds this loop back
+	// no longer than that.
+	rctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	stream, err := s.openRecording(rctx, rec)
 	switch {
 	case errors.Is(err, ErrRecordingStorage):
 		return err
@@ -346,7 +350,7 @@ const textHitsCTE = `WITH hits AS (
 const textSessionFrom = ` FROM hits h
 	JOIN connections c ON c.org_id = $1 AND c.id = h.connection_id
 	LEFT JOIN users u ON u.id = c.user_id
-	LEFT JOIN assets a ON a.org_id = c.org_id AND a.id = c.asset_id`
+	LEFT JOIN history_assets a ON a.org_id = c.org_id AND a.id = c.asset_id`
 
 func textWhere(f TextFilter, args []any) (string, []any) {
 	where := "TRUE"
@@ -410,7 +414,7 @@ func (s *Service) SearchRecordings(ctx context.Context, org uuid.UUID, f TextFil
 		}
 		rows, err := tx.Query(ctx, textHitsCTE+` SELECT c.id, c.user_id, coalesce(u.username, ''), coalesce(u.display_name, ''),
 			coalesce(a.name, ''), coalesce(a.address, ''),
-			coalesce((SELECT ac.username FROM accounts ac WHERE ac.org_id = c.org_id AND ac.id = c.account_id), ''),
+			coalesce((SELECT ac.username FROM history_accounts ac WHERE ac.org_id = c.org_id AND ac.id = c.account_id), ''),
 			c.protocol, c.authorized_at, c.started_at, c.ended_at, count(*)`+textSessionFrom+ // #nosec G202 -- constant fragments of textWhere, values bound
 			" WHERE "+page+" GROUP BY c.id, u.username, u.display_name, a.name, a.address"+
 			fmt.Sprintf(" ORDER BY c.authorized_at DESC, c.id DESC LIMIT %d", limit+1), pargs...)

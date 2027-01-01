@@ -84,7 +84,7 @@ jobs:
       - name: go vet
         run: go vet ./...
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
           version: v2.15.0
           working-directory: ${{ matrix.module }}
@@ -100,7 +100,7 @@ jobs:
           printf '{"identities":[{"name":"ci","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Read","Write","List","Admin"]}]}' "$access" "$secret" > "$conf"
           name="s3-${GITHUB_RUN_ID}-${GITHUB_JOB}-${RANDOM}"
           docker run -d --name "$name" -p 127.0.0.1::8333 -v "$conf:/etc/s3.json:ro" \
-            chrislusf/seaweedfs:4.54@sha256:4b42c212543a0acd4c0e675215ecdcaf62a186ef98def76c7e12701871222d15 \
+            chrislusf/seaweedfs:4.58@sha256:f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168 \
             server -dir=/data -s3 -s3.port=8333 -s3.config=/etc/s3.json -volume.max=32
           port="$(docker port "$name" 8333/tcp | head -1 | sed 's/.*://')"
           for _ in $(seq 60); do
@@ -319,6 +319,24 @@ jobs:
           done
           if [ "$ready" != true ]; then docker logs "$gd" 2>&1 | tail -20; exit 1; fi
           echo "BASTION_TEST_GUACD_ADDR=127.0.0.1:$port" >> "$GITHUB_ENV"
+      - name: OpenSSH sftp-server for the file browser tests
+        if: matrix.module == 'services/ssh-gateway'
+        working-directory: .
+        run: |
+          # The program of a real target. The runner may not have it: take
+          # it from the distribution's package, which needs only the C
+          # library. Its test fails, never skips, without it.
+          bin=/usr/lib/openssh/sftp-server
+          if [ ! -x "$bin" ]; then
+            name="sftp-${GITHUB_RUN_ID}-${GITHUB_JOB}-${RANDOM}"
+            trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+            docker run --name "$name" -e DEBIAN_FRONTEND=noninteractive \
+              ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 \
+              sh -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends openssh-sftp-server >/dev/null'
+            docker cp "$name:/usr/lib/openssh/sftp-server" "$RUNNER_TEMP/sftp-server"
+            bin="$RUNNER_TEMP/sftp-server"
+          fi
+          echo "BASTION_TEST_SFTP_SERVER=$bin" >> "$GITHUB_ENV"
       - name: test (integration tests included)
         # A package gets 25 minutes, not go test's default 10: the control
         # plane's service tests migrate a database each and, with the race
@@ -378,7 +396,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - run: npm ci --ignore-scripts
@@ -417,6 +435,7 @@ jobs:
         run: |
           scripts/ci/pull.sh "$(sed -n 's/^ *image: *\(openbao\/openbao:[^ ]*\)$/\1/p' deploy/compose/compose.yaml | head -1)" >/dev/null
           ./scripts/ha-join-test.sh
+          ./scripts/ha-external-openbao-test.sh
       - name: high availability, OpenBao after a complete stop (ADR-0146)
         run: ./scripts/ha-openbao-restart-test.sh
       - name: license and headers (ADR-0118)
@@ -437,6 +456,37 @@ jobs:
           services=$(BASTION_OPENBAO_ADDR=https://openbao.example:8200 docker compose \
             -f deploy/compose/compose.yaml -f deploy/compose/compose.external-openbao.yaml config --services)
           if echo "$services" | grep -qx openbao; then echo "bundled OpenBao still enabled"; exit 1; fi
+          # The gateways keep their writable directories (their root
+          # filesystem is read-only): without them no session is recorded.
+          BASTION_OPENBAO_ADDR=https://openbao.example:8200 docker compose \
+            -f deploy/compose/compose.yaml -f deploy/compose/compose.external-openbao.yaml config --format json > /tmp/external-openbao.json
+          for want in ssh-gateway:/var/lib/bastionos/recordings ssh-gateway:/var/lib/bastionos/drives \
+                      db-gateway:/var/lib/bastionos/recordings; do
+            jq -e --arg s "${want%%:*}" --arg t "${want#*:}" \
+              '.services[$s].volumes | any(.type == "volume" and .target == $t)' /tmp/external-openbao.json >/dev/null \
+              || { echo "external OpenBao: ${want%%:*} has no volume at ${want#*:}"; exit 1; }
+          done
+          if jq -e '[.services[].volumes[]? | select(.source == "openbao-identities")] | length > 0' /tmp/external-openbao.json >/dev/null; then
+            echo "external OpenBao: a service still mounts the bundled OpenBao's identities"; exit 1
+          fi
+          # Recordings in an external bucket (ADR-0163), alone and with an
+          # external OpenBao: must drop SeaweedFS and use the bucket's keys.
+          touch deploy/compose/.secrets/recordings_s3_access_key deploy/compose/.secrets/recordings_s3_secret_key
+          for over in "" "-f deploy/compose/compose.external-openbao.yaml"; do
+            # shellcheck disable=SC2086 # zero or two words
+            BASTION_RECORDINGS_S3_BUCKET=rec BASTION_OPENBAO_ADDR=https://openbao.example:8200 docker compose \
+              -f deploy/compose/compose.yaml $over -f deploy/compose/compose.external-s3.yaml config --format json |
+              python3 -c '
+          import json, sys
+          c = json.load(sys.stdin)
+          s = c["services"]
+          assert "seaweedfs" not in s, "bundled object storage still enabled"
+          for n in ("controlplane", "recording-retention", "ssh-gateway", "db-gateway"):
+              assert s[n]["environment"]["BASTION_S3_BUCKET"] == "rec", n
+              assert "seaweedfs" not in s[n].get("depends_on", {}), n
+          assert c["secrets"]["s3_secret_key"]["file"].endswith("/recordings_s3_secret_key")
+          '
+          done
           # Demonstration directory (development only).
           mkdir -p deploy/compose/.secrets/demo-ldap && touch deploy/compose/.secrets/demo-ldap/admin_password
           docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.demo-ldap.yaml config -q
@@ -470,6 +520,24 @@ jobs:
               assert scale == (1 if m == "access-workflow" else 0), (m, d)
           assert s["controlplane"]["environment"]["BASTION_MODULE_URLS"] == "access-workflow=https://access-workflow:8443"
           '
+          # Everything included behind the operator's reverse proxy: the
+          # load balancer takes the console's port on the virtual IP, so
+          # the console must not listen on every address.
+          touch deploy/compose/.secrets/postgres_ca.pem
+          BASTION_NODE=a BASTION_HA_ADDRESS=192.0.2.11 BASTION_HA_FULL_ADDRESSES=192.0.2.11,192.0.2.12 \
+            BASTION_HA_STORAGE_PEER=192.0.2.12 BASTION_TRUSTED_PROXIES=192.0.2.9 BASTION_BIND_ADDR=0.0.0.0 \
+            BASTION_HA_ETCD_HOSTS=192.0.2.11:2379 BASTION_HA_S3_ENDPOINT=https://s3.example BASTION_HA_OPENBAO_PEERS=192.0.2.11 BASTION_HA_DATABASE_URL=postgres://bastionos@192.0.2.11/bastionos \
+            BASTION_ENTERPRISE_CONTROLPLANE_IMAGE=bastionos/controlplane-enterprise:1.5.0 docker compose \
+            -f deploy/compose/compose.yaml -f deploy/compose/compose.enterprise.yaml -f deploy/compose/compose.ha-hosts.yaml \
+            -f deploy/compose/compose.ha-bundled.yaml -f deploy/compose/compose.ha-bundled-proxy.yaml config --format json |
+            python3 -c '
+          import json, sys
+          s = json.load(sys.stdin)["services"]
+          assert {p["host_ip"] for p in s["web"]["ports"]} == {"127.0.0.1", "192.0.2.11"}, s["web"]["ports"]
+          e = s["controlplane"]["environment"]
+          assert "web=8081" in e["BASTION_HA_BALANCED_PORTS"].split(","), e["BASTION_HA_BALANCED_PORTS"]
+          assert e["BASTION_TRUSTED_PROXIES"] == "web,tls,relay-entry,192.0.2.11,192.0.2.12,192.0.2.9", e["BASTION_TRUSTED_PROXIES"]
+          '
           # The premium modules from a premium checkout (ADR-0075); config
           # does not need the build context to exist.
           docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.premium.yaml config -q
@@ -480,6 +548,23 @@ jobs:
             -f deploy/compose/compose.premium-registry.yaml config)
           if echo "$rendered" | grep -q '^    build:'; then echo "compose.registry.yaml leaves a build section"; exit 1; fi
           if echo "$rendered" | grep -E '^    image: bastionos/'; then echo "an image does not come from the registry"; exit 1; fi
+          # High availability: every name the gateways must resolve before a
+          # first connection (BASTION_TARGET_DENY) is a service of the host's
+          # own network, never a question for the site's DNS.
+          touch deploy/compose/.secrets/postgres_ca.pem
+          BASTION_OPENBAO_ADDR=https://openbao.example:8200 BASTION_NODE=a \
+            BASTION_HA_DATABASE_URL=postgres://bastionos@db.example:5432/bastionos \
+            BASTION_HA_S3_ENDPOINT=https://s3.example \
+            BASTION_ENTERPRISE_CONTROLPLANE_IMAGE=bastionos/controlplane-enterprise:1.5.0 docker compose \
+            -f deploy/compose/compose.yaml -f deploy/compose/compose.external-openbao.yaml \
+            -f deploy/compose/compose.enterprise.yaml -f deploy/compose/compose.ha-hosts.yaml config --format json |
+            python3 -c '
+          import json, sys
+          s = json.load(sys.stdin)["services"]
+          for g in ("ssh-gateway", "db-gateway"):
+              for n in s[g]["environment"]["BASTION_TARGET_DENY"].split(","):
+                  assert n in s and s[n].get("network_mode") != "host", "%s waits for the name %s, which is no service here" % (g, n)
+          '
       - name: helm lint
         run: helm lint deploy/helm/bastionos --strict --kube-version "$KUBERNETES_VERSION"
       - name: helm template + kubeconform
@@ -517,7 +602,7 @@ jobs:
   openbao:
     name: openbao integration
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -535,6 +620,8 @@ jobs:
           done
       - name: real OpenBao (TLS, private CA, namespace, custom mounts)
         run: ./scripts/openbao-integration.sh
+      - name: every OpenBao node sealed by a full freeze, then opened again (ADR-0047)
+        run: ./scripts/openbao-seal-test.sh
 
   api-contract:
     name: api contract (generated code up to date)
@@ -548,7 +635,7 @@ jobs:
         with:
           go-version-file: go.work
           cache: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - run: npm ci --ignore-scripts
@@ -583,6 +670,8 @@ jobs:
         # fails on the network is tried again (scripts/ci/retry.sh).
         timeout-minutes: 25
         run: scripts/ci/build-images.sh
+      - name: desktops after a gateway that restarts by itself (ADR-0067)
+        run: mkdir -p deploy/compose/.secrets && ./scripts/guacd-follows-gateway-test.sh
       - name: release images refuse the development license (ADR-0081)
         run: |
           for s in controlplane ssh-gateway db-gateway; do
@@ -600,6 +689,8 @@ jobs:
             echo "$s user=$user"
             case "$user" in ""|root|0|0:*) echo "image $s runs as root" >&2; exit 1;; esac
           done
+      - name: high availability, PostgreSQL after a complete stop (ADR-0146)
+        run: ./scripts/ha-postgres-restart-test.sh
       - name: trivy vulnerability database (once for the job)
         # Each scan below used to fetch the database again (about sixteen
         # downloads a job), and one failed fetch failed the job. It is fetched

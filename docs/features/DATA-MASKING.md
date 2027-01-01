@@ -31,8 +31,9 @@ API: `GET/POST /orgs/{orgId}/masking-policies`,
 `GET/PUT/DELETE /orgs/{orgId}/masking-policies/{policyId}`, with
 `policies:read` and `policies:write`. Console: **Console → Access control →
 Data masking** (code `MSQ`), with a preview of the method. A node named by
-a policy cannot be deleted; an asset or account named by one is disabled
-instead.
+a policy cannot be deleted; an account named by one is disabled instead.
+Deleting an asset takes it out of the policy, and deletes a policy that
+names nothing else (ADR-0164).
 
 ## 2. What is masked
 

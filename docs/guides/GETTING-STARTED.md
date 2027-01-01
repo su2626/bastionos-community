@@ -205,7 +205,9 @@ Reference: [ACCESS-POLICIES](../features/ACCESS-POLICIES.md),
 - **Audit export**: to Loki, Elasticsearch, OpenSearch or Syslog over
   TLS ([AUDIT-EXPORT](../integrations/AUDIT-EXPORT.md)).
 - Recordings are kept until you set a retention
-  ([RECORDING-RETENTION](../deployment/RECORDING-RETENTION.md)).
+  ([RECORDING-RETENTION](../deployment/RECORDING-RETENTION.md)), on the
+  host or in an S3 bucket of yours
+  ([RECORDING-STORAGE](../deployment/RECORDING-STORAGE.md)).
 
 ## 9. Premium modules
 

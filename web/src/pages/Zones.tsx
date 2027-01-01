@@ -4,6 +4,8 @@
 import { useState, type SyntheticEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { AccountCombo, ConnectorCombo } from '../components/ZoneCombo';
+import { IconBtn } from '../components/Icon';
+import { Panel, PanelFoot, Part } from '../components/Panel';
 import { DeleteButton, ErrorLine, Loading } from '../components/ui';
 import { useDebounced } from '../lib/debounce';
 import { useDateFormat, useT } from '../lib/i18n';
@@ -65,9 +67,9 @@ function ZoneForm({ org, zone, onDone }: { org: string; zone?: Zone; onDone: (id
         <label htmlFor={`${idp}-name`} className="d">{t('zones.name')}</label>
         <input id={`${idp}-name`} className="box" required maxLength={200} autoFocus value={name} onChange={(e) => { setName(e.target.value); }} />
         <span className="d" id={`${idp}-way`}>{t('zones.way')}</span>
-        <span className="actions" role="radiogroup" aria-labelledby={`${idp}-way`}>
+        <span className="checks" role="radiogroup" aria-labelledby={`${idp}-way`}>
           {(['jump', 'connector'] as const).map((w) => (
-            <label key={w}>
+            <label key={w} className="check">
               <input type="radio" name={`${idp}-way`} checked={way === w} onChange={() => { setWay(w); }} /> {t(w === 'jump' ? 'zones.wayJump' : 'zones.wayConnector')}
             </label>
           ))}
@@ -117,46 +119,41 @@ function ZonePanel({ org, zone, write, onClose }: { org: string; zone: Zone; wri
   const del = useDeleteZone(org);
   if (editing) return <ZoneForm org={org} zone={zone} onDone={() => { setEditing(false); }} />;
   return (
-    <section className="pn" aria-label={zone.name}>
-      <div className="sec">
-        <b>{zone.name}</b>
-        <span className="r actions">
-          {write && (
+    <Panel label={zone.name} title={zone.name} acts={write && <IconBtn id="edit" label={t('common.edit')} onClick={() => { setEditing(true); }} />} onClose={onClose}>
+      <Part>
+        <div className="kv">
+          {zone.connector_id ? (
             <>
-              <button type="button" className="btn" onClick={() => { setEditing(true); }}>{t('common.edit')}</button>
-              <DeleteButton label={t('common.delete')} confirm={t('zones.deleteConfirm')} busy={del.isPending} onDelete={() => { del.mutate(zone.id, { onSuccess: onClose }); }} />
+              <span>{t('zones.connector')}</span>
+              <span>
+                <Link to={`/admin/connectors?c=${zone.connector_id}`}>{zone.connector_name}</Link>
+              </span>
+            </>
+          ) : (
+            <>
+              <span>{t('zones.jump')}</span>
+              <span>
+                {zone.jump_username}@<Link to={`/admin/assets/${zone.jump_asset_id ?? ''}`}>{zone.jump_asset_name}</Link>
+              </span>
             </>
           )}
-          <button type="button" className="btn" onClick={onClose}>{t('common.close')}</button>
-        </span>
-      </div>
-      {del.isError && <ErrorLine error={del.error} />}
-      <div className="kv">
-        {zone.connector_id ? (
-          <>
-            <span>{t('zones.connector')}</span>
-            <span>
-              <Link to={`/admin/connectors?c=${zone.connector_id}`}>{zone.connector_name}</Link>
-            </span>
-          </>
-        ) : (
-          <>
-            <span>{t('zones.jump')}</span>
-            <span>
-              {zone.jump_username}@<Link to={`/admin/assets/${zone.jump_asset_id ?? ''}`}>{zone.jump_asset_name}</Link>
-            </span>
-          </>
-        )}
-        <span>{t('zones.assets')}</span>
-        <span>
-          <Link to={`/admin/assets?zone=${zone.id}`}>{t('zones.assetsCount', { n: zone.assets })}</Link>
-        </span>
-        <span>{t('assets.description')}</span>
-        <span>{zone.description || <span className="f">—</span>}</span>
-        <span>{t('assets.updated')}</span>
-        <span>{fmt.dateTime(zone.updated_at)}</span>
-      </div>
-    </section>
+          <span>{t('zones.assets')}</span>
+          <span>
+            <Link to={`/admin/assets?zone=${zone.id}`}>{t('zones.assetsCount', { n: zone.assets })}</Link>
+          </span>
+          <span>{t('assets.description')}</span>
+          <span>{zone.description || <span className="f">—</span>}</span>
+          <span>{t('assets.updated')}</span>
+          <span>{fmt.dateTime(zone.updated_at)}</span>
+        </div>
+      </Part>
+      {write && (
+        <PanelFoot>
+          <DeleteButton label={t('common.delete')} confirm={t('zones.deleteConfirm')} busy={del.isPending} onDelete={() => { del.mutate(zone.id, { onSuccess: onClose }); }} />
+          {del.isError && <ErrorLine error={del.error} />}
+        </PanelFoot>
+      )}
+    </Panel>
   );
 }
 

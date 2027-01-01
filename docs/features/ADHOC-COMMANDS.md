@@ -6,8 +6,7 @@ one's output and exit status shown as it arrives. Decision:
 
 ## 1. What a user does
 
-1. Opens **Ad hoc commands** (`/adhoc`; rail `ADH`, classic menu
-   "Ad hoc commands").
+1. Opens **Ad hoc commands** (`/adhoc`, space Work).
 2. Picks accounts in the tree of the assets they may reach
    (`GET /my-targets`): search by name or address, tick accounts one by
    one, a whole folder at any depth, or every account shown; at most 500.

@@ -38,8 +38,9 @@ are dealt with:
    closed: with Standard only the active host gets connections, with
    Ultimate every host that serves. The balanced ports are the SSH, RDP,
    database and site gateway ones (`BASTION_HA_BALANCED_PORTS`), plus 443
-   and 80 when BastionOS serves HTTPS itself (`compose.ha-bundled-tls.yaml`,
-   left out with an existing reverse proxy, which reaches each host).
+   and 80 when BastionOS serves HTTPS itself (`compose.ha-bundled-tls.yaml`).
+   With an existing reverse proxy, the console's plain port joins them
+   (see "The console behind an existing reverse proxy").
 3. **The services listen on the host's own address** (`BASTION_HA_ADDRESS`)
    for the balanced ports, not on all addresses, so that HAProxy can take
    the same ports on the virtual IP. The ports come from the same
@@ -70,6 +71,24 @@ with Standard only the active host is in the backends; with Ultimate both
 serve, and killing the host that holds the address brings the console and
 writes back in 37 s; each host's gateway reaches the other's peer listener
 with the SSH gateway identity.
+
+### The console behind an existing reverse proxy (added 2026-12-30)
+
+First left out: the operator's proxy was to reach each host. Pointed at
+the virtual IP instead, which is the natural choice, it got a 503 after
+every failover: the address stays on its host (ADR-0149), a standby by
+then. `compose.ha-bundled-proxy.yaml`, loaded with `BASTION_TLS_MODE=proxy`,
+adds `web` (`BASTION_WEB_PORT`) to the balanced ports:
+
+- HTTP mode, not TCP: the console's nginx answers the operator's proxy
+  directly too, so it cannot require a PROXY header. HAProxy adds the
+  address of its client to `X-Forwarded-For`, and the control plane passes
+  over the full hosts' addresses (`BASTION_TRUSTED_PROXIES`), then the
+  operator's proxy, as before.
+- Each host is checked on `GET /api/v1/system/health` through its console,
+  not on its SSH port: a host whose control plane alone stopped leaves the
+  console's servers too, with Ultimate as with Standard.
+- The console listens on the host's own address and on the loopback.
 
 ## Consequences
 

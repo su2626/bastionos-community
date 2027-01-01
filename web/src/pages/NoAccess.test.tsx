@@ -86,14 +86,17 @@ describe('assets an administrator may not open', () => {
     const u = userEvent.setup();
     renderApp('/');
     const list = await screen.findByRole('region', { name: 'Sans accès pour vous' });
+    // Folded: what cannot be opened stays out of the way.
+    expect(within(list).queryByRole('listitem')).not.toBeInTheDocument();
+    await u.click(within(list).getByRole('button', { name: /Sans accès/ }));
     const items = within(list).getAllByRole('listitem');
     expect(items.map((li) => li.textContent)).toEqual([
-      expect.stringMatching(/^srv-app.*aucune règle d’accès.*créer la règle/),
-      expect.stringMatching(/^srv-new.*aucun compte.*ajouter un compte/),
+      expect.stringMatching(/^srv-app.*aucune règle d’accès/),
+      expect.stringMatching(/^srv-new.*aucun compte/),
     ]);
-    expect(within(list).getByRole('link', { name: 'ajouter un compte →' })).toHaveAttribute('href', '/admin/assets/a-new');
+    expect(within(list).getByRole('link', { name: /^ajouter un compte/ })).toHaveAttribute('href', '/admin/assets/a-new');
 
-    await u.click(within(list).getByRole('link', { name: 'créer la règle →' }));
+    await u.click(within(list).getByRole('link', { name: /^créer la règle/ }));
     expect(await screen.findByLabelText('nom')).toHaveValue('Accès à srv-app');
   });
 

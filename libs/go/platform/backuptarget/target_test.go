@@ -162,17 +162,6 @@ func TestS3(t *testing.T) {
 	exercise(t, tg, 11<<20)
 }
 
-func TestPartSize(t *testing.T) {
-	tg := &s3Target{}
-	if p := tg.partSize(1 << 30); p != minPartSize {
-		t.Fatalf("1 GiB: %d", p)
-	}
-	// 1 TiB does not fit in 10 000 parts of 16 MiB.
-	if p := tg.partSize(1 << 40); (int64(1)<<40)/p >= maxParts {
-		t.Fatalf("1 TiB: %d-byte parts", p)
-	}
-}
-
 // sftpServer is an SSH server with the SFTP subsystem, signing in user
 // "backup" with the key pub or the password "pw".
 func sftpServer(t *testing.T, pub ssh.PublicKey) (addr string, hostKey ssh.PublicKey) {

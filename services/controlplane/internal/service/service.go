@@ -58,6 +58,7 @@ import (
 	"github.com/su2626/bastionos/services/controlplane/internal/modules"
 	"github.com/su2626/bastionos/services/controlplane/internal/panicmode"
 	"github.com/su2626/bastionos/services/controlplane/internal/radius"
+	"github.com/su2626/bastionos/services/controlplane/internal/recstore"
 	"github.com/su2626/bastionos/services/controlplane/internal/signin"
 	"github.com/su2626/bastionos/services/controlplane/internal/sshkey"
 	"github.com/su2626/bastionos/services/controlplane/internal/sso"
@@ -228,9 +229,16 @@ const Name = "controlplane"
 //   - BASTION_PUBLIC_URL: the address users reach the console at (https://,
 //     or http:// on a loopback address); single sign-on needs it for its
 //     redirect URI (ADR-0031). Empty: single sign-on is off.
+//   - BASTION_DIRECTORY_HOSTS: name=address entries, separated by commas,
+//     for the LDAP or Active Directory servers that DNS does not know here.
+//     Their certificates are still checked against their names (ADR-0029).
 //   - BASTION_SMTP_CA_FILE: PEM certificates added to the system's roots to
 //     check the SMTP relay's certificate, for a relay signed by a private
 //     authority (ADR-0157). The relay itself is set in the console.
+//   - BASTION_SSO_CA_FILE: PEM certificates added to the system's roots to
+//     check the OpenID Connect providers' certificates, for a provider
+//     signed by a private authority (ADR-0031). Read by the Enterprise
+//     build.
 //   - BASTION_SSO_ALLOW_HTTP_ISSUERS (default false): accept http://
 //     identity providers beyond loopback. Demonstration only.
 //   - BASTION_UPDATE_CHECK (default true): twice a day, the control plane
@@ -480,11 +488,13 @@ func setup(a *app.App, x ext.Extensions) error {
 		// (ADR-0047).
 		srv.OpenBao = bao
 	}
+	var seal mfa.Sealer
 	if db != nil {
 		// TOTP seeds (ADR-0022, amended): sealed by a local key by default,
 		// or by OpenBao Transit when chosen. Seeds sealed by the other one
 		// still open while it is configured.
-		seal, err := mfaSealer(a, bao, authCfg.RequireAdminMFA || authCfg.RequireUserMFA)
+		var err error
+		seal, err = mfaSealer(a, bao, authCfg.RequireAdminMFA || authCfg.RequireUserMFA)
 		if err != nil {
 			return err
 		}
@@ -538,6 +548,9 @@ func setup(a *app.App, x ext.Extensions) error {
 			srv.Directories.Vault = kv
 		}
 		srv.Directories.Log = a.Logger.WarnContext
+		if srv.Directories.Hosts, err = directory.ParseHosts(a.Config.List("DIRECTORY_HOSTS")); err != nil {
+			a.Config.Fail("BASTION_DIRECTORY_HOSTS: %v", err)
+		}
 		a.Go(srv.Directories.Schedule)
 		// Single sign-on (ADR-0031, ADR-0058) and SCIM provisioning
 		// (ADR-0103) are the Enterprise build's (ADR-0098): its Setup sets
@@ -589,6 +602,7 @@ func setup(a *app.App, x ext.Extensions) error {
 		// The wait follows the installation's loss limit when one is set
 		// (ADR-0047).
 		srv.Connections.GatewayLossLimit = srv.Panic.GatewayLossLimit
+		a.Go(srv.KeepSealed)
 		conns := srv.Connections
 		a.Go(func(ctx context.Context) { conns.SweepLostEvery(ctx, lostAfter, a.Logger.WarnContext) })
 		// Command reviews nobody decided (ADR-0076).
@@ -600,12 +614,31 @@ func setup(a *app.App, x ext.Extensions) error {
 		if err != nil {
 			return err
 		}
+		// The history of the assets deleted with it (ADR-0164).
+		if objects != nil {
+			conns.Objects = objects
+		}
+		a.Go(func(ctx context.Context) { conns.EraseHistoryEvery(ctx, a.Logger) })
 		// Without a bucket nothing is recorded: the key is not needed and
 		// the control plane does not wait for it.
 		if bao != nil && objects != nil {
 			keys := vault.NewRecordingKeys(bao)
 			ensureRecordingKey(a, keys)
 			srv.Connections.Replayer = &connect.Replayer{Objects: objects, Keys: keys}
+		}
+		// The storage of recordings chosen in the console (ADR-0166): its
+		// secret is sealed like the seeds.
+		var recSeal recstore.Sealer
+		if seal != nil {
+			recSeal = seal
+		}
+		recs := recstore.New(db, recSeal, objects, targetguard.DialContext, a.Logger)
+		recs.Ready = func() bool { return conns.Replayer != nil }
+		srv.RecordingStorage, conns.Storages = recs, recs
+		if objects != nil {
+			a.Health.RegisterDegraded("recording-storage", recs.Check)
+			a.Go(recs.Run)
+			a.Go(func(ctx context.Context) { conns.PurgeRequestedEvery(ctx, a.Logger) })
 		}
 		// Search in recordings (ADR-0122): their text is indexed in the
 		// database unless turned off.
@@ -646,7 +679,7 @@ func setup(a *app.App, x ext.Extensions) error {
 			// Gateways authenticate users and get connections here (EP-SSH-01).
 			(&gatewayapi.Handler{Auth: svc, MFA: srv.MFA, Connect: srv.Connections, Authz: srv.Authz, Connectors: srv.Inventory,
 				Relays: srv.Inventory, LossLimit: srv.Panic.GatewayLossLimit, Leases: gatewayLeases(instances), Log: a.Logger,
-				SignIn: srv.SignIn, SSHKeys: srv.SSHKeys, Users: srv.IAM, Access: srv.Access}).Register(internal)
+				SignIn: srv.SignIn, SSHKeys: srv.SSHKeys, Users: srv.IAM, Access: srv.Access, RecordingStorage: srv.RecordingStorage.Location}).Register(internal)
 			// Premium modules grant access and read what their rules name
 			// here (ADR-0075).
 			(&moduleapi.Handler{DB: db, Access: srv.Access, License: entitlements{srv.License}, Log: a.Logger,
@@ -670,7 +703,7 @@ func setup(a *app.App, x ext.Extensions) error {
 		return rep.Status, rep.Checks, ready
 	}
 	if x.Setup != nil {
-		if err := x.Setup(ext.Host{App: a, Server: srv, DB: db, Mux: a.Mux, KV: kv, PublicURL: publicURL}); err != nil {
+		if err := x.Setup(ext.Host{App: a, Server: srv, DB: db, Mux: a.Mux, KV: kv, Seal: seal, PublicURL: publicURL}); err != nil {
 			return fmt.Errorf("%s build: %w", x.Name(), err)
 		}
 	}
@@ -861,8 +894,9 @@ func ExternalPassword(dirs *directory.Store, providers func() sso.Service, featu
 
 // KeyHolderPresent decides for users who sign in with an SSH key and whose
 // password is not local (ADR-0161): a directory is asked whether it still
-// holds its user; an identity provider cannot be, so it must be active and
-// have signed its user in within sshkey.SSOWindow. Like ExternalPassword, it
+// holds its user; an identity provider must be active, have signed its user
+// in within sshkey.SSOWindow and, when it can be asked, still accept them.
+// Like ExternalPassword, it
 // leaves alone the users of a provider while single sign-on is closed.
 func KeyHolderPresent(dirs *directory.Store, keys *sshkey.Service, providers func() sso.Service, features api.FeatureGate) func(context.Context, uuid.UUID) (bool, error) {
 	return func(ctx context.Context, user uuid.UUID) (bool, error) {
@@ -887,7 +921,7 @@ func KeyHolderPresent(dirs *directory.Store, keys *sshkey.Service, providers fun
 		case time.Since(last) > sshkey.SSOWindow:
 			return true, &sso.Refusal{Reason: sso.RefusedSSOTooOld}
 		}
-		return true, nil
+		return true, providers().Check(ctx, user)
 	}
 }
 

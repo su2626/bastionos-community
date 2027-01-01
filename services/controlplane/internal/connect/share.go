@@ -147,8 +147,8 @@ const shareColumns = `sh.id, sh.org_id, sh.connection_id, sh.owner_id, coalesce(
 
 const shareFrom = ` FROM connection_shares sh
 	JOIN connections c ON c.org_id = sh.org_id AND c.id = sh.connection_id
-	JOIN assets a ON a.org_id = c.org_id AND a.id = c.asset_id
-	JOIN accounts ac ON ac.org_id = c.org_id AND ac.id = c.account_id
+	JOIN history_assets a ON a.org_id = c.org_id AND a.id = c.asset_id
+	JOIN history_accounts ac ON ac.org_id = c.org_id AND ac.id = c.account_id
 	LEFT JOIN users ou ON ou.id = sh.owner_id
 	LEFT JOIN users iu ON iu.id = sh.user_id`
 

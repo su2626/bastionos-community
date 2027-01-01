@@ -1,0 +1,45 @@
+# "Everything included" (compose.ha-bundled.yaml) with an OpenBao of your
+# own (compose.external-openbao.yaml): PostgreSQL and the recordings are
+# replicated by BastionOS, the secrets stay in your OpenBao, which every
+# full host reaches at one address (ADR-0146). `bastionos` puts this file
+# after compose.ha-bundled.yaml when BASTION_INSTALL_OPENBAO=external.
+#
+# The availability of that OpenBao is its team's: with a single node, no
+# session that needs a secret opens while it is down, whatever the number
+# of BastionOS hosts.
+
+x-external-openbao: &external-openbao
+  BASTION_OPENBAO_ADDR: ${BASTION_OPENBAO_ADDR:?set BASTION_OPENBAO_ADDR to your OpenBao https URL}
+  BASTION_OPENBAO_CA_FILE: /run/secrets/openbao_ca
+  # The customer's nodes, never the BastionOS hosts: a full freeze that
+  # covers OpenBao seals each of them (ADR-0047).
+  BASTION_OPENBAO_NODES: ${BASTION_OPENBAO_NODES:-}
+
+services:
+  controlplane:
+    environment:
+      <<: *external-openbao
+    # compose.ha-bundled.yaml's, without the bundled OpenBao.
+    depends_on: !override
+      ha-vip-init: {condition: service_completed_successfully}
+      migrate: {condition: service_completed_successfully}
+      seaweedfs: {condition: service_healthy}
+      valkey: {condition: service_healthy}
+      nats: {condition: service_healthy}
+
+  audit-retention:
+    environment:
+      <<: *external-openbao
+
+  ssh-gateway:
+    environment:
+      <<: *external-openbao
+
+  db-gateway:
+    environment:
+      <<: *external-openbao
+
+  openbao:
+    profiles: [bundled-openbao-disabled]
+  openbao-bootstrap:
+    profiles: [bundled-openbao-disabled]

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/su2626/bastionos/libs/go/platform/openbao"
 	"github.com/su2626/bastionos/services/controlplane/internal/api/apigen"
 	"github.com/su2626/bastionos/services/controlplane/internal/authz"
@@ -46,7 +48,7 @@ func (s *Server) sealStatus(ctx context.Context) *openbao.SealStatus {
 	if !s.sealAt.IsZero() && time.Since(s.sealAt) < sealCache {
 		return s.seal
 	}
-	sctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	sctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	st, err := s.OpenBao.SealStatus(sctx)
 	s.sealAt, s.seal = time.Now(), nil
@@ -61,7 +63,10 @@ func toAPIOpenBao(allowed bool, st *openbao.SealStatus) apigen.PanicOpenBao {
 	reachable := st != nil
 	out.Reachable = &reachable
 	if st != nil {
-		out.Sealed, out.Progress, out.Threshold = &st.Sealed, &st.Progress, &st.Threshold
+		// Sealed is said of the whole OpenBao, never of one node.
+		sealed, partly := st.Sealed && !st.Partial, st.Sealed && st.Partial
+		out.PartlySealed, out.SelfUnsealing = &partly, &st.SelfUnsealing
+		out.Sealed, out.Progress, out.Threshold = &sealed, &st.Progress, &st.Threshold
 	}
 	return out
 }
@@ -98,6 +103,62 @@ func (s *Server) openBaoState(ctx context.Context) (apigen.PanicOpenBao, error) 
 		return apigen.PanicOpenBao{}, err
 	}
 	return toAPIOpenBao(st.OpenBaoSealAllowed && refusal == "", s.sealStatus(ctx)), nil
+}
+
+// sealKeep is the wait between two checks of KeepSealed.
+const sealKeep = 10 * time.Second
+
+// KeepSealed seals again what opens while a full freeze that covers OpenBao
+// lasts: a node out of reach when the freeze was asked, or one whose host
+// restarted (the bundled OpenBao opens by itself at each start). Alone and
+// without the others, such a node still answers with its secrets.
+func (s *Server) KeepSealed(ctx context.Context) {
+	tick := time.NewTicker(sealKeep)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			s.KeepSealedOnce(ctx)
+		}
+	}
+}
+
+// KeepSealedOnce is one check of KeepSealed.
+func (s *Server) KeepSealedOnce(ctx context.Context) {
+	if s.OpenBao == nil || s.Panic == nil {
+		return
+	}
+	id, err := s.Panic.SealingFreeze(ctx)
+	if err != nil || id == uuid.Nil {
+		if err != nil && ctx.Err() == nil {
+			s.Log.Warn("full freeze: keeping OpenBao sealed", "error", err.Error())
+		}
+		return
+	}
+	sctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	st, err := s.OpenBao.SealStatus(sctx)
+	if err != nil || (st.Sealed && !st.Partial) {
+		return
+	}
+	defer s.forgetSeal()
+	if err := s.OpenBao.Seal(sctx); err != nil {
+		// Said once per change: the same node may stay out of reach.
+		s.sealMu.Lock()
+		again := s.sealErr == err.Error()
+		s.sealErr = err.Error()
+		s.sealMu.Unlock()
+		if !again && ctx.Err() == nil {
+			s.Log.Error("full freeze: OpenBao is not sealed whole", "freeze_id", id, "error", err.Error())
+		}
+		return
+	}
+	s.sealMu.Lock()
+	s.sealErr = ""
+	s.sealMu.Unlock()
+	s.Log.Warn("full freeze: OpenBao sealed again", "freeze_id", id)
 }
 
 // UnsealOpenBao implements POST /panic/openbao/unseal.
@@ -176,6 +237,11 @@ func (s *Server) toAPISettings(ctx context.Context, st panicmode.Settings) (apig
 	}
 	if refusal != "" {
 		out.OpenbaoSealRefusal = &refusal
+	}
+	if s.OpenBao != nil {
+		if st := s.sealStatus(ctx); st != nil {
+			out.OpenbaoSelfUnsealing = &st.SelfUnsealing
+		}
 	}
 	if s.OpenBao != nil {
 		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)

@@ -118,7 +118,7 @@ describe('recordings', () => {
       on('GET', `${base}/connections?open=true&limit=50`, () => ({ status: 200, body: { items: [{ ...conn, status: 'active', ended_at: undefined }] } })),
     ]);
     renderApp('/admin/sessions');
-    await screen.findByText('root@prd-web-01');
+    await screen.findByText('prd-web-01');
     expect(screen.queryByRole('link', { name: /enregistrements/ })).not.toBeInTheDocument();
   });
 

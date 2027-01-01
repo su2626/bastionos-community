@@ -88,7 +88,7 @@ describe('live monitoring', () => {
   it('offers to watch only to those with sessions:monitor', async () => {
     server(['assets:read', 'sessions:read', 'sessions:terminate']);
     renderApp('/admin/sessions');
-    await screen.findByText('root@prd-web-01');
+    await screen.findByText('prd-web-01');
     expect(screen.queryByRole('link', { name: /regarder en direct/ })).toBeNull();
   });
 

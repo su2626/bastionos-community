@@ -206,8 +206,8 @@ func (h *Handler) securityActivity(w http.ResponseWriter, r *http.Request, c cal
 			return nil
 		}
 		// The accounts' names now: a renamed account is named as it is.
-		rows, err = tx.Query(ctx, `SELECT ac.id, ac.username, a.name, ac.privileged FROM accounts ac
-			JOIN assets a ON a.org_id = ac.org_id AND a.id = ac.asset_id WHERE ac.org_id = $1 AND ac.id = ANY($2)`, c.org, accounts)
+		rows, err = tx.Query(ctx, `SELECT ac.id, ac.username, a.name, ac.privileged FROM history_accounts ac
+			JOIN history_assets a ON a.org_id = ac.org_id AND a.id = ac.asset_id WHERE ac.org_id = $1 AND ac.id = ANY($2)`, c.org, accounts)
 		if err != nil {
 			return err
 		}

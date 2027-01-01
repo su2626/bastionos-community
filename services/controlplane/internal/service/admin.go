@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/google/uuid"
@@ -35,13 +36,32 @@ var AdminCommand = app.Command{
 	Run:     runAdmin,
 }
 
-const adminUsage = `usage:
-  controlplane admin set-password --username NAME [--display-name NAME] [--org SLUG] [--password-file FILE]
-  controlplane admin reset-mfa --username NAME
-  controlplane admin reseal-mfa
-  controlplane admin panic status
-  controlplane admin panic freeze --reason TEXT
-  controlplane admin panic lift --reason TEXT`
+// progName is the binary as actually invoked, so the help prints a command
+// that can be run as is. The service container images install every service
+// binary as "service" (build/docker/go-service.Dockerfile), while a local
+// Makefile build names it after the service (e.g. "controlplane"); hard-coding
+// one gave operators a break-glass command that failed in the container.
+func progName() string {
+	if len(os.Args) == 0 {
+		return "service"
+	}
+	if p := filepath.Base(os.Args[0]); p != "" && p != "." && p != string(filepath.Separator) {
+		return p
+	}
+	return "service"
+}
+
+// adminUsage is the break-glass usage, with the real program name.
+func adminUsage() string {
+	p := progName()
+	return "usage:\n" +
+		"  " + p + " admin set-password --username NAME [--display-name NAME] [--org SLUG] [--password-file FILE]\n" +
+		"  " + p + " admin reset-mfa --username NAME\n" +
+		"  " + p + " admin reseal-mfa\n" +
+		"  " + p + " admin panic status\n" +
+		"  " + p + " admin panic freeze --reason TEXT\n" +
+		"  " + p + " admin panic lift --reason TEXT"
+}
 
 func runAdmin(ctx context.Context, env app.CommandEnv, args []string) int {
 	if len(args) > 0 && args[0] == "reset-mfa" {
@@ -54,7 +74,7 @@ func runAdmin(ctx context.Context, env app.CommandEnv, args []string) int {
 		return runPanic(ctx, env, args[1:])
 	}
 	if len(args) == 0 || args[0] != "set-password" {
-		fmt.Fprintln(env.Stderr, adminUsage)
+		fmt.Fprintln(env.Stderr, adminUsage())
 		return 2
 	}
 	fs := flag.NewFlagSet("admin set-password", flag.ContinueOnError)
@@ -257,7 +277,7 @@ func readPassword(path string, stdin io.Reader) (string, error) {
 // quorum of key holders. Audited with the break-glass actor.
 func runPanic(ctx context.Context, env app.CommandEnv, args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(env.Stderr, adminUsage)
+		fmt.Fprintln(env.Stderr, adminUsage())
 		return 2
 	}
 	fs := flag.NewFlagSet("admin panic "+args[0], flag.ContinueOnError)

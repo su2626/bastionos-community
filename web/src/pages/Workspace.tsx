@@ -2,10 +2,14 @@
 // Copyright (c) 2026 Lefeuvre IT Systems
 
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { Link } from 'react-router';
+import { RequestDeletion } from '../components/AssetDeletion';
 import { AssetIcon } from '../components/AssetIcon';
+import { Icon, IconBtn } from '../components/Icon';
+import type { IconId } from '../components/icons';
 import { NoAccessList } from '../components/NoAccess';
 import { ErrorLine, Loading } from '../components/ui';
+import { useAccessWorkflow, useRequestTargets } from '../lib/accessRequests';
 import {
   ACCESS_PAGE,
   accountsOf,
@@ -17,7 +21,7 @@ import {
   useFavoriteAssets,
   useLastAccounts,
   useMyAccess,
-  useRecentOpenings,
+  useStored,
   type AccessAsset,
   type MyAccess,
   type Opening,
@@ -25,6 +29,7 @@ import {
 import { useNewDatabaseToken } from '../lib/databases';
 import { useRdpFile } from '../lib/desktop';
 import { useDebounced } from '../lib/debounce';
+import { usePendingText } from '../lib/deletionRequests';
 import { useLaunch, useLauncherChoice } from '../lib/launcher';
 import { useDateFormat, useT } from '../lib/i18n';
 import { useSession } from '../lib/session';
@@ -34,22 +39,23 @@ import { Issued } from './Databases';
 
 /*
  * The workspace (« Mes accès »): every asset the user may open, whatever
- * the protocol, on one page. Each row says what the asset is (its icon),
- * where it is (its folder), the account it opens with, and one button per
- * way to open it: a terminal, files, a desktop, the SQL workbench, a token
+ * the protocol, on one page, by folder. Each row says what the asset is
+ * (its icon), the account it opens with, and has one symbol per way to
+ * open it: a terminal, files, a desktop, the SQL workbench, a token
  * for a native client. Search, types and folders filter on the server, a
  * page at a time.
  */
 
 type T = ReturnType<typeof useT>;
 
+/** Key of the favourites among the folders: no folder's path holds it. */
+const FAVORITES = '*';
+
 function Star({ on, name, onClick }: { on: boolean; name: string; onClick: () => void }) {
   const t = useT();
   return (
     <button type="button" className={`star-btn${on ? ' on' : ''}`} aria-pressed={on} aria-label={t(on ? 'work.unfav' : 'work.fav', { asset: name })} onClick={onClick}>
-      <svg width="14" height="14" viewBox="0 0 24 24" fill={on ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-        <path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z" />
-      </svg>
+      <Icon id="star" size={14} />
     </button>
   );
 }
@@ -107,82 +113,92 @@ function Folders({ data, value, onChange }: { data: MyAccess; value: string; onC
   );
 }
 
-/** One way of opening, as a button: a link to a new tab, a page here, or a token asked for here. */
+/** The symbol of each way to open an asset. */
+function openingIcon(o: Opening): IconId {
+  if (o.launch) return 'client';
+  if (o.rdpFile) return 'imp';
+  if (o.token) return 'providers';
+  if (o.id === 'sftp') return 'folder';
+  if (o.id === 'rdp' || o.id === 'vnc') return 'screen';
+  if (o.id === 'web') return 'relays';
+  if (o.id.startsWith('sql-')) return 'databases';
+  return 'term';
+}
+
+/** One way of opening, as a symbol: a page here, a link to a new tab, or a token asked for here. */
 function OpenButton({ o, label, onOpen, onToken, onRdpFile, onLaunch, busy }: { o: Opening; label: string; onOpen: () => void; onToken: () => void; onRdpFile: () => void; onLaunch: () => void; busy: boolean }) {
   const t = useT();
-  const cls = `btn${o.primary ? ' pri' : ''}`;
+  const cls = `ib${o.primary ? ' pri' : ''}`;
+  const shown = { className: cls, title: t(o.label), 'aria-label': label };
+  const icon = <Icon id={openingIcon(o)} />;
   if (o.href)
     return (
-      <a className={cls} href={o.href} target="_blank" rel="noopener" aria-label={label} onClick={onOpen}>
-        {t(o.label)}
+      <a {...shown} href={o.href} target="_blank" rel="noopener" onClick={onOpen}>
+        {icon}
       </a>
     );
   if (o.to)
     return (
-      <Link className={cls} to={o.to} aria-label={label} onClick={onOpen}>
-        {t(o.label)}
+      <Link {...shown} to={o.to} onClick={onOpen}>
+        {icon}
       </Link>
     );
   return (
-    <button type="button" className={cls} aria-label={label} disabled={busy} onClick={o.launch ? onLaunch : o.rdpFile ? onRdpFile : onToken}>
-      {t(o.label)}
+    <button type="button" {...shown} disabled={busy} onClick={o.launch ? onLaunch : o.rdpFile ? onRdpFile : onToken}>
+      {icon}
     </button>
   );
 }
 
 interface Stores {
-  recent: ReturnType<typeof useRecentOpenings>;
   favs: ReturnType<typeof useFavoriteAssets>;
   accounts: ReturnType<typeof useLastAccounts>;
 }
 
-function Row({ asset, folder, t, issue, rdp, launch, launcher, stores }: { asset: AccessAsset; folder: string; t: T; issue: ReturnType<typeof useNewDatabaseToken>; rdp: ReturnType<typeof useRdpFile>; launch: ReturnType<typeof useLaunch>; launcher: boolean; stores: Stores }) {
+function Row({ org, asset, t, issue, rdp, launch, launcher, stores }: { org: string; asset: AccessAsset; t: T; issue: ReturnType<typeof useNewDatabaseToken>; rdp: ReturnType<typeof useRdpFile>; launch: ReturnType<typeof useLaunch>; launcher: boolean; stores: Stores }) {
   const { last, remember } = stores.accounts;
-  const { add } = stores.recent;
   const { favs } = stores;
   const accounts = accountsOf(asset);
   const [chosen, setChosen] = useState(() => defaultAccountOf(asset, last[asset.id])?.id ?? '');
   const account = accounts.find((c) => c.id === chosen) ?? accounts[0];
   const ways = account ? openings(asset, account.id, launcher) : [];
-  const protocols = asset.access.map((p) => p.protocol.toUpperCase()).join(' · ');
   const ends = account ? endsSoon(asset, account.id) : undefined;
   const df = useDateFormat();
+  const pendingText = usePendingText();
+  const [asking, setAsking] = useState(false);
+  const pending = asset.pending_deletion;
   const pick = (id: string) => {
     setChosen(id);
     remember(asset.id, id);
   };
   return (
     <li className="work-row">
-      <AssetIcon platform={asset.platform} label={kindName(asset.platform, t)} />
-      <div className="work-what">
-        <div className="work-name">
-          <b>{asset.name}</b>
-          <Star on={favs.has(asset.id)} name={asset.name} onClick={() => { favs.toggle({ asset: asset.id, name: asset.name, platform: asset.platform }); }} />
-        </div>
-        <div className="work-meta">
-          <span className="mono">{asset.address}</span>
-          {folder && <span className="f">{folder}</span>}
-          <span className="f">{protocols}</span>
-          {ends && <span className="work-ends" title={t('work.endsHint')}>{t('work.endsOn', { when: df.dateTime(ends) })}</span>}
-        </div>
+      <AssetIcon platform={asset.platform} size={18} label={kindName(asset.platform, t)} />
+      <div className="work-name">
+        <b>{asset.name}</b>
+        <Star on={favs.has(asset.id)} name={asset.name} onClick={() => { favs.toggle({ asset: asset.id, name: asset.name, platform: asset.platform }); }} />
+        {!pending && (
+          <button type="button" className="star-btn" title={t('assets.del.ask')} aria-label={t('assets.del.askTitle', { name: asset.name })} onClick={() => { setAsking(true); }}>
+            <Icon id="trash" size={14} />
+          </button>
+        )}
       </div>
-      <div className="work-acct" role={accounts.length > 1 ? 'radiogroup' : undefined} aria-label={t('work.accountsOf', { asset: asset.name })}>
-        {accounts.length > 4 ? (
-          <select className="box" value={account?.id ?? ''} aria-label={t('work.accountsOf', { asset: asset.name })} onChange={(e) => { pick(e.target.value); }}>
+      <span className="work-addr">
+        {asset.address}
+        {pending && <span className="hi" title={pendingText(pending)}> {t('assets.del.pending')}</span>}
+        {ends && <span className="hi" title={t('work.endsHint')}> {t('work.endsOn', { when: df.dateTime(ends) })}</span>}
+      </span>
+      <div className="work-acct">
+        {accounts.length > 1 ? (
+          <select value={account?.id ?? ''} aria-label={t('work.accountsOf', { asset: asset.name })} onChange={(e) => { pick(e.target.value); }}>
             {accounts.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.username}
               </option>
             ))}
           </select>
-        ) : accounts.length > 1 ? (
-          accounts.map((c) => (
-            <button key={c.id} type="button" role="radio" aria-checked={c.id === account?.id} className={`seg${c.id === account?.id ? ' on' : ''}`} onClick={() => { pick(c.id); }}>
-              {c.username}
-            </button>
-          ))
         ) : (
-          <span className="mono">{account?.username}</span>
+          account?.username
         )}
       </div>
       <div className="work-open">
@@ -196,10 +212,7 @@ function Row({ asset, folder, t, issue, rdp, launch, launcher, stores }: { asset
               busy={o.launch ? launch.isPending : o.rdpFile ? rdp.isPending : issue.isPending}
               label={t('work.openFor', { what: t(o.label), asset: asset.name, account: account?.username ?? '' })}
               onOpen={() => {
-                if (!account) return;
-                remember(asset.id, account.id);
-                add({ asset: asset.id, name: asset.name, platform: asset.platform, account: account.id, username: account.username, opening: o.id,
-                  protocol: o.protocol, label: o.label, ...(o.href ? { href: o.href } : {}), ...(o.to ? { to: o.to } : {}) });
+                if (account) remember(asset.id, account.id);
               }}
               onToken={() => {
                 if (!account) return;
@@ -223,57 +236,30 @@ function Row({ asset, folder, t, issue, rdp, launch, launcher, stores }: { asset
           ))
         )}
       </div>
+      {asking && <RequestDeletion org={org} asset={asset} onClose={() => { setAsking(false); }} />}
     </li>
   );
 }
 
-/** Recent openings first, then favourites not opened lately: one click each. */
-function Shortcuts({ stores, onFind }: { stores: Stores; onFind: (name: string) => void }) {
-  const t = useT();
-  const navigate = useNavigate();
-  const { recent, add } = stores.recent;
-  const { favs } = stores.favs;
-  const fresh = favs.filter((f) => !recent.some((r) => r.asset === f.asset));
-  if (recent.length === 0 && fresh.length === 0) return <p className="f work-hint">{t('work.noRecent')}</p>;
-  return (
-    <section className="work-quick" aria-label={t('work.recent')}>
-      {recent.map((r) => (
-        <div className="work-tile" key={`${r.asset}-${r.account}-${r.opening}`}>
-          <AssetIcon platform={r.platform} size={18} label={kindName(r.platform, t)} />
-          <span className="work-tile-t">
-            <b>{r.name}</b>
-            <span className="f">
-              {r.username} · {t(r.label)}
-            </span>
-          </span>
-          {r.href ? (
-            <a className="btn" href={r.href} target="_blank" rel="noopener" onClick={() => { add(r); }}>
-              {t('work.open')}
-            </a>
-          ) : r.to ? (
-            <button type="button" className="btn" onClick={() => { add(r); void navigate(r.to ?? '/'); }}>
-              {t('work.open')}
-            </button>
-          ) : null}
-        </div>
-      ))}
-      {fresh.map((f) => (
-        <div className="work-tile fav" key={f.asset}>
-          <AssetIcon platform={f.platform} size={18} label={kindName(f.platform, t)} />
-          <span className="work-tile-t">
-            <b>{f.name}</b>
-            <span className="f">{t('work.favorites')}</span>
-          </span>
-          <button type="button" className="btn" aria-label={t('work.findFav', { name: f.name })} onClick={() => { onFind(f.name); }}>
-            {t('work.find')}
-          </button>
-        </div>
-      ))}
-    </section>
-  );
+interface Group {
+  key: string;
+  name: string;
+  items: AccessAsset[];
 }
 
-function Access({ org }: { org: string }) {
+/** The assets by folder, the folders by path; those without one last. */
+function byFolder(items: AccessAsset[], folder: (a: AccessAsset) => string, none: string): Group[] {
+  const groups = new Map<string, AccessAsset[]>();
+  for (const a of items) {
+    const f = folder(a);
+    groups.set(f, [...(groups.get(f) ?? []), a]);
+  }
+  return [...groups.entries()]
+    .sort(([a], [b]) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)))
+    .map(([key, list]) => ({ key, name: key ? key.replaceAll('/', ' / ') : none, items: list }));
+}
+
+function Access({ org, total }: { org: string; total: number | undefined }) {
   const t = useT();
   const [text, setText] = useState('');
   const q = useDebounced(text.trim(), 250);
@@ -286,137 +272,187 @@ function Access({ org }: { org: string }) {
   const launch = useLaunch(org);
   const launcher = useLauncherChoice();
   const fmt = useDateFormat();
-  const stores: Stores = { recent: useRecentOpenings(org), favs: useFavoriteAssets(org), accounts: useLastAccounts(org) };
+  const stores: Stores = { favs: useFavoriteAssets(org), accounts: useLastAccounts(org) };
+  const [shut, setShut] = useStored<string[]>(`bastionos.work.shut.${org}`, []);
   const data = access.data;
   const reset = () => { setOffset(0); };
   if (access.isError && !data) {
-    return notMember(access.error) ? <p className="d pad">{t('acc.notMember')}</p> : <ErrorLine error={access.error} />;
+    return (
+      <>
+        <div className="head">
+          <h1>{t('work.title')}</h1>
+        </div>
+        {notMember(access.error) ? <p className="d">{t('acc.notMember')}</p> : <ErrorLine error={access.error} />}
+      </>
+    );
   }
   if (!data) return <Loading />;
   const empty = data.total === 0 && q === '' && platforms.length === 0 && node === '';
   const folder = folderOf(data);
   const kinds = [...KINDS, ...Object.keys(data.platforms).filter((p) => !(KINDS as readonly string[]).includes(p))].filter((k) => (data.platforms[k] ?? 0) > 0 || platforms.includes(k));
   const all = Object.values(data.platforms).reduce((a, b) => a + b, 0);
+  const filtered = q !== '' || platforms.length > 0 || node !== '';
+  // Favourites first, as long as nothing is searched; one that is on another page is found by its name.
+  const favs = filtered ? [] : stores.favs.favs;
+  const starred = data.items.filter((a) => favs.some((f) => f.asset === a.id));
+  const elsewhere = data.total > ACCESS_PAGE ? favs.filter((f) => !data.items.some((a) => a.id === f.asset)) : [];
+  const groups: Group[] = [
+    ...(starred.length + elsewhere.length > 0 ? [{ key: FAVORITES, name: t('work.favorites'), items: starred }] : []),
+    ...byFolder(data.items, folder, t('work.noFolder')),
+  ];
+  const paged = all > ACCESS_PAGE;
   return (
     <>
-      <Shortcuts
-        stores={stores}
-        onFind={(name) => {
-          // A favorite never opened yet: its row, with its accounts and openings.
-          setText(name);
-          setPlatforms([]);
-          setNode('');
-          reset();
-        }}
-      />
+      <div className="head">
+        <h1>{t('work.title')}</h1>
+        <span className="f">{total ?? ''}</span>
+        {!empty && (
+          <>
+            <label className="search">
+              <Icon id="inspect" size={15} />
+              <input
+                type="search"
+                value={text}
+                maxLength={200}
+                placeholder={t('work.search')}
+                aria-label={t('work.searchLabel')}
+                onChange={(e) => { setText(e.target.value); reset(); }}
+              />
+            </label>
+            <div className="kinds" role="group" aria-label={t('work.kinds')}>
+              {kinds.map((k) => {
+                const on = platforms.includes(k);
+                const name = `${kindName(k, t)} · ${String(data.platforms[k] ?? 0)}`;
+                return (
+                  <button
+                    key={k}
+                    type="button"
+                    className={`ib${on ? ' on' : ''}`}
+                    aria-pressed={on}
+                    title={name}
+                    aria-label={name}
+                    onClick={() => {
+                      setPlatforms(on ? platforms.filter((x) => x !== k) : [...platforms, k]);
+                      reset();
+                    }}
+                  >
+                    <AssetIcon platform={k} size={16} />
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )}
+        <span className="r">
+          {!launcher.inClient && (
+            <IconBtn id="client" label={t('work.launcher.choice')} className={launcher.chosen ? 'on' : ''} aria-pressed={launcher.chosen} onClick={() => { launcher.set(!launcher.chosen); }} />
+          )}
+          <Link className="ib" to="/databases" title={t('cls.databases')} aria-label={t('cls.databases')}>
+            <Icon id="databases" />
+          </Link>
+        </span>
+      </div>
       {issue.data ? (
         <Issued token={issue.data} onClose={() => { issue.reset(); }} />
       ) : (
         issue.isError && <ErrorLine error={issue.error} />
       )}
       {rdp.data ? (
-        <p className="d work-hint" role="status">
+        <p className="d" role="status">
           {t('work.rdpFile.ready', { file: rdp.data.file, time: fmt.time(rdp.data.expiresAt) })}
         </p>
       ) : (
         rdp.isError && <ErrorLine error={rdp.error} />
       )}
       {launch.data ? (
-        <p className="d work-hint" role="status">
+        <p className="d" role="status">
           {t(launcher.inClient ? 'work.launcher.openingIn' : 'work.launcher.opening', { asset: launch.data.asset_name })}
         </p>
       ) : (
         launch.isError && <ErrorLine error={launch.error} />
       )}
-      {!launcher.inClient && (
-        <label className="d work-hint">
-          <input type="checkbox" checked={launcher.chosen} onChange={(e) => { launcher.set(e.target.checked); }} /> {t('work.launcher.choice')}
-        </label>
-      )}
       {empty ? (
-        <p className="d work-hint">{t('work.empty')}</p>
+        <NothingYet />
       ) : (
-        <section className="work-panel" aria-label={t('work.title')}>
-          <div className="work-bar">
-            <input
-              className="box work-q"
-              type="search"
-              value={text}
-              maxLength={200}
-              placeholder={t('work.search')}
-              aria-label={t('work.searchLabel')}
-              onChange={(e) => { setText(e.target.value); reset(); }}
-            />
-            <div className="work-kinds" role="group" aria-label={t('work.kinds')}>
-              <button type="button" className={`kind${platforms.length === 0 ? ' on' : ''}`} aria-pressed={platforms.length === 0} onClick={() => { setPlatforms([]); reset(); }}>
-                {t('work.allKinds')} <span className="n">{all}</span>
-              </button>
-              {kinds.map((k) => {
-                const on = platforms.includes(k);
-                return (
-                  <button
-                    key={k}
-                    type="button"
-                    className={`kind${on ? ' on' : ''}`}
-                    aria-pressed={on}
-                    onClick={() => {
-                      setPlatforms(on ? platforms.filter((x) => x !== k) : [...platforms, k]);
-                      reset();
-                    }}
-                  >
-                    <AssetIcon platform={k} size={14} /> {kindName(k, t)} <span className="n">{data.platforms[k] ?? 0}</span>
+        <div className={paged ? 'work-split' : undefined}>
+          {paged && <Folders data={data} value={node} onChange={(id) => { setNode(id); reset(); }} />}
+          <div className="work-main" aria-busy={access.isFetching}>
+            {data.items.length === 0 && <p className="d">{t('work.noMatch')}</p>}
+            {groups.map((g) => {
+              const closed = !filtered && shut.includes(g.key);
+              return (
+                <section key={g.key} aria-label={g.name}>
+                  <button type="button" className="cat" aria-expanded={!closed} onClick={() => { setShut(closed ? shut.filter((x) => x !== g.key) : [...shut, g.key]); }}>
+                    <Icon id={closed ? 'right' : 'down'} size={12} />
+                    {g.name}
+                    <span className="n">{g.key === FAVORITES ? favs.length : g.items.length}</span>
                   </button>
-                );
-              })}
-            </div>
+                  {!closed && (
+                    <ul className="work-list">
+                      {g.items.map((a) => (
+                        <Row key={a.id} org={org} asset={a} t={t} issue={issue} rdp={rdp} launch={launch} launcher={launcher.enabled} stores={stores} />
+                      ))}
+                      {g.key === FAVORITES &&
+                        elsewhere.map((f) => (
+                          <li key={f.asset} className="work-row">
+                            <AssetIcon platform={f.platform} size={18} label={kindName(f.platform, t)} />
+                            <button type="button" className="work-name" aria-label={t('work.findFav', { name: f.name })} onClick={() => { setText(f.name); reset(); }}>
+                              <b>{f.name}</b>
+                            </button>
+                          </li>
+                        ))}
+                    </ul>
+                  )}
+                </section>
+              );
+            })}
+            {data.total > ACCESS_PAGE && (
+              <div className="pager">
+                <span className="r">
+                  {t('work.range', { from: offset + 1, to: Math.min(offset + ACCESS_PAGE, data.total), total: data.total })}
+                  <IconBtn id="left" label={t('work.prev')} disabled={offset === 0} onClick={() => { setOffset(Math.max(0, offset - ACCESS_PAGE)); }} />
+                  <IconBtn id="right" label={t('work.next')} disabled={offset + ACCESS_PAGE >= data.total} onClick={() => { setOffset(offset + ACCESS_PAGE); }} />
+                </span>
+              </div>
+            )}
+            {data.truncated && <p className="f">{t('work.truncated')}</p>}
           </div>
-          <div className={`work-split${data.nodes.length === 0 ? ' flat' : ''}`}>
-            <Folders data={data} value={node} onChange={(id) => { setNode(id); reset(); }} />
-            <div className="work-main">
-              {data.items.length === 0 ? (
-                <p className="d work-hint">{t('work.noMatch')}</p>
-              ) : (
-                <ul className="work-list" aria-busy={access.isFetching}>
-                  {data.items.map((a) => (
-                    <Row key={a.id} asset={a} folder={folder(a)} t={t} issue={issue} rdp={rdp} launch={launch} launcher={launcher.enabled} stores={stores} />
-                  ))}
-                </ul>
-              )}
-              {data.total > ACCESS_PAGE && (
-                <div className="work-pager">
-                  <span className="d">{t('work.range', { from: offset + 1, to: Math.min(offset + ACCESS_PAGE, data.total), total: data.total })}</span>
-                  <button type="button" className="btn" disabled={offset === 0} onClick={() => { setOffset(Math.max(0, offset - ACCESS_PAGE)); }}>
-                    ‹ {t('work.prev')}
-                  </button>
-                  <button type="button" className="btn" disabled={offset + ACCESS_PAGE >= data.total} onClick={() => { setOffset(offset + ACCESS_PAGE); }}>
-                    {t('work.next')} ›
-                  </button>
-                </div>
-              )}
-              {data.truncated && <p className="f work-hint">{t('work.truncated')}</p>}
-            </div>
-          </div>
-        </section>
+        </div>
       )}
-      <NoAccessList org={org} className="work-noacc" />
+      <NoAccessList org={org} />
     </>
   );
 }
 
-/** The workspace's home in both skins: all my access, on one page. */
+/** The user's home: all my access, on one page. */
 export function WorkspacePage() {
   const t = useT();
-  const fmt = useDateFormat();
-  const { session, org } = useSession();
+  const { org } = useSession();
   const total = useMyAccess(org?.id ?? '', { q: '', platforms: [], node: '', offset: 0 }, 1);
+  if (org) return <Access key={org.id} org={org.id} total={total.data?.total} />;
   return (
-    <div className="work">
+    <>
       <div className="head">
         <h1>{t('work.title')}</h1>
-        <span className="d">{total.data ? t('work.count', { n: total.data.total }) : ''}</span>
-        <span className="r d">{t('home.sessionUntil', { time: fmt.time(session.expires_at) })}</span>
       </div>
-      {!org ? <p className="d pad">{t('home.noOrg')}</p> : <Access key={org.id} org={org.id} />}
-    </div>
+      <p className="d">{t('home.noOrg')}</p>
+    </>
+  );
+}
+
+/** No access yet: ask for one when a workflow lets the user, otherwise an administrator gives it. */
+function NothingYet() {
+  const t = useT();
+  const { org } = useSession();
+  const entitled = useAccessWorkflow()?.entitled ?? false;
+  const targets = useRequestTargets(org?.id ?? '', '', entitled);
+  if ((targets.data?.items.length ?? 0) === 0) return <p className="d">{t('work.empty')}</p>;
+  return (
+    <p className="d">
+      {t('work.emptyAsk')}{' '}
+      <Link className="btn pri" to="/requests?new=1">
+        {t('areq.new')}
+      </Link>
+    </p>
   );
 }

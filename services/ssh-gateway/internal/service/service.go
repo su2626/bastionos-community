@@ -37,6 +37,8 @@ import (
 	"github.com/su2626/bastionos/libs/go/platform/openbao"
 	"github.com/su2626/bastionos/libs/go/platform/preauth"
 	"github.com/su2626/bastionos/libs/go/platform/proxyproto"
+	"github.com/su2626/bastionos/libs/go/platform/recstorage"
+	"github.com/su2626/bastionos/libs/go/platform/sessionrec"
 	"github.com/su2626/bastionos/libs/go/platform/targetguard"
 	"github.com/su2626/bastionos/services/ssh-gateway/internal/ext"
 	"github.com/su2626/bastionos/services/ssh-gateway/internal/proxy"
@@ -77,6 +79,9 @@ const Name = "ssh-gateway"
 //     yet (default: the system temporary directory). Give each gateway a
 //     persistent directory of its own: what a stop of the gateway left
 //     there is uploaded and reported when it starts again (ADR-0052).
+//     BASTION_RECORDING_UPLOAD_PATIENCE (24h) is how long an upload the
+//     bucket cannot take is retried before the recording is reported
+//     failed: longer for a bucket across the Internet (ADR-0163).
 //   - BASTION_SSH_CONTROLPLANE_LOSS_LIMIT (default 15m): an open connection
 //     whose heartbeats the control plane has not answered for this long is
 //     ended (termination requests cannot reach the gateway meanwhile). 0
@@ -185,6 +190,7 @@ func setupSSH(a *app.App, x ext.Extensions, keyFile string, src *mtls.Source, in
 		a.Config.Fail("BASTION_SESSION_RECORDING: auto or required")
 	}
 	dir := a.Config.String("RECORDING_DIR", "")
+	uploadPatience := a.Config.Duration("RECORDING_UPLOAD_PATIENCE", sessionrec.DefaultUploadPatience)
 	webAddr := a.Config.String("SSH_WEB_ADDR", "")
 	var origins []string
 	for o := range strings.SplitSeq(a.Config.String("SSH_WEB_ORIGINS", ""), ",") {
@@ -336,7 +342,11 @@ func setupSSH(a *app.App, x ext.Extensions, keyFile string, src *mtls.Source, in
 		}
 		// What is recorded can be watched live (ADR-0036).
 		srv.Live = proxy.NewHub()
-		rec := &proxy.S3Recorder{Keys: bao, Objects: objects, CP: cp, Dir: dir, Log: a.Logger}
+		// The bucket an administrator chose in the console, or this one
+		// (ADR-0166).
+		where := &recstorage.Resolver{Own: objects, Ask: cp.RecordingStorage, Log: a.Logger}
+		a.Go(where.Watch)
+		rec := &proxy.S3Recorder{Keys: bao, Objects: objects, Storages: where, CP: cp, Dir: dir, Log: a.Logger, UploadPatience: uploadPatience}
 		// What a previous run left unsettled in BASTION_RECORDING_DIR
 		// (ADR-0052), before any new channel writes there.
 		rec.Resume()

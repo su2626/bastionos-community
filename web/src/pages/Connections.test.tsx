@@ -71,14 +71,14 @@ describe('connections', () => {
     ]);
     const user = userEvent.setup();
     renderApp('/admin/sessions');
-    const row = (await screen.findByText('root@prd-web-01')).closest('tr') as HTMLElement;
+    const row = (await screen.findByText('prd-web-01')).closest('tr') as HTMLElement;
     expect(within(row).getByText('active')).toBeInTheDocument();
     expect(within(row).getByText('bob')).toBeInTheDocument();
     expect(within(row).getByText('2 h 05')).toBeInTheDocument();
     // An auditor reads but cannot terminate.
     expect(screen.queryByRole('button', { name: /terminer/ })).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'historique' }));
+    await user.click(screen.getByRole('button', { name: 'Historique' }));
     expect(await screen.findByText('client_disconnected')).toBeInTheDocument();
     expect(screen.getByText('terminée')).toBeInTheDocument();
     expect(calls.some((c) => c.path === `${base}/connections?limit=50`)).toBe(true);
@@ -128,5 +128,27 @@ describe('connections', () => {
     await user.type(within(form).getByLabelText('raison'), 'incident');
     await user.click(within(form).getByRole('button', { name: /terminer la connexion/ }));
     expect(await within(form).findByRole('alert')).toHaveTextContent('Cette connexion est déjà terminée.');
+  });
+
+  it('filters the page shown, and pages through the history without counting the previous page', async () => {
+    const eve = { ...live, id: '0193a9b0-0000-7000-8000-0000000c0002', username: 'eve', asset_name: 'prd-db-01' };
+    server(auditor, [
+      on('GET', `${base}/connections?open=true&limit=50`, () => ({ status: 200, body: { items: [live, eve] } })),
+      on('GET', `${base}/connections?limit=50`, () => ({ status: 200, body: { items: [live, eve], next_cursor: 'p2' } })),
+      on('GET', `${base}/connections?cursor=p2&limit=50`, () => ({ status: 200, body: { items: [ended] } })),
+    ]);
+    const user = userEvent.setup();
+    renderApp('/admin/sessions');
+    await screen.findByText('prd-web-01');
+    const filter = screen.getByRole('textbox', { name: 'Filtrer les sessions de cette page' });
+    await user.type(filter, 'db');
+    expect(screen.queryByText('prd-web-01')).not.toBeInTheDocument();
+    expect(screen.getByText('1 session(s)')).toBeInTheDocument();
+    await user.clear(filter);
+    await user.click(screen.getByRole('button', { name: 'Historique' }));
+    await user.click(await screen.findByRole('button', { name: /suivant/ }));
+    expect(await screen.findByText('client_disconnected')).toBeInTheDocument();
+    expect(screen.getByText('1 session(s)')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /suivant/ })).toBeDisabled();
   });
 });

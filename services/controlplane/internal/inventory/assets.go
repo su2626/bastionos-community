@@ -202,6 +202,7 @@ func (s *Store) GetAsset(ctx context.Context, org, id uuid.UUID) (Asset, error) 
 // AssetFilter narrows a list of assets. Zero values do not filter.
 type AssetFilter struct {
 	Node     uuid.UUID // assets in this node or below it
+	Unfiled  bool      // assets in no node
 	Status   string
 	Platform string
 	// Search matches a case-insensitive substring of the name or address.
@@ -236,7 +237,8 @@ func (s *Store) ListAssets(ctx context.Context, org uuid.UUID, f AssetFilter, p 
 			  AND ($6 = '' OR strpos(lower(a.name), lower($6)) > 0 OR strpos(a.address, lower($6)) > 0)
 			  AND a.tags @> $8::text[]
 			  AND ($9::uuid IS NULL OR a.zone_id = $9)
-			ORDER BY a.id LIMIT $7`, org, p.After, nullID(f.Node), f.Status, f.Platform, f.Search, limit+1, tags, nullID(f.Zone))
+			  AND (NOT $10 OR a.node_id IS NULL)
+			ORDER BY a.id LIMIT $7`, org, p.After, nullID(f.Node), f.Status, f.Platform, f.Search, limit+1, tags, nullID(f.Zone), f.Unfiled)
 		if err != nil {
 			return err
 		}

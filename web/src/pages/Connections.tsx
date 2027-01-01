@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Lefeuvre IT Systems
 
-import { useState, type SyntheticEvent } from 'react';
+import { Fragment, useState, type SyntheticEvent } from 'react';
 import { Link } from 'react-router';
-import { ErrorLine, Loading } from '../components/ui';
-import { duration, isOpen, MAX_TERMINATE_REASON, useConnections, useTerminateConnection, type Connection } from '../lib/connections';
+import { Icon } from '../components/Icon';
+import { ScopeNote } from '../components/ScopeNote';
+import { ErrorLine, Loading, Pager } from '../components/ui';
+import { duration, isOpen, MAX_TERMINATE_REASON, useConnectionActivity, useConnections, useTerminateConnection, type Connection } from '../lib/connections';
 import { useDateFormat, useT } from '../lib/i18n';
 import { useCanMonitor } from '../lib/live';
 import { useSession } from '../lib/session';
-import { skinOf } from '../lib/themes';
-import { ClassicSessions } from './ClassicSessions';
-import { ScopeNote } from '../components/ScopeNote';
 
 export function StatusCell({ c }: { c: Connection }) {
   const t = useT();
@@ -73,13 +72,12 @@ export function TerminateForm({ org, conn, onDone }: { org: string; conn: Connec
   );
 }
 
-/** Connection history of the organization, with the open ones first in view (EP-SSH-05). */
+/**
+ * The sessions page of the organization: online and history as tabs of
+ * one panel, a filter on the page shown, the actions as symbols in each
+ * row and the termination asked in place, with its reason (EP-SSH-05).
+ */
 export function ConnectionsPage() {
-  const { session } = useSession();
-  return skinOf(session.preferences.ui_theme) === 'classic' ? <ClassicSessions /> : <ConsoleConnections />;
-}
-
-function ConsoleConnections() {
   const t = useT();
   const fmt = useDateFormat();
   const { org, permissions } = useSession();
@@ -88,163 +86,184 @@ function ConsoleConnections() {
   const canReplay = permissions.has('recordings:read') || permissions.has('installation:audit:read');
   const canFiles = permissions.has('sessions:read') || permissions.has('installation:organizations:read');
   const canMonitor = useCanMonitor();
-  const actions = canTerminate || canReplay || canFiles || canMonitor;
   const [open, setOpen] = useState(true);
+  const [q, setQ] = useState('');
+  const [ending, setEnding] = useState<string | null>(null);
   const [pager, setPager] = useState<{ key: string; cursors: string[] }>({ key: '', cursors: [] });
   const key = `${orgId}:${String(open)}`;
   const cursors = pager.key === key ? pager.cursors : [];
   const conns = useConnections(orgId, open, cursors.at(-1));
-  const [ending, setEnding] = useState<string | null>(null);
+  const activity = useConnectionActivity(orgId, 1);
+  // The previous tab's or page's rows are kept while the next load: they
+  // must not be counted or shown as this tab's.
+  const loading = conns.isPending || conns.isPlaceholderData;
   const next = conns.data?.next_cursor;
-  const now = new Date();
-  const target = conns.data?.items.find((c) => c.id === ending && isOpen(c) && !c.termination);
-  const views = [
-    { open: true, label: t('conn.open') },
-    { open: false, label: t('conn.all') },
+  // Durations as of the last refresh (every 5 seconds for the online tab).
+  const now = new Date(conns.dataUpdatedAt);
+  const needle = q.trim().toLowerCase();
+  const items = (conns.data?.items ?? []).filter(
+    (c) => !needle || [c.username, c.asset_name, c.account_username, c.client_address].some((v) => v.toLowerCase().includes(needle)),
+  );
+  const tabs = [
+    { open: true, label: activity.data ? `${t('cs.live')} (${String(activity.data.open)})` : t('cs.live') },
+    { open: false, label: t('cs.history') },
   ];
+  const target = (c: { username: string; account_username: string; asset_name: string }) => ({
+    user: c.username,
+    target: `${c.account_username}@${c.asset_name}`,
+  });
 
   return (
     <>
       <div className="head">
-        <h1>{t('conn.title')}</h1>
-        <span className="d">{open ? t('conn.subtitleOpen') : t('conn.subtitleAll')}</span>
+        <h1>{t('cs.title')}</h1>
       </div>
       <ScopeNote />
       <div className="filter">
-        <span className="tabs" role="group" aria-label={t('conn.view')}>
-          {views.map((v) => (
+        <div className="tabs" role="group" aria-label={t('cs.tabs')}>
+          {tabs.map((v) => (
             <button
               key={String(v.open)}
               type="button"
               className={`tab${v.open === open ? ' on' : ''}`}
               aria-pressed={v.open === open}
-              onClick={() => { setOpen(v.open); setEnding(null); }}
+              onClick={() => {
+                setOpen(v.open);
+                setEnding(null);
+              }}
             >
               {v.label}
             </button>
           ))}
-        </span>
+        </div>
+        <input
+          value={q}
+          onChange={(e) => {
+            setQ(e.target.value);
+          }}
+          placeholder={t('cs.search')}
+          aria-label={t('cs.searchLabel')}
+          maxLength={200}
+        />
+        {!loading && <span className="d end">{t('cs.count', { n: items.length })}</span>}
       </div>
       {conns.isError && <ErrorLine error={conns.error} />}
-      {conns.isPending ? (
+      {loading ? (
         <Loading />
       ) : conns.data?.items.length === 0 ? (
-        <p className="d pad">{open ? t('conn.noneOpen') : t('conn.none')}</p>
+        <p className="d">{open ? t('conn.noneOpen') : t('conn.none')}</p>
       ) : (
         <div className="wrap">
           <table>
             <thead>
               <tr>
-                <th>{t('conn.status')}</th>
-                <th>{t('conn.user')}</th>
-                <th>{t('conn.target')}</th>
-                <th>{t('conn.client')}</th>
-                <th>{t('conn.started')}</th>
-                <th>{t('conn.duration')}</th>
-                <th>{t('conn.detail')}</th>
-                {actions && <th className="num" />}
+                <th>{t('cs.user')}</th>
+                <th>{t('cs.asset')}</th>
+                <th>{t('cs.account')}</th>
+                <th>{t('cs.origin')}</th>
+                <th>{t('cs.start')}</th>
+                <th className="num">{t('cs.duration')}</th>
+                <th>{t('cs.state')}</th>
+                <th><span className="sr-only">{t('cs.actions')}</span></th>
               </tr>
             </thead>
             <tbody>
-              {conns.data?.items.map((c) => {
+              {items.map((c) => {
                 const start = c.started_at ?? c.authorized_at;
                 const term = c.termination;
+                const who = target(c);
                 return (
-                  <tr key={c.id}>
-                    <td>
-                      <StatusCell c={c} />
-                    </td>
-                    <td>{c.username || <span className="f">{c.user_id.slice(0, 8)}</span>}</td>
-                    <td>
-                      {c.account_username}@{c.asset_name} <span className="d">{c.protocol}</span>
-                    </td>
-                    <td className="d">{c.client_address}</td>
-                    <td className="d">{fmt.dateTime(start)}</td>
-                    <td className="d">{duration(start, c.ended_at ? new Date(c.ended_at) : now)}</td>
-                    <td>
-                      {term ? (
-                        <span title={t('conn.terminatedAt', { at: fmt.dateTime(term.requested_at) })}>
-                          <span className="hi">{t('conn.terminatedBecause')}</span> {term.reason}
-                        </span>
-                      ) : (
-                        c.reason && <span className="tag">{c.reason}</span>
-                      )}
-                    </td>
-                    {actions && (
-                      <td className="num">
-                        {canMonitor && c.status === 'active' && c.protocol === 'ssh' && !term && (
-                          <Link
-                            className="btn"
-                            to={`/admin/sessions/${c.id}/live`}
-                            aria-label={t('conn.watchFor', { user: c.username, target: `${c.account_username}@${c.asset_name}` })}
-                          >
-                            {t('conn.watch')}
-                          </Link>
-                        )}
-                        {canReplay && c.started_at && (
-                          <Link
-                            className="btn"
-                            to={`/admin/sessions/${c.id}/recordings`}
-                            aria-label={t('conn.recordingsFor', { user: c.username, target: `${c.account_username}@${c.asset_name}` })}
-                          >
-                            {t('conn.recordings')}
-                          </Link>
-                        )}
-                        {canFiles && c.started_at && (
-                          <Link
-                            className="btn"
-                            to={`/admin/sessions/${c.id}/commands`}
-                            aria-label={t('conn.commandsFor', { user: c.username, target: `${c.account_username}@${c.asset_name}` })}
-                          >
-                            {t('conn.commands')}
-                          </Link>
-                        )}
-                        {canFiles && c.started_at && (
-                          <Link
-                            className="btn"
-                            to={`/admin/sessions/${c.id}/transfers`}
-                            aria-label={t('conn.transfersFor', { user: c.username, target: `${c.account_username}@${c.asset_name}` })}
-                          >
-                            {t('conn.transfers')}
-                          </Link>
-                        )}
-                        {canTerminate && isOpen(c) && !term && (
-                          <button
-                            type="button"
-                            className="btn kill"
-                            aria-pressed={ending === c.id}
-                            aria-label={t('conn.terminateFor', { user: c.username, target: `${c.account_username}@${c.asset_name}` })}
-                            onClick={() => { setEnding(ending === c.id ? null : c.id); }}
-                          >
-                            {t('conn.terminate')}
-                          </button>
-                        )}
+                  <Fragment key={c.id}>
+                    <tr className={ending === c.id ? 'cs-on' : undefined}>
+                      <td>{c.username || <span className="f">{c.user_id.slice(0, 8)}</span>}</td>
+                      <td>
+                        <Link to={`/admin/sessions/${c.id}/recordings`}>{c.asset_name}</Link> <span className="f">{c.protocol}</span>
                       </td>
+                      <td>{c.account_username}</td>
+                      <td className="d">{c.client_address || '—'}</td>
+                      <td className="d">{fmt.dateTime(start)}</td>
+                      <td className="num">{duration(start, c.ended_at ? new Date(c.ended_at) : now)}</td>
+                      <td>
+                        <StatusCell c={c} />
+                        {term && (
+                          <div className="f cs-why" title={t('conn.terminatedAt', { at: fmt.dateTime(term.requested_at) })}>
+                            {term.reason}
+                          </div>
+                        )}
+                        {!term && c.reason && <div className="f cs-why">{c.reason}</div>}
+                      </td>
+                      <td>
+                        <span className="cs-acts">
+                          {canMonitor && c.status === 'active' && c.protocol === 'ssh' && !term && (
+                            <Link className="ib" to={`/admin/sessions/${c.id}/live`} title={t('cs.watch')} aria-label={t('conn.watchFor', who)}>
+                              <Icon id="eye" />
+                            </Link>
+                          )}
+                          {canReplay && c.started_at && (
+                            <Link className="ib" to={`/admin/sessions/${c.id}/recordings`} title={t('cs.replay')} aria-label={t('conn.recordingsFor', who)}>
+                              <Icon id="play" />
+                            </Link>
+                          )}
+                          {canFiles && c.started_at && (
+                            <Link className="ib" to={`/admin/sessions/${c.id}/commands`} title={t('cs.commands')} aria-label={t('conn.commandsFor', who)}>
+                              <Icon id="commands" />
+                            </Link>
+                          )}
+                          {canFiles && c.started_at && (
+                            <Link className="ib" to={`/admin/sessions/${c.id}/transfers`} title={t('cs.files')} aria-label={t('conn.transfersFor', who)}>
+                              <Icon id="folder" />
+                            </Link>
+                          )}
+                          {canTerminate && isOpen(c) && !term && (
+                            <button
+                              type="button"
+                              className="ib kill"
+                              aria-pressed={ending === c.id}
+                              title={t('cs.cut')}
+                              aria-label={t('conn.terminateFor', who)}
+                              onClick={() => {
+                                setEnding(ending === c.id ? null : c.id);
+                              }}
+                            >
+                              <Icon id="power" />
+                            </button>
+                          )}
+                        </span>
+                      </td>
+                    </tr>
+                    {canTerminate && ending === c.id && isOpen(c) && !term && (
+                      <tr className="cs-cut">
+                        <td colSpan={8}>
+                          <TerminateForm
+                            org={orgId}
+                            conn={c}
+                            onDone={() => {
+                              setEnding(null);
+                            }}
+                          />
+                        </td>
+                      </tr>
                     )}
-                  </tr>
+                  </Fragment>
                 );
               })}
+              {items.length === 0 && (
+                <tr>
+                  <td className="empty" colSpan={8}>
+                    {t('cs.noMatch')}
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
       )}
-      {canTerminate && target && (
-        <div className="pad">
-          <TerminateForm key={target.id} org={orgId} conn={target} onDone={() => { setEnding(null); }} />
-        </div>
-      )}
-      <div className="keys">
-        <span>{open ? t('conn.refresh') : t('conn.history')}</span>
-        <span className="r">
-          {t('keys.page', { n: cursors.length + 1 })}
-          <button type="button" className="btn" disabled={cursors.length === 0} onClick={() => { setPager({ key, cursors: cursors.slice(0, -1) }); }}>
-            [ {t('keys.prev')}
-          </button>
-          <button type="button" className="btn" disabled={!next} onClick={() => { if (next) setPager({ key, cursors: [...cursors, next] }); }}>
-            {t('keys.next')} ]
-          </button>
-        </span>
-      </div>
+      <Pager
+        page={cursors.length + 1}
+        note={open ? t('conn.refresh') : t('conn.history')}
+        onPrev={cursors.length > 0 ? () => { setPager({ key, cursors: cursors.slice(0, -1) }); } : undefined}
+        onNext={!loading && next ? () => { setPager({ key, cursors: [...cursors, next] }); } : undefined}
+      />
     </>
   );
 }

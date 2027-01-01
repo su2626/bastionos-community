@@ -10,6 +10,7 @@ import { DEMO_VERSION } from './version';
 import * as E from './enterprise';
 import { findOperation, synth, uuid } from './synth';
 import { LANGS, type Lang } from '../lib/i18n';
+import { NO_NODE } from '../lib/inventory';
 
 interface Req {
   method: string;
@@ -44,6 +45,19 @@ function storedPrefs(): Record<string, unknown> {
   }
 }
 
+function deletionRequest(a: { id: string; name: string }, by: { id: string; username: string }, reason: string, erase: boolean, at: number) {
+  return {
+    id: uuid(), asset_id: a.id, asset_name: a.name, requested_by: by.id, requested_by_username: by.username, reason,
+    history: erase ? 'erase' : 'keep', status: 'pending', created_at: D.iso(at), self_approved: false,
+  } as { id: string; asset_id: string; asset_name: string; requested_by: string; requested_by_username: string; reason: string; history: 'keep' | 'erase'; status: string; created_at: string; self_approved: boolean; comment?: string; decided_at?: string; decided_by?: string; decided_by_username?: string };
+}
+
+/** One deletion asked for by an operator, waiting for the administrator. */
+function demoDeletions() {
+  const a = D.assets.find((x) => x.name === 'batch-prod-01');
+  return a ? [deletionRequest(a, D.users[1]!, demoLang() === 'fr' ? 'Remplacé par batch-prod-02' : 'Replaced by batch-prod-02', false, Date.now() - 3 * 3_600_000)] : [];
+}
+
 const state = {
   signedIn: true,
   prefs: { ui_theme: 'amber', terminal_theme: 'bastion', terminal_suggestions: true, ...storedPrefs(), locale: demoLang() } as Record<string, unknown>,
@@ -54,13 +68,35 @@ const state = {
   apiTokens: D.apiTokens(),
   sshKeys: D.sshKeys(),
   reviews: demoReviews(),
+  deletions: demoDeletions(),
   timeSync: { mode: 'servers', sources: ['10.20.0.10', '10.20.0.11'] } as Record<string, unknown>,
   smtp: {
     enabled: true, host: 'smtp.corp.example', port: 587, security: 'starttls', username: 'bastion', has_password: true,
     from_address: 'bastion@corp.example', from_name: 'BastionOS', language: 'fr',
   } as Record<string, unknown>,
+  recordingStorage: {
+    enabled: true, kind: 's3', can_delete: true, updated_at: D.iso(Date.now() - 86_400_000), updated_by: 'admin',
+    s3: { endpoint: 'https://s3.corp.example', region: 'eu-central-1', bucket: 'bastion-recordings', prefix: 'prod', path_style: true, ca_pem: '', access_key: 'BASTIONRECORDINGS' },
+    elsewhere: 128, elsewhere_bytes: 734_003_200, former_copies: 0, move: { state: 'idle', moved: 0, failed: 0 },
+  } as Record<string, unknown>,
   notificationRules: new Map<string, Record<string, unknown>>(),
 };
+
+const textOf = (v: unknown) => (typeof v === 'string' ? v : '');
+
+/** The pending deletion request of an asset (ADR-0165). */
+const pendingDeletion = (asset: string) => state.deletions.find((q) => q.asset_id === asset && q.status === 'pending');
+
+function withPending<A extends { id: string } | undefined>(a: A) {
+  const q = a && pendingDeletion(a.id);
+  return q ? { ...a, pending_deletion: { id: q.id, requested_by_username: q.requested_by_username, requested_at: q.created_at, history: q.history, mine: q.requested_by === D.me.id } } : a;
+}
+
+/** A request as the signed-in administrator sees it: they decide those of others. */
+function deletionView(q: ReturnType<typeof deletionRequest>) {
+  const status = state.assets.find((a) => a.id === q.asset_id)?.status;
+  return { ...q, ...(status ? { asset_status: status } : {}), may_decide: q.status === 'pending' && q.requested_by !== D.me.id, may_erase_history: true };
+}
 
 function page<T>(items: T[], r: Req, match?: (x: T, q: string) => boolean) {
   const q = (r.params.get('q') ?? '').toLowerCase();
@@ -107,7 +143,7 @@ const BINDINGS: { role: string; user_id?: string; group_id?: string }[] = [
 /** The permissions a custom role may hold, in the control plane's order (authz/custom.go). */
 const ASSIGNABLE = [
   'organization:update', 'members:read', 'members:write', 'groups:read', 'groups:write', 'roles:read',
-  'assets:read', 'assets:write', 'accounts:read', 'accounts:write', 'secrets:write', 'secrets:export',
+  'assets:read', 'assets:write', 'assets:disable', 'assets:delete', 'history:erase', 'accounts:read', 'accounts:write', 'secrets:write', 'secrets:export',
   'policies:read', 'policies:write', 'sessions:read', 'sessions:terminate', 'sessions:monitor', 'recordings:read', 'recordings:export',
   'audit:read', 'directories:read', 'identity_providers:read', 'panic:freeze', 'panic:lift',
   'access_requests:read', 'access_requests:configure', 'compliance:read', 'compliance:manage', 'security:read', 'security:manage',
@@ -117,9 +153,9 @@ const ASSIGNABLE = [
 const BUILT_IN: Record<string, string[]> = {
   org_admin: ['organization:read', ...ASSIGNABLE, 'roles:write', 'directories:write', 'identity_providers:write'],
   org_auditor: ['organization:read', 'members:read', 'groups:read', 'roles:read', 'audit:read', 'assets:read', 'accounts:read', 'policies:read', 'sessions:read', 'recordings:read', 'directories:read', 'identity_providers:read', 'access_requests:read', 'compliance:read', 'security:read'],
-  org_operator: ['organization:read', 'assets:read', 'assets:write', 'accounts:read', 'accounts:write', 'secrets:write'],
+  org_operator: ['organization:read', 'assets:read', 'assets:write', 'assets:disable', 'accounts:read', 'accounts:write', 'secrets:write'],
   org_access_manager: ['organization:read', 'members:read', 'groups:read', 'groups:write', 'assets:read', 'accounts:read', 'policies:read', 'policies:write', 'access_requests:read', 'access_requests:configure', 'compliance:read', 'compliance:manage'],
-  org_supervisor: ['organization:read', 'members:read', 'assets:read', 'sessions:read', 'sessions:terminate', 'sessions:monitor', 'recordings:read', 'security:read'],
+  org_supervisor: ['organization:read', 'members:read', 'assets:read', 'assets:delete', 'sessions:read', 'sessions:terminate', 'sessions:monitor', 'recordings:read', 'security:read'],
   org_responder: ['organization:read', 'members:read', 'assets:read', 'panic:freeze', 'security:read', 'security:manage'],
 };
 
@@ -133,6 +169,7 @@ function userOrganizations(user: string) {
 
 const ORG = '[^/]+';
 const routes: [string, RegExp, Handler][] = [
+  ['GET', /^\/system\/updates$/, () => ({ status: 'current', current: DEMO_VERSION, latest: DEMO_VERSION, checked_at: D.iso(Date.now() - 3_600_000) })],
   ['GET', /^\/system\/health$/, () => ({ service: 'controlplane', version: DEMO_VERSION, status: 'ready', checks: { postgres: 'ok', openbao: 'ok', audit: 'ok', ssh_gateway: 'ok' } })],
   ['GET', /^\/auth\/session$/, () => (state.signedIn ? session() : problem(401, 'UNAUTHENTICATED', 'Not signed in'))],
   ['POST', /^\/auth\/login$/, () => {
@@ -206,6 +243,22 @@ const routes: [string, RegExp, Handler][] = [
     return state.smtp;
   }],
   ['POST', /^\/installation\/smtp\/test$/, () => ({ sent: true })],
+  ['GET', /^\/installation\/recording-storage$/, () => state.recordingStorage],
+  ['PUT', /^\/installation\/recording-storage$/, (r) => {
+    const s3 = { ...(r.body.s3 as Record<string, unknown> | undefined) };
+    delete s3.secret_key;
+    state.recordingStorage = { ...state.recordingStorage, kind: r.body.kind, s3: r.body.kind === 's3' ? s3 : undefined, updated_at: D.iso(Date.now()), updated_by: 'admin' };
+    return state.recordingStorage;
+  }],
+  ['POST', /^\/installation\/recording-storage\/test$/, () => ({ ok: true, can_delete: true })],
+  ['POST', /^\/installation\/recording-storage\/move$/, () => {
+    const at = D.iso(Date.now());
+    state.recordingStorage = {
+      ...state.recordingStorage, elsewhere: 0, elsewhere_bytes: 0,
+      move: { state: 'done', started_at: at, ended_at: at, moved: state.recordingStorage.elsewhere, failed: 0 },
+    };
+    return state.recordingStorage;
+  }],
   ['GET', new RegExp(`^/orgs/${ORG}/notification-rules$`), () => ({ smtp_enabled: state.smtp.enabled === true, items: demoRules() })],
   ['PUT', new RegExp(`^/orgs/${ORG}/notification-rules/[a-z_]+$`), (r) => {
     const event = r.path.split('/').pop() ?? '';
@@ -222,6 +275,11 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', /^\/system\/license$/, () => D.license],
   ['GET', /^\/system\/tasks$/, () => demoTasks()],
   ['GET', /^\/panic$/, () => ({ frozen: false, key_holder: true, openbao: { configured: true, seal_allowed: true, reachable: true, sealed: false } })],
+  ['GET', /^\/panic\/quorum$/, () => ({
+    configured: true, armed: true, generation: 1, threshold: 2, configured_at: D.iso(Date.now() - 40 * 86_400_000),
+    holders: [D.me, D.users[2]!, D.users[6]!].map((u) => ({ user_id: u.id, username: u.username, display_name: u.display_name, has_key: true, key_created_at: D.iso(Date.now() - 39 * 86_400_000) })),
+  })],
+  ['GET', /^\/panic\/freezes$/, () => ({ items: [] })],
   ['GET', /^\/platforms$/, () => ({ items: D.platforms })],
   ['GET', /^\/orgs$/, () => ({ items: D.orgs })],
   ['GET', /^\/orgs\/([^/]+)$/, (r) => D.orgs.find((o) => o.id === r.m[1]) ?? D.orgs[1]],
@@ -236,19 +294,81 @@ const routes: [string, RegExp, Handler][] = [
     accounts_privileged: state.accounts.filter((a) => a.privileged).length,
     accounts_without_secret: 0,
   })],
-  ['GET', new RegExp(`^/orgs/${ORG}/nodes$`), () => ({ items: D.nodes })],
+  ['GET', new RegExp(`^/orgs/${ORG}/nodes$`), () => ({ items: D.nodes.map((n) => ({ ...n, assets: state.assets.filter((a) => a.node_id === n.id).length })) })],
+  ['POST', new RegExp(`^/orgs/${ORG}/nodes$`), (r) => {
+    const n = { ...D.nodes[0]!, id: uuid(), name: textOf(r.body.name), ...(r.body.parent_id ? { parent_id: textOf(r.body.parent_id) } : {}) };
+    D.nodes.push(n);
+    return n;
+  }],
+  ['PATCH', new RegExp(`^/orgs/${ORG}/nodes/([^/]+)$`), (r) => {
+    const n = D.nodes.find((x) => x.id === r.m[1]);
+    if (!n) return problem(404, 'NOT_FOUND', 'Not found');
+    if (r.body.name) n.name = textOf(r.body.name);
+    if (r.body.parent_id === NO_NODE) delete n.parent_id;
+    else if (r.body.parent_id) n.parent_id = textOf(r.body.parent_id);
+    return n;
+  }],
+  ['DELETE', new RegExp(`^/orgs/${ORG}/nodes/([^/]+)$`), (r) => {
+    if (state.assets.some((a) => a.node_id === r.m[1]) || D.nodes.some((n) => n.parent_id === r.m[1])) return problem(409, 'NODE_NOT_EMPTY', 'The node is not empty');
+    D.nodes.splice(D.nodes.findIndex((n) => n.id === r.m[1]), 1);
+    return new Response(null, { status: 204 });
+  }],
   ['GET', new RegExp(`^/orgs/${ORG}/asset-tags$`), () => ({ items: [...new Set(state.assets.flatMap((a) => a.tags))].sort().map((tag) => ({ tag, assets: state.assets.filter((a) => a.tags.includes(tag)).length })) })],
   ['GET', new RegExp(`^/orgs/${ORG}/assets$`), (r) => {
     let items = state.assets;
     const platform = r.params.get('platform');
     const node = r.params.get('node_id');
     if (platform) items = items.filter((a) => a.platform === platform);
-    if (node) items = items.filter((a) => a.node_id === node || D.nodes.some((n) => n.id === a.node_id && n.parent_id === node));
+    if (node === NO_NODE) items = items.filter((a) => !a.node_id);
+    else if (node) items = items.filter((a) => a.node_id === node || D.nodes.some((n) => n.id === a.node_id && n.parent_id === node));
     const tags = r.params.getAll('tag');
     if (tags.length) items = items.filter((a) => tags.every((t) => a.tags.includes(t)));
-    return page(items, r, (a, q) => a.name.includes(q) || a.address.includes(q));
+    return page(items.map((a) => withPending(a)), r, (a, q) => a.name.includes(q) || a.address.includes(q));
   }],
-  ['GET', new RegExp(`^/orgs/${ORG}/assets/([^/]+)$`), (r) => state.assets.find((a) => a.id === r.m[1]) ?? problem(404, 'NOT_FOUND', 'Not found')],
+  ['GET', new RegExp(`^/orgs/${ORG}/assets/([^/]+)$`), (r) => withPending(state.assets.find((a) => a.id === r.m[1])) ?? problem(404, 'NOT_FOUND', 'Not found')],
+  ['GET', new RegExp(`^/orgs/${ORG}/assets/([^/]+)/deletion$`), (r) => {
+    const past = state.connections.filter((c) => c.asset_id === r.m[1]);
+    const open = past.filter((c) => c.status === 'active').length;
+    return { sessions: past.length, open_sessions: open, recordings: past.length - open, recording_bytes: (past.length - open) * 412_000, commands: past.length * 9, file_transfers: past.length, rules_changed: 1, rules_deleted: 0, jump_zones: [], may_erase_history: true };
+  }],
+  ['PATCH', new RegExp(`^/orgs/${ORG}/assets/([^/]+)$`), (r) => {
+    if (r.body.node_id === NO_NODE) r.body.node_id = undefined;
+    state.assets = state.assets.map((a) => (a.id === r.m[1] ? { ...a, ...r.body, updated_at: D.iso(Date.now()) } : a));
+    return withPending(state.assets.find((a) => a.id === r.m[1]));
+  }],
+  ['POST', new RegExp(`^/orgs/${ORG}/assets/([^/]+)/deletion-requests$`), (r) => {
+    const a = state.assets.find((x) => x.id === r.m[1]);
+    if (!a) return problem(404, 'NOT_FOUND', 'Not found');
+    if (pendingDeletion(a.id)) return problem(409, 'DELETION_ALREADY_REQUESTED', 'The deletion of this asset is already asked for');
+    const q = deletionRequest(a, D.me, textOf(r.body.reason), r.body.history === 'erase', Date.now());
+    state.deletions.unshift(q);
+    return deletionView(q);
+  }],
+  ['GET', new RegExp(`^/orgs/${ORG}/asset-deletion-requests$`), (r) => {
+    const view = r.params.get('view') ?? 'to_review';
+    const status = r.params.get('status');
+    const items = state.deletions.map(deletionView)
+      .filter((q) => (view === 'to_review' ? q.may_decide : view === 'mine' ? q.requested_by === D.me.id : true))
+      .filter((q) => !status || q.status === status);
+    return { items };
+  }],
+  ['POST', new RegExp(`^/orgs/${ORG}/asset-deletion-requests/([^/]+)/(approve|deny|cancel)$`), (r) => {
+    const q = state.deletions.find((x) => x.id === r.m[1]);
+    if (!q) return problem(404, 'NOT_FOUND', 'Not found');
+    if (q.status !== 'pending') return problem(409, 'REQUEST_DECIDED', 'This deletion request is already decided');
+    if (r.m[2] === 'approve') {
+      if (deletionView(q).asset_status !== 'disabled') return problem(409, 'ASSET_NOT_DISABLED', 'The asset must be disabled first');
+      state.assets = state.assets.filter((a) => a.id !== q.asset_id);
+      state.accounts = state.accounts.filter((a) => a.asset_id !== q.asset_id);
+      if (q.history === 'erase') state.connections = state.connections.filter((c) => c.asset_id !== q.asset_id);
+    }
+    q.status = r.m[2] === 'approve' ? 'approved' : r.m[2] === 'deny' ? 'denied' : 'cancelled';
+    q.comment = textOf(r.body.comment);
+    q.decided_at = D.iso(Date.now());
+    q.decided_by = D.me.id;
+    q.decided_by_username = D.me.username;
+    return deletionView(q);
+  }],
   ['GET', new RegExp(`^/orgs/${ORG}/assets/([^/]+)/accounts$`), (r) => ({ items: state.accounts.filter((a) => a.asset_id === r.m[1]) })],
   ['POST', new RegExp(`^/orgs/${ORG}/assets$`), (r) => {
     const p = D.platforms.find((x) => x.id === r.body.platform) ?? D.platforms[0]!;
@@ -287,7 +407,7 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', new RegExp(`^/orgs/${ORG}/accounts$`), (r) => page(state.accounts, r, (a, q) => a.username.toLowerCase().includes(q) || a.asset_name.includes(q))],
   ['GET', new RegExp(`^/orgs/${ORG}/accounts/([^/]+)$`), (r) => state.accounts.find((a) => a.id === r.m[1]) ?? problem(404, 'NOT_FOUND', 'Not found')],
   ['GET', new RegExp(`^/orgs/${ORG}/my-access$`), (r) => {
-    const all = D.myAccessItems();
+    const all = D.myAccessItems().filter((a) => state.assets.some((x) => x.id === a.id && x.status === 'active')).map((a) => withPending(a));
     const q = (r.params.get('q') ?? '').toLowerCase();
     const items = q ? all.filter((a) => a.name.includes(q) || a.address.includes(q)) : all;
     const platforms: Record<string, number> = {};
@@ -339,7 +459,7 @@ const routes: [string, RegExp, Handler][] = [
     if (c) state.connections[i] = { ...c, status: 'closed', ended_at: D.iso(Date.now()), termination: { requested_at: D.iso(Date.now()), requested_by: D.me.id, reason: typeof r.body.reason === 'string' ? r.body.reason : '' } } as typeof c;
     return state.connections[i] ? D.publicConnection(state.connections[i]) : problem(404, 'NOT_FOUND', 'Not found');
   }],
-  ['GET', new RegExp(`^/orgs/${ORG}/connection-activity$`), () => D.activity()],
+  ['GET', new RegExp(`^/orgs/${ORG}/connection-activity$`), (r) => D.activity(Number(r.params.get('days')) || 7)],
   ['GET', new RegExp(`^/orgs/${ORG}/connections/([^/]+)/commands$`), (r) => ({ items: D.commands.filter((c) => c.connection_id === r.m[1]) })],
   ['GET', new RegExp(`^/orgs/${ORG}/commands$`), (r) => {
     const q = (r.params.get('q') ?? r.params.get('command') ?? '').toLowerCase();
@@ -445,6 +565,15 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', /^\/users$/, (r) => page(D.users, r, (u, q) => u.username.includes(q) || u.display_name.toLowerCase().includes(q))],
   ['GET', /^\/users\/([^/]+)$/, (r) => D.users.find((u) => u.id === r.m[1]) ?? problem(404, 'NOT_FOUND', 'Not found')],
   ['GET', /^\/users\/([^/]+)\/organizations$/, (r) => ({ items: userOrganizations(r.m[1] ?? '') })],
+  ['GET', new RegExp(`^/orgs/${ORG}/supervision-links$`), (r) => page(D.supervisionLinks, r, (l, q) => `${l.supervisor.name ?? ''} ${l.target.name ?? ''}`.includes(q))],
+  ['GET', new RegExp(`^/orgs/${ORG}/supervision-scope$`), (r) => {
+    // Whoever oversees the organization, a group or a person, one level down.
+    const links = D.supervisionLinks.filter((l) => l.supervisor.id === r.params.get('user_id')).map((l) => l.target);
+    const all = links.some((t) => t.kind === 'organization');
+    const seen = new Set(links.flatMap((t) => (t.kind === 'group' ? (D.groupMembers[t.id ?? ''] ?? []) : [t.id])));
+    const items = D.users.filter((u) => (all || seen.has(u.id)) && u.username.includes(r.params.get('q') ?? ''));
+    return { all, total: items.length, items };
+  }],
   ['GET', new RegExp(`^/orgs/${ORG}/groups$`), (r) => page(D.groups, r, (g, q) => g.name.includes(q))],
   ['GET', new RegExp(`^/orgs/${ORG}/groups/([^/]+)$`), (r) => D.groups.find((g) => g.id === r.m[1]) ?? problem(404, 'NOT_FOUND', 'Not found')],
   ['GET', new RegExp(`^/orgs/${ORG}/groups/([^/]+)/members$`), (r) => ({ items: (D.groupMembers[r.m[1] ?? ''] ?? []).map((user_id) => ({ user_id, source: 'manual', created_at: D.iso(Date.now() - 60 * 86_400_000) })) })],
@@ -532,8 +661,11 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', new RegExp(`^/orgs/${ORG}/identity-providers$`), () => ({ items: [E.identityProvider] })],
   ['GET', new RegExp(`^/orgs/${ORG}/identity-providers/([^/]+)$`), () => E.identityProvider],
   ['GET', new RegExp(`^/orgs/${ORG}/zones$`), () => ({ items: [E.zone] })],
+  ['GET', new RegExp(`^/orgs/${ORG}/zones/([^/]+)$`), () => E.zone],
   ['GET', new RegExp(`^/orgs/${ORG}/connectors$`), () => ({ items: [E.connector] })],
+  ['GET', new RegExp(`^/orgs/${ORG}/connectors/([^/]+)$`), () => E.connector],
   ['GET', new RegExp(`^/orgs/${ORG}/relays$`), () => ({ items: [E.relay] })],
+  ['GET', new RegExp(`^/orgs/${ORG}/relays/([^/]+)$`), () => E.relay],
 ];
 
 /** Schema-based answer for a route without fixture; null when unknown. */
@@ -687,6 +819,7 @@ function demoTasks() {
       run('usage_report', 86400, 30000, 1, 14),
       run('audit_retention', 86400, 30000, 0, 14),
       { name: 'recording_retention', every_seconds: 86400, ran: false, late: false, runs: 0, failures: 0 },
+      run('asset_history_erasure', 60, 12, 0, 20160),
     ],
   };
 }

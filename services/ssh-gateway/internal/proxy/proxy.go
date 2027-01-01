@@ -60,6 +60,8 @@ type Server struct {
 	// when the gateway drains (ADR-0059). The service wraps the other
 	// listeners with it.
 	Gate *drain.Gate
+	// files are the open file browsers, for copies between two targets.
+	files fileLinks
 	// DialTimeout bounds the connection to a target (default 10s).
 	DialTimeout time.Duration
 	// TelnetSignIn bounds the sign-in on a Telnet target (30 s by
@@ -128,6 +130,7 @@ const (
 	msgNoSecret         = "This account has no credential configured. Ask an administrator."
 	msgUnavailable      = "BastionOS is temporarily unavailable. Retry later."
 	msgSSOFirst         = "Sign in to the BastionOS web console with single sign-on, then retry."
+	msgPasswordExpired  = "Your password has to be changed in your organization's directory (on a Windows session, for example), then retry."
 	msgEnroll           = "Set up your authenticator app in the BastionOS web console first."
 	msgApprovalWait     = "A reviewer must confirm this sign-in. Waiting..."
 	msgApprovalExpired  = "Nobody confirmed this sign-in in time."
@@ -386,6 +389,8 @@ func (c *conn) refuse(challenge ssh.KeyboardInteractiveChallenge, step string, e
 		msg = msgEnroll
 	case "SSO_REQUIRED":
 		msg = msgSSOFirst
+	case "PASSWORD_EXPIRED":
+		msg = msgPasswordExpired
 	case "ACCESS_DENIED":
 		msg = msgDenied
 		if AssetFrozen(err) {

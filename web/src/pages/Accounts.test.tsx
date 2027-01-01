@@ -200,7 +200,7 @@ describe('accounts', () => {
     expect(calls.some((c) => c.method === 'PUT' && c.path.endsWith('/secret'))).toBe(false);
   });
 
-  it('lists every account with where its secret comes from, in the classic layout', async () => {
+  it('lists every account with where its secret comes from', async () => {
     server('classic');
     renderApp('/admin/accounts');
     const table = await screen.findByRole('table');
@@ -211,6 +211,5 @@ describe('accounts', () => {
       expect.stringContaining('propre'),
       expect.stringContaining('aucun'),
     ]);
-    expect(screen.getByRole('navigation', { name: 'fil d’Ariane' })).toHaveTextContent('Comptes');
   });
 });

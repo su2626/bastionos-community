@@ -9,8 +9,8 @@ import { useSession } from './session';
 
 /*
  * What waits on the caller, counted for the menu: commands held at a
- * terminal, connections to an asset or to BastionOS to confirm, access
- * requests to approve and access reviews with decisions left. Each count
+ * terminal, connections to an asset or to BastionOS to confirm, asset
+ * deletions to approve, access requests to approve and access reviews with decisions left. Each count
  * reads one page of 50 under the key of its own list, so a decision taken
  * anywhere refreshes it; past 50 the menu shows 50+.
  */
@@ -47,6 +47,7 @@ export function useApprovalCount(): ApprovalCount {
     useWaiting<Schemas['CommandReviewPage']>(['command-reviews', id], `/orgs/${id}/command-reviews${query({ view: 'to_review', limit: PAGE })}`, id !== ''),
     useWaiting<Schemas['ConnectionReviewPage']>(['connection-reviews', id], `/orgs/${id}/connection-reviews${query({ view: 'to_review', limit: PAGE })}`, id !== ''),
     useWaiting<Schemas['SignInReviewPage']>(['sign-in-reviews'], `/sign-in-reviews${query({ view: 'to_review', limit: PAGE })}`, true),
+    useWaiting<Schemas['AssetDeletionRequestPage']>(['asset-deletion-requests', id], `/orgs/${id}/asset-deletion-requests${query({ view: 'to_review', limit: PAGE })}`, id !== ''),
     useWaiting<Schemas['AccessRequestPage']>(['access-requests', id], `/orgs/${id}/access-requests${query({ view: 'to_approve', limit: PAGE })}`, id !== '' && workflow),
   ];
   const reviews = useMyReviews(id, recert).data;

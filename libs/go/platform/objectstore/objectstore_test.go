@@ -7,12 +7,16 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
@@ -125,6 +129,7 @@ func TestStore(t *testing.T) {
 	if _, _, err := s.Get(ctx, "a/b.rec"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("deleted: %v", err)
 	}
+	testErase(t, s)
 	// Wrong credentials are refused.
 	bad := *c
 	bad.SecretKey = "wrong"
@@ -158,6 +163,136 @@ func TestLocked(t *testing.T) {
 			err := locked(&tc.head, now)
 			if errors.Is(err, ErrLocked) != tc.locked {
 				t.Fatalf("locked: %v", err)
+			}
+		})
+	}
+}
+
+// testErase erases an object, first from a bucket without versions, then
+// once it keeps them.
+func testErase(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := t.Context()
+	put := func(key, body string) {
+		t.Helper()
+		if err := s.Put(ctx, key, strings.NewReader(body), int64(len(body)), "application/octet-stream"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	versions := func(key string) int {
+		t.Helper()
+		out, err := s.s3.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: aws.String(s.bucket), Prefix: aws.String(s.key(key))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(out.Versions) + len(out.DeleteMarkers)
+	}
+	put("e/1.rec", "one")
+	for range 2 {
+		if err := s.Erase(ctx, "e/1.rec"); err != nil {
+			t.Fatalf("without versions: %v", err)
+		}
+	}
+	if _, _, err := s.Get(ctx, "e/1.rec"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("erased: %v", err)
+	}
+
+	// The same bucket: each takes several of the test store's volumes.
+	versioning := func(status types.BucketVersioningStatus) {
+		t.Helper()
+		if _, err := s.s3.PutBucketVersioning(ctx, &s3.PutBucketVersioningInput{Bucket: aws.String(s.bucket),
+			VersioningConfiguration: &types.VersioningConfiguration{Status: status}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	versioning(types.BucketVersioningStatusEnabled)
+	defer versioning(types.BucketVersioningStatusSuspended)
+	// Written twice and already deleted, as by a retention: only a marker
+	// shows, the versions are still there.
+	put("e/1.rec", "one")
+	put("e/1.rec", "two")
+	put("e/1.rec.other", "kept")
+	if err := s.Delete(ctx, "e/1.rec"); err != nil {
+		t.Fatal(err)
+	}
+	if n := versions("e/1.rec"); n != 4 {
+		t.Fatalf("%d versions before", n)
+	}
+	for range 2 {
+		if err := s.Erase(ctx, "e/1.rec"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := versions("e/1.rec"); n != 1 {
+		t.Fatalf("%d versions left, want the other object's", n)
+	}
+	if err := s.Erase(ctx, "e/1.rec.other"); err != nil || versions("e/") != 0 {
+		t.Fatalf("other object: %v", err)
+	}
+}
+
+// fakeS3 answers as an S3 endpoint holding one object, k.
+type fakeS3 struct {
+	list    string            // the listing, or an error code
+	heads   map[string]string // version ("" for the current one) to "<header>: <value>", or 404
+	deleted []string
+}
+
+func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	switch {
+	case q.Has("versions") && !strings.HasPrefix(f.list, "<"):
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, "<Error><Code>"+f.list+"</Code></Error>")
+	case q.Has("versions") && q.Get("key-marker") == "":
+		_, _ = io.WriteString(w, "<ListVersionsResult><IsTruncated>true</IsTruncated><NextKeyMarker>k</NextKeyMarker>"+
+			"<NextVersionIdMarker>m</NextVersionIdMarker><DeleteMarker><Key>k</Key><VersionId>m</VersionId></DeleteMarker></ListVersionsResult>")
+	case q.Has("versions"):
+		_, _ = io.WriteString(w, f.list)
+	case r.Method == http.MethodHead:
+		h, ok := f.heads[q.Get("versionId")]
+		if name, value, set := strings.Cut(h, ": "); set {
+			w.Header().Set(name, value)
+		}
+		if !ok || h == "x-amz-delete-marker: true" {
+			w.WriteHeader(http.StatusNotFound)
+		}
+	case r.Method == http.MethodDelete:
+		f.deleted = append(f.deleted, q.Get("versionId"))
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// What a real store cannot be put into easily: locks on one version, and
+// a listing that is refused.
+func TestEraseVersions(t *testing.T) {
+	const listed = `<ListVersionsResult><Version><Key>k</Key><VersionId>2</VersionId></Version>` +
+		`<Version><Key>k</Key><VersionId>1</VersionId></Version><Version><Key>k2</Key><VersionId>9</VersionId></Version></ListVersionsResult>`
+	for name, tc := range map[string]struct {
+		s3      fakeS3
+		want    error
+		deleted []string
+	}{
+		"all go, the marker last": {s3: fakeS3{list: listed, heads: map[string]string{"1": "", "2": ""}}, deleted: []string{"2", "1", "m"}},
+		"an older version is held": {s3: fakeS3{list: listed, heads: map[string]string{"1": "x-amz-object-lock-legal-hold: ON", "2": ""}},
+			want: ErrLocked},
+		"no listing, no versions":       {s3: fakeS3{list: "NotImplemented", heads: map[string]string{"": ""}}, deleted: []string{""}},
+		"no listing, nothing stored":    {s3: fakeS3{list: "AccessDenied"}},
+		"no listing, versions":          {s3: fakeS3{list: "AccessDenied", heads: map[string]string{"": "x-amz-version-id: 2"}}, want: ErrVersionsHidden},
+		"no listing, versions, deleted": {s3: fakeS3{list: "AccessDenied", heads: map[string]string{"": "x-amz-delete-marker: true"}}, want: ErrVersionsHidden},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(&tc.s3)
+			defer srv.Close()
+			s, err := New(&Config{Endpoint: srv.URL, Region: "us-east-1", Bucket: "b", PathStyle: true, AccessKey: "a", SecretKey: "s"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Erase(t.Context(), "k"); !errors.Is(err, tc.want) {
+				t.Fatalf("erase: %v", err)
+			}
+			if !slices.Equal(tc.s3.deleted, tc.deleted) {
+				t.Fatalf("deleted %q", tc.s3.deleted)
 			}
 		})
 	}

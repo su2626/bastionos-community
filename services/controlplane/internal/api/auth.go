@@ -385,6 +385,9 @@ func (s *Server) Login(ctx context.Context, req apigen.LoginRequestObject) (apig
 	}
 	cookie, p, err := s.Auth.Login(ctx, req.Body.Username, password, clientFrom(ctx))
 	switch {
+	case errors.Is(err, auth.ErrPasswordExpired):
+		return apigen.Login401ApplicationProblemPlusJSONResponse{UnauthorizedApplicationProblemPlusJSONResponse: apigen.UnauthorizedApplicationProblemPlusJSONResponse(
+			newProblem(http.StatusUnauthorized, "PASSWORD_EXPIRED", "Password to be changed", "Change your password in your organization's directory, then sign in again."))}, nil
 	case errors.Is(err, auth.ErrInvalidCredentials):
 		return apigen.Login401ApplicationProblemPlusJSONResponse{UnauthorizedApplicationProblemPlusJSONResponse: apigen.UnauthorizedApplicationProblemPlusJSONResponse(
 			newProblem(http.StatusUnauthorized, "INVALID_CREDENTIALS", "Invalid credentials", ""))}, nil

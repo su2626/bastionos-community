@@ -18,7 +18,7 @@ const provider = (over: Record<string, unknown> = {}) => ({
   issuer: 'https://idp.corp.example',
   client_id: 'bastion',
   has_client_secret: true,
-  scopes: 'openid profile email',
+  scopes: 'openid profile email offline_access',
   username_claim: 'preferred_username',
   display_name_claim: 'name',
   email_claim: 'email',
@@ -121,7 +121,7 @@ describe('single sign-on helpers', () => {
     expect(createBody(fields)).toEqual({
       name: 'Corp', issuer: 'https://idp.corp.example', client_id: 'bastion', username_claim: 'upn', groups_claim: '', create_users: false, mfa: 'local', show_on_login: true, through_relays: true,
     });
-    expect(updateBody(fields)).toMatchObject({ through_relays: true, scopes: 'openid profile email', username_claim: 'upn', display_name_claim: 'name', email_claim: 'email' });
+    expect(updateBody(fields)).toMatchObject({ through_relays: true, scopes: 'openid profile email offline_access', username_claim: 'upn', display_name_claim: 'name', email_claim: 'email' });
   });
   it('sends a SAML provider its metadata and claims, never an issuer, client ID or scopes', () => {
     const saml: Fields = { ...fields, protocol: 'saml', idp_metadata: ` ${METADATA} `, username_claim: '' };
@@ -244,7 +244,7 @@ describe('identity providers', () => {
     await waitFor(() => {
       expect(calls.some((c) => c.method === 'GET' && c.path.endsWith('/group-mappings'))).toBe(true);
     });
-    expect(await screen.findByText('Groupes')).toBeInTheDocument();
+    expect((await screen.findAllByText('Groupes')).length).toBeGreaterThan(0);
     expect(screen.queryByRole('form', { name: 'ajouter' })).not.toBeInTheDocument();
     expect(screen.queryByRole('textbox', { name: 'Valeur reçue' })).not.toBeInTheDocument();
     expect(calls.some((c) => c.method === 'PUT')).toBe(false);
@@ -281,6 +281,15 @@ describe('login page', () => {
     expect(link).toHaveAttribute('href', '/api/v1/auth/sso/p-corp/start?return_to=%2F');
     expect(screen.getByText(/La connexion par le fournisseur d’identité a échoué/)).toBeInTheDocument();
     expect(screen.getByLabelText('identifiant')).toBeInTheDocument();
+  });
+
+  it('says why BastionOS refuses someone the provider signed in', async () => {
+    fakeServer([
+      on('GET', '/auth/session', () => unauthorized),
+      on('GET', '/auth/sso/providers', () => ({ status: 200, body: { items: [{ id: 'p-corp', name: 'Corp' }] } })),
+    ]);
+    renderApp('/login?sso_error=SSO_USERNAME_TAKEN');
+    expect(await screen.findByText(/porte déjà cet identifiant/)).toBeInTheDocument();
   });
 
   it('shows nothing more while single sign-on is off', async () => {

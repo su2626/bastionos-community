@@ -256,3 +256,35 @@ func TestAdminSetPasswordInstallationOrganization(t *testing.T) {
 		}
 	})
 }
+
+// The break-glass usage must print the name the binary was actually invoked
+// under, so an operator can copy it as is. The container images install every
+// service as "service"; a local Makefile build names it "controlplane".
+func TestAdminUsageProgramName(t *testing.T) {
+	saved := os.Args
+	t.Cleanup(func() { os.Args = saved })
+
+	// In a deployment container the binary is "service".
+	os.Args = []string{"/usr/local/bin/service", "admin"}
+	usage := adminUsage()
+	if !strings.Contains(usage, "service admin panic lift --reason TEXT") {
+		t.Errorf("usage should name the invoked binary:\n%s", usage)
+	}
+	if strings.Contains(usage, "controlplane admin") {
+		t.Errorf("usage still hard-codes controlplane:\n%s", usage)
+	}
+
+	// A local build invoked by its service name.
+	os.Args = []string{"controlplane", "admin"}
+	if usage := adminUsage(); !strings.Contains(usage, "controlplane admin panic status") {
+		t.Errorf("usage should follow the invoked name:\n%s", usage)
+	}
+
+	// A degenerate argv falls back to a runnable name, never empty.
+	for _, argv := range [][]string{{}, {""}, {"."}, {"/"}} {
+		os.Args = argv
+		if usage := adminUsage(); !strings.Contains(usage, "service admin panic status") {
+			t.Errorf("argv %q should fall back to service:\n%s", argv, usage)
+		}
+	}
+}

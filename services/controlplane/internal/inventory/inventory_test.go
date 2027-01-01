@@ -157,7 +157,21 @@ func TestInventory(t *testing.T) {
 	if list, _, err := s.ListAssets(ctx, acme.ID, AssetFilter{Node: sub.ID}, iam.Page{}); err != nil || len(list) != 1 || list[0].ID != inSub.ID {
 		t.Errorf("by sub-node %v %v", list, err)
 	}
-	if err := s.DeleteAsset(ctx, nil, acme.ID, inSub.ID); err != nil {
+	// Without a node: only what is filed nowhere.
+	if list, _, err := s.ListAssets(ctx, acme.ID, AssetFilter{Unfiled: true}, iam.Page{}); err != nil || len(list) != 1 || list[0].ID != win.ID {
+		t.Errorf("in no node %v %v", list, err)
+	}
+	// Each node counts its own assets, not those below it.
+	counted, _, err := s.ListNodes(ctx, acme.ID, iam.Page{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range counted {
+		if (n.ID == web.ID || n.ID == sub.ID) && n.Assets != 1 {
+			t.Errorf("node %s counts %d assets, want 1", n.Name, n.Assets)
+		}
+	}
+	if err := deleteAsset(t, db, s, ctx, nil, acme.ID, inSub.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	if list, _, _ := s.ListAssets(ctx, beta.ID, AssetFilter{}, iam.Page{}); len(list) != 0 {

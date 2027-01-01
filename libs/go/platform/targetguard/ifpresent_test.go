@@ -104,3 +104,28 @@ func TestSetupIfPresent(t *testing.T) {
 		t.Errorf("Check(compliance-center) = %v, want a refusal", err)
 	}
 }
+
+// What a gateway learns while it runs (the recordings' storage chosen in
+// the console, ADR-0166) is refused by name and by address, replaced by the
+// next answer, and holds nothing back.
+func TestSetLearned(t *testing.T) {
+	g := &Guard{}
+	g.Lookup = func(_ context.Context, host string) ([]netip.Addr, error) {
+		if host == "s3.corp.example." {
+			return []netip.Addr{netip.MustParseAddr("10.9.9.9")}, nil
+		}
+		return nil, &net.DNSError{Err: "server misbehaving", Name: host, IsTemporary: true}
+	}
+	refused := func(ip string) bool {
+		g.resolve()
+		return errors.Is(g.CheckIP(netip.MustParseAddr(ip)), ErrDenied)
+	}
+	g.SetLearned("the storage", "https://S3.corp.example:9000", "https://10.8.8.8", "https://silent.example")
+	if !refused("10.9.9.9") || !refused("10.8.8.8") || refused("10.1.2.3") || !errors.Is(g.Check("s3.corp.example."), ErrDenied) {
+		t.Error("the storage is not refused, or another target is")
+	}
+	g.SetLearned("the storage", "")
+	if refused("10.9.9.9") || refused("10.8.8.8") || g.Check("s3.corp.example") != nil {
+		t.Error("a former storage is still refused")
+	}
+}

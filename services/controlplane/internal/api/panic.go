@@ -175,7 +175,7 @@ func panicError(err error) *panicProblem {
 	case errors.As(err, &seeds):
 		p = sealRefused(seedsRefusal(seeds.N))
 	case errors.Is(err, panicmode.ErrSealNotAllowed):
-		p = sealRefused("Allow it in the installation settings first, for an OpenBao dedicated to BastionOS.")
+		p = sealRefused("Allow it in the installation settings first.")
 	case errors.Is(err, panicmode.ErrInvalidSettings):
 		p = panicProblem(newProblem(http.StatusBadRequest, "VALIDATION_FAILED", "Invalid settings",
 			"The loss limit is 0 (never) or 30 to 86400 seconds."))

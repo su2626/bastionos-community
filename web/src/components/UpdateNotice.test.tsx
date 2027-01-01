@@ -40,20 +40,13 @@ afterEach(() => {
 });
 
 describe('a newer release (ADR-0107)', () => {
-  it('is in the amber top bar and the License page gives the command', async () => {
+  it('is in the top bar and the License page gives the command', async () => {
     server(admin, available);
     renderApp('/admin/license');
     const chip = await screen.findByRole('link', { name: /1\.2\.0 disponible/ });
     expect(chip).toHaveAttribute('href', '/admin/license#version');
     expect(await screen.findByText('bastionos upgrade 1.2.0')).toBeInTheDocument();
     expect(screen.getByText('BastionOS 1.2.0 est disponible')).toBeInTheDocument();
-  });
-
-  it('is in the classic top bar too', async () => {
-    server(admin, available, 'classic');
-    renderApp('/admin/license');
-    const chip = await screen.findByRole('link', { name: /1\.2\.0 disponible/ });
-    expect(chip).toHaveClass('cupd');
   });
 
   it('says nothing in the top bar when up to date, and says the check is off', async () => {

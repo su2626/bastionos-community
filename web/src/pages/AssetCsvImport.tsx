@@ -22,6 +22,7 @@ function codeKey(code: string): Key {
     INVALID_STATUS: 'csv.err.status',
     DUPLICATE_NAME: 'csv.err.duplicate',
     ZONE_NOT_ALLOWED: 'csv.err.zoneJump',
+    STATUS_NOT_ALLOWED: 'csv.err.statusRight',
     EDITION_REQUIRED: 'hv.res.edition',
     ASSET_NAME_TAKEN: 'hv.res.nameTaken',
     ASSET_LIMIT_REACHED: 'hv.res.limit',

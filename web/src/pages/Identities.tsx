@@ -4,6 +4,9 @@
 import { useRef, useState, type SyntheticEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { Combo } from '../components/Combo';
+import { IconBtn } from '../components/Icon';
+import { Info } from '../components/Info';
+import { Choice, Panel, PanelFoot, Part } from '../components/Panel';
 import { DeleteButton, ErrorLine, Loading, StatusLabel } from '../components/ui';
 import {
   groupsOf,
@@ -119,20 +122,25 @@ function NewUser({ org, system, canGrant, onDone }: { org: string; system: boole
         <input id="nu-name" className="box" maxLength={200} value={name} placeholder={username} onChange={(e) => { setName(e.target.value); }} />
         <label htmlFor="nu-email" className="d">{t('idn.email')}</label>
         <input id="nu-email" className="box" type="email" maxLength={320} value={email} onChange={(e) => { setEmail(e.target.value); }} />
-        <label htmlFor="nu-password" className="d">{t('idn.password')}</label>
+        <span className="d">
+          <label htmlFor="nu-password">{t('idn.password')}</label> <Info text={t('idn.passwordHint')} />
+        </span>
         <input id="nu-password" className="box" type="password" autoComplete="new-password" minLength={12} maxLength={256} value={password} onChange={(e) => { setPassword(e.target.value); }} />
-        <span />
-        <span className="f">{t('idn.passwordHint')}</span>
         {canGrant && (
           <>
             <span className="d" id="nu-role">{t('role.role')}</span>
             <div className="roles" role="radiogroup" aria-labelledby="nu-role">
               {[undefined, ...refs].map((r) => (
-                <label key={r?.key ?? 'none'} className="role-row">
-                  <input type="radio" name="nu-role" value={r?.key ?? ''} checked={role === (r?.key ?? '')} onChange={() => { setRole(r?.key ?? ''); }} />
-                  <b>{r ? refName(t, r, system) : t('role.none')}</b>
-                  <span className="f">{r ? refHint(t, r, system) : t('role.none.hint')}</span>
-                </label>
+                <Choice
+                  key={r?.key ?? 'none'}
+                  type="radio"
+                  group="nu-role"
+                  value={r?.key ?? ''}
+                  checked={role === (r?.key ?? '')}
+                  onChange={() => { setRole(r?.key ?? ''); }}
+                  name={r ? refName(t, r, system) : t('role.none')}
+                  info={r ? refHint(t, r, system) : t('role.none.hint')}
+                />
               ))}
             </div>
           </>
@@ -164,28 +172,23 @@ function NewUser({ org, system, canGrant, onDone }: { org: string; system: boole
   );
 }
 
-function PasswordForm({ org, user, self }: { org: string; user: User; self: boolean }) {
+function PasswordForm({ org, user }: { org: string; user: User }) {
   const t = useT();
   const set = useSetPassword(org);
   const [password, setPassword] = useState('');
   return (
     <form
-      className="form"
+      className="inline-form"
       aria-label={t('idn.setPassword')}
       onSubmit={(e) => {
         e.preventDefault();
         set.mutate({ user: user.id, password }, { onSuccess: () => { setPassword(''); } });
       }}
     >
-      <label htmlFor="pw-new" className="d">{t('idn.newPassword')}</label>
-      <input id="pw-new" className="box" type="password" autoComplete="new-password" required minLength={12} maxLength={256} value={password} onChange={(e) => { setPassword(e.target.value); set.reset(); }} />
-      <span />
-      <span className="f">{self ? t('idn.passwordSelf') : t('idn.passwordEffect')}</span>
+      <input className="box" aria-label={t('idn.newPassword')} placeholder={t('idn.newPassword')} type="password" autoComplete="new-password" required minLength={12} maxLength={256} value={password} onChange={(e) => { setPassword(e.target.value); set.reset(); }} />
+      <button className="btn" type="submit" disabled={set.isPending || password === ''}>{t('idn.setPassword')}</button>
       {set.isError && <div className="full"><ErrorLine error={set.error} /></div>}
       {set.isSuccess && <p className="full go" role="status">{t('idn.passwordSet')}</p>}
-      <div className="full actions">
-        <button className="btn pri" type="submit" disabled={set.isPending || password === ''}>{t('idn.setPassword')}</button>
-      </div>
     </form>
   );
 }
@@ -259,26 +262,24 @@ function UserRoles({
   return (
     <div className="roles" role="group" aria-label={t('role.roles')}>
       {external && <p className="f">{t('idn.externalRoles')}</p>}
-      {!external && held.length === 0 && <p className="f">{t('role.noneHeld')}</p>}
+      {!external && !canWrite && held.length === 0 && <p className="f">{t('role.noneHeld')}</p>}
       {!external && roleRefs(customs).map((ref) => {
         const h = held.find((x) => x.ref.key === ref.key);
         if (!canWrite && !h) return null;
         return (
-          <label key={ref.key} className="role-row">
-            <input
-              type="checkbox"
-              checked={h?.direct !== undefined}
-              disabled={!canWrite || busy}
-              onChange={(e) => {
-                if (e.target.checked) bind.mutate({ ...refBody(ref), user_id: user });
-                else if (h?.direct) unbind.mutate(h.direct.id);
-              }}
-            />
-            <b>{refName(t, ref, system)}</b>
-            <span className="f">
-              {h && h.via.length > 0 ? t('role.via', { groups: h.via.map((g) => g.name).join(', ') }) : refHint(t, ref, system)}
-            </span>
-          </label>
+          <Choice
+            key={ref.key}
+            type="checkbox"
+            checked={h?.direct !== undefined}
+            disabled={!canWrite || busy}
+            onChange={(e) => {
+              if (e.target.checked) bind.mutate({ ...refBody(ref), user_id: user });
+              else if (h?.direct) unbind.mutate(h.direct.id);
+            }}
+            name={refName(t, ref, system)}
+            note={h && h.via.length > 0 ? t('role.via', { groups: h.via.map((g) => g.name).join(', ') }) : undefined}
+            info={refHint(t, ref, system)}
+          />
         );
       })}
       {error && <ErrorLine error={error} />}
@@ -309,24 +310,23 @@ function GroupRoles({
   const error = bind.error ?? unbind.error;
   return (
     <div className="roles" role="group" aria-label={t('role.roles')}>
-      {bindings.length === 0 && <p className="f">{t('role.groupNone')}</p>}
+      {!canWrite && bindings.length === 0 && <p className="f">{t('role.groupNone')}</p>}
       {roleRefs(customs).map((ref) => {
         const b = bindings.find((x) => bindingKey(x) === ref.key);
         if (!canWrite && !b) return null;
         return (
-          <label key={ref.key} className="role-row">
-            <input
-              type="checkbox"
-              checked={b !== undefined}
-              disabled={!canWrite || busy}
-              onChange={(e) => {
-                if (e.target.checked) bind.mutate({ ...refBody(ref), group_id: group });
-                else if (b) unbind.mutate(b.id);
-              }}
-            />
-            <b>{refName(t, ref, system)}</b>
-            <span className="f">{refHint(t, ref, system)}</span>
-          </label>
+          <Choice
+            key={ref.key}
+            type="checkbox"
+            checked={b !== undefined}
+            disabled={!canWrite || busy}
+            onChange={(e) => {
+              if (e.target.checked) bind.mutate({ ...refBody(ref), group_id: group });
+              else if (b) unbind.mutate(b.id);
+            }}
+            name={refName(t, ref, system)}
+            info={refHint(t, ref, system)}
+          />
         );
       })}
       {error && <ErrorLine error={error} />}
@@ -377,87 +377,73 @@ function UserPanel({ user, groups, byGroup, bindings }: { user: User; groups: Gr
   const customs = useCustomRoles(p.org, p.rolesRead).data?.items ?? [];
   const [, setParams] = useSearchParams();
   const external = user.external === true;
+  const editsExternal = !p.system && p.membersWrite && p.rolesWrite;
+  const close = () => { setParams({}, { replace: true }); };
   return (
-    <section className="pn idn-panel" aria-label={user.username}>
-      <div className="sec">
-        <b>{user.display_name}</b>
-        <span className="d">{user.username}</span>
-        <span className="r">
-          <button type="button" className="btn" onClick={() => { setParams({}, { replace: true }); }} aria-label={t('common.close')}>×</button>
-        </span>
-      </div>
-      <div className="kv">
-        <span className="d">{t('idn.state')}</span>
-        <span><StatusLabel status={user.status} /></span>
-        <span className="d">{t('idn.email')}</span>
-        <span>{user.email ?? '—'}</span>
-        <span className="d">{t('idn.created')}</span>
-        <span>{fmt.dateTime(user.created_at)}</span>
-        {!p.system && (
-          <>
-            <span className="d">{t('idn.access')}</span>
-            <span className={external ? 'hi' : undefined}>{t(external ? 'idn.external' : 'idn.internal')}</span>
-          </>
-        )}
-      </div>
-      {!p.system && p.membersWrite && p.rolesWrite && (
-        <div className="roles pad-top">
-          <label className="role-row">
-            <input
-              type="checkbox"
-              checked={external}
-              disabled={setExternal.isPending}
-              onChange={(e) => { setExternal.mutate({ user: user.id, external: e.target.checked }); }}
-            />
-            <b>{t('idn.externalSet')}</b>
-            <span className="f">{t('idn.externalHint')}</span>
-          </label>
-          {setExternal.isError && <ErrorLine error={setExternal.error} />}
+    <Panel label={user.username} title={user.display_name} sub={user.username} state={<StatusLabel status={user.status} />} onClose={close}>
+      <Part>
+        <div className="kv">
+          <span>{t('idn.email')}</span>
+          <span>{user.email ?? '—'}</span>
+          <span>{t('idn.created')}</span>
+          <span>{fmt.dateTime(user.created_at)}</span>
+          {!p.system && !editsExternal && (
+            <>
+              <span>{t('idn.access')}</span>
+              <span className={external ? 'hi' : undefined}>{t(external ? 'idn.external' : 'idn.internal')}</span>
+            </>
+          )}
         </div>
+        {editsExternal && (
+          <Choice
+            type="checkbox"
+            checked={external}
+            disabled={setExternal.isPending}
+            onChange={(e) => { setExternal.mutate({ user: user.id, external: e.target.checked }); }}
+            name={t('idn.externalSet')}
+            info={t('idn.externalHint')}
+          />
+        )}
+        {setExternal.isError && <ErrorLine error={setExternal.error} />}
+      </Part>
+      {p.groupsRead && (
+        <Part title={t('idn.groups')}>
+          <GroupChecks org={p.org} user={user.id} groups={groups} byGroup={byGroup} canWrite={p.groupsWrite} />
+        </Part>
       )}
       {p.rolesRead && bindings && (
-        <>
-          <div className="sec pad-top"><b>{t('role.roles')}</b></div>
+        <Part title={t('role.roles')}>
           <UserRoles org={p.org} system={p.system} user={user.id} held={rolesOfUser(user.id, bindings, groups, byGroup, customs)} customs={customs} canWrite={p.rolesWrite} external={external} />
-        </>
+        </Part>
       )}
       {p.policiesRead && (
-        <>
-          <div className="sec pad-top"><b>{t('eff.title')}</b></div>
+        <Part title={t('eff.title')} info={t('eff.info')}>
           <EffectiveAccess key={user.id} org={p.org} user={user.id} />
-        </>
+        </Part>
       )}
       {p.installUsersRead && (
-        <>
-          <div className="sec pad-top"><b>{t('org.ofUser')}</b></div>
+        <Part title={t('org.ofUser')}>
           <UserOrganizations user={user.id} />
-        </>
-      )}
-      {p.groupsRead && (
-        <>
-          <div className="sec pad-top"><b>{t('idn.groups')}</b></div>
-          <GroupChecks org={p.org} user={user.id} groups={groups} byGroup={byGroup} canWrite={p.groupsWrite} />
-        </>
+        </Part>
       )}
       {p.membersWrite && (
-        <>
-          <div className="sec pad-top"><b>{t('idn.password')}</b></div>
-          <PasswordForm key={user.id} org={p.org} user={user} self={user.id === p.me} />
-          {user.id !== p.me && (
-            <div className="actions pad-top">
-              <DeleteButton
-                label={t('idn.remove')}
-                confirm={t('idn.removeConfirm', { user: user.username })}
-                busy={remove.isPending}
-                onDelete={() => { remove.mutate(user.id, { onSuccess: () => { setParams({}, { replace: true }); } }); }}
-              />
-              <span className="f">{t('idn.removeHint')}</span>
-            </div>
-          )}
-          {remove.isError && <ErrorLine error={remove.error} />}
-        </>
+        <Part title={t('idn.password')} info={user.id === p.me ? t('idn.passwordSelf') : t('idn.passwordEffect')}>
+          <PasswordForm key={user.id} org={p.org} user={user} />
+        </Part>
       )}
-    </section>
+      {p.membersWrite && user.id !== p.me && (
+        <PanelFoot>
+          <DeleteButton
+            label={t('idn.remove')}
+            confirm={t('idn.removeConfirm', { user: user.username })}
+            busy={remove.isPending}
+            onDelete={() => { remove.mutate(user.id, { onSuccess: close }); }}
+          />
+          <Info text={t('idn.removeHint')} />
+          {remove.isError && <ErrorLine error={remove.error} />}
+        </PanelFoot>
+      )}
+    </Panel>
   );
 }
 
@@ -556,11 +542,6 @@ export function UsersPage() {
           {selected && <UserPanel user={selected} groups={groupList} byGroup={byGroup} {...(bindings ? { bindings } : {})} />}
         </div>
       )}
-      <div className="keys">
-        <span><kbd>/</kbd>{t('keys.filter')}</span>
-        {p.membersWrite && <span><kbd>n</kbd>{t('idn.newUser')}</span>}
-        <span><kbd>esc</kbd>{t('common.close')}</span>
-      </div>
     </>
   );
 }
@@ -610,56 +591,32 @@ function GroupPanel({ group, members, users, bindings }: { group: Group; members
   const listed = [...members].sort((a, b) => (byId.get(a.user_id)?.username ?? '').localeCompare(byId.get(b.user_id)?.username ?? ''));
   const changed = name.trim() !== group.name || description.trim() !== group.description;
   return (
-    <section className="pn idn-panel" aria-label={group.name}>
-      <div className="sec">
-        <b>{group.name}</b>
-        <StatusLabel status={group.status} />
-        <span className="r">
-          <button type="button" className="btn" onClick={() => { setParams({}, { replace: true }); }} aria-label={t('common.close')}>×</button>
-        </span>
-      </div>
+    <Panel label={group.name} title={group.name} state={<StatusLabel status={group.status} />} onClose={() => { setParams({}, { replace: true }); }}>
       {p.groupsWrite ? (
-        <form
-          className="form"
-          aria-label={t('idn.editGroup')}
-          onSubmit={(e) => {
-            e.preventDefault();
-            update.mutate({ id: group.id, body: { name: name.trim(), description: description.trim() } });
-          }}
-        >
-          <label htmlFor="eg-name" className="d">{t('idn.groupName')}</label>
-          <input id="eg-name" className="box" required maxLength={128} value={name} onChange={(e) => { setName(e.target.value); }} />
-          <label htmlFor="eg-desc" className="d">{t('idn.description')}</label>
-          <input id="eg-desc" className="box" maxLength={1000} value={description} onChange={(e) => { setDescription(e.target.value); }} />
-          {update.isError && <div className="full"><ErrorLine error={update.error} /></div>}
-          <div className="full actions">
-            <button className="btn pri" type="submit" disabled={!changed || update.isPending}>{t('common.save')}</button>
-            <button
-              className="btn"
-              type="button"
-              disabled={update.isPending}
-              onClick={() => { update.mutate({ id: group.id, body: { status: group.status === 'active' ? 'disabled' : 'active' } }); }}
-            >
-              {group.status === 'active' ? t('idn.disable') : t('idn.enable')}
-            </button>
-            {group.status !== 'active' && <span className="f">{t('idn.disabledHint')}</span>}
-          </div>
-        </form>
+        <Part>
+          <form
+            className="form"
+            aria-label={t('idn.editGroup')}
+            onSubmit={(e) => {
+              e.preventDefault();
+              update.mutate({ id: group.id, body: { name: name.trim(), description: description.trim() } });
+            }}
+          >
+            <label htmlFor="eg-name" className="d">{t('idn.groupName')}</label>
+            <input id="eg-name" className="box" required maxLength={128} value={name} onChange={(e) => { setName(e.target.value); }} />
+            <label htmlFor="eg-desc" className="d">{t('idn.description')}</label>
+            <input id="eg-desc" className="box" maxLength={1000} value={description} onChange={(e) => { setDescription(e.target.value); }} />
+            {update.isError && <div className="full"><ErrorLine error={update.error} /></div>}
+            <div className="full actions">
+              <button className="btn pri" type="submit" disabled={!changed || update.isPending}>{t('common.save')}</button>
+            </div>
+          </form>
+        </Part>
       ) : (
-        group.description && <p className="d">{group.description}</p>
+        group.description && <Part><p className="d">{group.description}</p></Part>
       )}
-      {p.rolesRead && bindings && (
-        <>
-          <div className="sec pad-top"><b>{t('role.roles')}</b></div>
-          <GroupRoles org={p.org} system={p.system} group={group.id} bindings={rolesOfGroup(group.id, bindings)} customs={customs} canWrite={p.rolesWrite} />
-        </>
-      )}
-      <div className="sec pad-top">
-        <b>{t('idn.members')}</b>
-        <span className="d">{members.length}</span>
-      </div>
-      {p.groupsWrite && (
-        <div className="actions">
+      <Part title={t('idn.members')} count={members.length}>
+        {p.groupsWrite && (
           <Combo
             id={`add-${group.id}`}
             label={t('idn.addMember')}
@@ -668,31 +625,47 @@ function GroupPanel({ group, members, users, bindings }: { group: Group; members
             disabled={toggle.isPending}
             onPick={(id) => { toggle.mutate({ group: group.id, user: id, on: true }); }}
           />
-        </div>
+        )}
+        {toggle.isError && <ErrorLine error={toggle.error} />}
+        {listed.length === 0 ? (
+          <p className="f">{t('idn.noMembers')}</p>
+        ) : (
+          <ul className="idn-members">
+            {listed.map((m) => {
+              const u = byId.get(m.user_id);
+              return (
+                <li key={`${m.user_id}-${m.source}`}>
+                  <span className="b">{u?.username ?? m.user_id}</span>
+                  <span className="d">{u?.display_name}</span>
+                  {m.source === 'directory' && <span className="tag end">{t('idn.fromDirectory')}</span>}
+                  {p.groupsWrite && m.source === 'manual' && (
+                    <IconBtn id="x" className="end" label={t('idn.removeFromGroup')} disabled={toggle.isPending} onClick={() => { toggle.mutate({ group: group.id, user: m.user_id, on: false }); }} />
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </Part>
+      {p.rolesRead && bindings && (
+        <Part title={t('role.roles')}>
+          <GroupRoles org={p.org} system={p.system} group={group.id} bindings={rolesOfGroup(group.id, bindings)} customs={customs} canWrite={p.rolesWrite} />
+        </Part>
       )}
-      {toggle.isError && <ErrorLine error={toggle.error} />}
-      {listed.length === 0 ? (
-        <p className="f">{t('idn.noMembers')}</p>
-      ) : (
-        <ul className="idn-members">
-          {listed.map((m) => {
-            const u = byId.get(m.user_id);
-            return (
-              <li key={`${m.user_id}-${m.source}`}>
-                <span className="b">{u?.username ?? m.user_id}</span>
-                <span className="d">{u?.display_name}</span>
-                {m.source === 'directory' && <span className="tag">{t('idn.fromDirectory')}</span>}
-                {p.groupsWrite && m.source === 'manual' && (
-                  <button type="button" className="btn r" disabled={toggle.isPending} onClick={() => { toggle.mutate({ group: group.id, user: m.user_id, on: false }); }}>
-                    {t('idn.removeFromGroup')}
-                  </button>
-                )}
-              </li>
-            );
-          })}
-        </ul>
+      {p.groupsWrite && (
+        <PanelFoot>
+          <button
+            className="btn"
+            type="button"
+            disabled={update.isPending}
+            onClick={() => { update.mutate({ id: group.id, body: { status: group.status === 'active' ? 'disabled' : 'active' } }); }}
+          >
+            {group.status === 'active' ? t('idn.disable') : t('idn.enable')}
+          </button>
+          {group.status !== 'active' && <Info text={t('idn.disabledHint')} />}
+        </PanelFoot>
       )}
-    </section>
+    </Panel>
   );
 }
 
@@ -784,11 +757,6 @@ export function GroupsPage() {
           {selected && <GroupPanel key={selected.id + selected.updated_at} group={selected} members={byGroup.get(selected.id) ?? []} users={members.data?.items ?? []} {...(bindings ? { bindings } : {})} />}
         </div>
       )}
-      <div className="keys">
-        <span><kbd>/</kbd>{t('keys.filter')}</span>
-        {p.groupsWrite && <span><kbd>n</kbd>{t('idn.newGroup')}</span>}
-        <span><kbd>esc</kbd>{t('common.close')}</span>
-      </div>
     </>
   );
 }

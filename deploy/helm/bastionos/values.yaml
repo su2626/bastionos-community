@@ -281,6 +281,10 @@ controlplane:
   # ConfigMap (key ca.crt) with the authority of an SMTP relay whose
   # certificate is private (ADR-0157), added to the system's roots.
   smtpCAConfigMap: ""
+  # ConfigMap (key ca.crt) with the authority of an OpenID Connect provider
+  # whose certificate is private (ADR-0031), added to the system's roots.
+  # Enterprise.
+  ssoCAConfigMap: ""
   # Tell administrators that a newer release is out (ADR-0107): twice a
   # day the control plane reads BASTION_LATEST of the public installer
   # (https://, nothing about the installation in the request). false for a

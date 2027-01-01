@@ -105,12 +105,4 @@ describe('access relays', () => {
     expect(within(panel).queryByRole('button', { name: 'désactiver' })).not.toBeInTheDocument();
     expect(within(panel).getByText(KEY)).toBeInTheDocument();
   });
-
-  it('is under resources in the classic layout', async () => {
-    server(['assets:read'], 'classic');
-    renderApp('/admin/relays');
-    await waitFor(() => {
-      expect(screen.getByRole('navigation', { name: 'fil d’Ariane' })).toHaveTextContent('Console/Ressources/Portails des externes');
-    });
-  });
 });

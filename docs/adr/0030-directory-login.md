@@ -57,6 +57,67 @@ with no plaintext bind, and for directory-disabled accounts to lose access.
   `bastionos_user_organizations`.
 - **The second factor is unchanged.** A directory user with a TOTP gives
   it, and an administrator without one must enrol (ADR-0022).
+- **What Active Directory says of the account** (amended 2026-12-30, after
+  trials against Windows Server 2022). At sign-in, `accountExpires` and the
+  computed attributes are read with the entry: an expired account
+  (`expired_in_directory`) and a locked one (`locked_in_directory`) are
+  refused, by password and by SSH key; so is an SSH key while the password
+  has to be changed (`password_expired_in_directory`), since a key must not
+  get around what a password meets. The reason Active Directory gives in a
+  refused bind goes into the audit event, `restricted_in_directory` included
+  (logon hours, workstations).
+- **Telling the user that their password has to be changed** (amended
+  2026-12-30). Active Directory says so of the right password only: the
+  client gets `PASSWORD_EXPIRED` instead of "invalid credentials", and it
+  counts as no failure.
+- **BastionOS never locks an Active Directory account** (amended 2026-12-30).
+  A wrong password given here counts in the domain, so anyone who reaches the
+  sign-in page could have locked somebody else's Windows account. Before a
+  password is sent, the account's recent failures (`badPwdCount`,
+  `badPasswordTime`) are compared with the domain's policy
+  (`lockoutThreshold`, `lockOutObservationWindow`): when two failures at most
+  are left (one when the domain allows fewer than five), the password is not
+  sent and the reason is `directory_lockout_near`. The answer is "invalid
+  credentials", as for a locked account, so that it does not tell that the
+  account exists. The user waits for the domain's observation window, or an
+  administrator unlocks them. A user's passwords are checked one at a time.
+  Limits: a domain that locks after one failure cannot be protected; a
+  fine-grained password policy is not readable by an ordinary bind account
+  and is not seen; `badPwdCount` is each domain controller's own, so attempts
+  spread over fallback servers count apart; two control planes checking the
+  same user at the same moment may send one password more, which the reserve
+  covers.
+- **The method of the first factor is kept** (amended 2026-12-30) through the
+  second one (`sessions.method`, migration 0112): the events of the second
+  factor said `local` for a directory user. Attempts refused because a
+  username failed too often leave one `auth.login.failed` event per wait
+  (`too_many_failures`).
+- **Windows names** (amended 2026-12-30). A user of an Active Directory may
+  sign in, in the console and through the SSH gateway, as
+  `bob@corp.example` (their `userPrincipalName`, or their short name in the
+  directory's domain) or `CORP\bob`, accents included or not. A username
+  written that way here comes first, and a principal name that two
+  directories give is nobody's. Every way of writing a name counts for the
+  same user when failures are counted. The names are those of the last run.
+- **No cross-organization shadowing** (amended 2027-01-01, migration 0118). A
+  `name@domain` or `DOMAIN\name` is resolved across every organization, so a
+  directory must not be able to register the `userPrincipalName`, or the
+  literal username, of a user of another organization and capture its
+  sign-in. Both `dns_domain`/`netbios_name` and the `userPrincipalName` come
+  from the directory itself, so either side of the name can be forged (the
+  attacker registers the victim's UPN, or declares the victim's domain and
+  creates a short user with the UPN's user-part). The rule is therefore
+  symmetric: the resolution gathers every claim on the typed name — the
+  literal username, the `userPrincipalName`, and the short name whose own
+  directory owns the domain — and resolves only when all of them point to the
+  same organization. A name claimed by two organizations is nobody's, in both
+  directions, so the password is bound to no directory. A local account
+  written exactly still comes first, and a domain no other organization owns
+  still resolves a unique principal, so an alternative `userPrincipalName`
+  suffix (UPN domain ≠ `dns_domain`, common with Microsoft 365) and a
+  directory whose username is the e-mail keep working. Enforced at the
+  sign-in resolution (`bastionos_user_by_alias`, `iam.CanonicalUsername`), so
+  the order in which directories synchronized does not matter.
 
 ## Consequences
 

@@ -8,33 +8,35 @@ and [SSH-COMMANDS](SSH-COMMANDS.md).
 
 ## 1. Using it
 
-The **terminal space** (`/terminal`: rail item `TRM`, portal link
-"terminal", keys `g t`) is laid out as a workspace:
+The **terminal space** (`/terminal`, keys `g t`) is laid out as a
+workspace:
 
-- **Top**: one tab per session, `account@asset`, with its state, the
-  icon of the asset's kind and its mode (SFTP, Telnet, RDP, VNC, SQL); `+`
-  shows the empty page (quick connect by `account@asset`); ◧ and ◨ hide or
-  show the side panes.
-- **Left**: *recent connections* (the last 8 asset, mode and account
-  opened; one click reopens one), the **tree** of what the user may open,
-  whatever the protocol (servers, desktops, databases, clusters, each
-  with the icon of its kind, none set apart by protocol), filed in their
-  nodes, and *favourites*. Each node shows how many assets
-  it holds and folds on a click; a filter (name or address) opens every
-  node holding a match; the tree also moves with the arrow keys (← folds
-  or goes up, → unfolds). ☆ on an asset row adds it to the favourites.
-- **Middle**: the active terminal, or the empty page; or up to four
-  sessions at once, see *Panes* below.
-- **Right**: the active session (asset, address, account, protocol,
-  state, duration, session ID, whether it is recorded; target monitoring
-  and sharing are marked as coming, §6), or, with no session, the
-  selected asset's card: address, kind, protocols and ports, accounts,
-  and one direct button per way it opens (**terminal SSH**, **SFTP
-  files**, **Telnet**, **RDP desktop**, **VNC desktop**, **SQL
-  workbench**, each with the first account that allows it), then
-  **other account…**.
-- **Bottom**: a status line: who is signed in, the active target and
-  protocol, the number of tabs and of connected sessions.
+- **Top**, one bar: one tab per session, `account@asset`, with its state,
+  the icon of the asset's kind and its mode (SFTP, Telnet, RDP, VNC, SQL);
+  `+` opens a new tab; one symbol opens the layouts, the terminal's theme
+  and the suggestions; then the organization and the user.
+- **Left**: a filter (name or address) and the **tree** of what the user
+  may open, whatever the protocol (servers, desktops, databases, clusters,
+  each with the icon of its kind), filed in their folders, the *favourites*
+  first. Each folder shows how many assets it holds and folds on a click;
+  the filter opens every folder holding a match; the tree also moves with
+  the arrow keys (← folds or goes up, → unfolds). A green dot marks an asset
+  with an open session; the star of a row adds it to the favourites. A
+  button hides the tree.
+- **Middle**: the active terminal, or the new tab: a search (name, address
+  or `account@asset`), the *recent connections* (one click reopens one) and
+  the open sessions not shown; or up to four sessions at once, see *Panes*
+  below.
+- **Right**, closed until asked for: the active session (asset, address,
+  account, protocol, state, duration, session ID, whether it is recorded,
+  sharing), or, with no session, the selected asset's card: address, kind,
+  protocols and ports, accounts, and one direct button per way it opens
+  (**terminal SSH**, **SFTP files**, **Telnet**, **RDP desktop**, **VNC
+  desktop**, **SQL workbench**, each with the first account that allows
+  it), then **other account…**.
+- **Bottom**: a status line: the state of the active session, its duration,
+  `REC` when it is recorded, and its actions as symbols: files, share,
+  broadcast, details, disconnect.
 
 A double click, Enter or a right click on an asset opens the connection
 window: the mode (**SSH**, a shell, **SFTP**, files, **Telnet**, **RDP**
@@ -65,8 +67,8 @@ the new session page and free panes ("open sessions not shown"). **+**
 (new session) frees the active pane for a new session; the tabs and their
 sessions stay. × or **disconnect** closes the tab and its session.
 
-**Panes** (`web/src/lib/split.ts`). The four buttons at the right of the
-tabs, or **Ctrl+Shift+1…4** (by physical key, so on AZERTY too), cut the
+**Panes** (`web/src/lib/split.ts`). The four layouts behind the symbol at the
+right of the tabs, or **Ctrl+Shift+1…4** (by physical key, so on AZERTY too), cut the
 middle into one pane, two side by side, two one above the other, or a
 grid of four. The tabs stay the list of open sessions; each pane shows one
 tab, and every tab keeps its own connection, recording, command policies,
@@ -106,18 +108,52 @@ any key; the gateway is told the broadcast's ID and marks the lines
 reported meanwhile. The same menu duplicates the connection, reconnects
 and closes the tab.
 
-**Files** (mode SFTP, needs `download` or `upload`): the tab is a file
-browser. It opens in the account's home directory and lists the folder,
-folders first; a click on a folder (or `../`, ↑) moves (the rows' actions,
-uploads and new folders apply to the folder listed, until another one is
-read), the path field
-takes an absolute path, ⟳ reads the folder again. With `download`, each
-file has **download**; with `upload`, **upload files** (several at once),
-**new folder**, **rename** and **delete** (a second click confirms). A
-line under the list says what the actions allow, and the last eight
-transfers show their progress. A refusal of the access policies or of the
-target is shown above the list. Every operation goes through the gateway's
-SFTP relay and is checked and audited as for an SFTP client
+**Files** (mode SFTP, needs `download` or `upload`): the tab is an SFTP
+client, this computer on the left, the server on the right, the transfers
+below.
+
+- **Server**: opens in the account's home directory. A double click goes
+  into a folder, the arrow beside it opens it in place; the path is made of
+  links and can be typed. Columns sort, a field filters, hidden files show
+  on demand.
+- **This computer**: Chrome and Edge, over HTTPS, can open one of its
+  folders, after the user agrees: it is browsed, and downloads are written
+  into it. In the other browsers, and until a folder is opened, the side is
+  a list of the files and folders dropped or chosen, and downloads go where
+  the browser saves them, a folder as an uncompressed ZIP archive (4 GiB at
+  most, held in memory until saved).
+- **Transfers**: with the two arrows, a double click on a file, or a drag to
+  the other side, onto a folder if need be; files can be dropped from the
+  desktop. Folders go with what they hold. A name already there asks:
+  replace, keep both or skip. One transfer runs at a time, the others wait;
+  each can be stopped or started again, and folders can be browsed
+  meanwhile. A file that fails does not stop its folder: the transfer says
+  how many did.
+- **Replacing a file**: the former one stays until the new one is whole.
+  Stopping, or losing the network, leaves it as it was. Two cases, where the
+  server does not allow it, overwrite it as the content comes: a folder
+  where the account cannot create a file, and a file whose owner or group
+  the account cannot give back. Stopping then asks first, and a cut leaves
+  the file incomplete.
+- **Another asset**: the name at the top of the left side picks this
+  computer or another target whose files the user may open. Files and
+  folders then go from one asset to the other, both ways, without passing
+  through the computer nor being stored by the gateway. Each side is its own
+  connection, with its own access decision, rights and history: a copy needs
+  `download` where it reads and `upload` where it writes, and appears as a
+  download on one and an upload on the other, each naming the other side in
+  the audit. A copy never overwrites in place: where the file cannot be
+  replaced whole, it is refused. While a copy runs, the left side cannot be
+  changed.
+- **Changes on the server** (`upload`): new folder, rename (F2) and delete
+  (Delete, after a confirmation, folders with what they hold). They
+  are offered on both sides when the left one is an asset. The files of
+  this computer are never renamed nor deleted.
+- **Keyboard**: arrows, Enter, Space, Ctrl+A, Shift and Ctrl with a click,
+  Backspace for the parent folder, Shift+F10 for the menu.
+
+What the actions do not allow is not offered. Every operation goes through
+the gateway's SFTP relay and is checked and audited as for an SFTP client
 ([SSH-FILE-TRANSFERS](SSH-FILE-TRANSFERS.md)); a file browser leaves no
 screen recording. The application method shows the `sftp -P <port> …`
 command. The session pane shows the protocol, and the asset card a direct
@@ -213,9 +249,12 @@ speaks SFTP to it through the same relay as an SFTP client's: every
 request is checked against the actions, refused locally with
 `PERMISSION_DENIED` when they do not allow it, and reported before its
 answer; a report that fails ends the session. `ready` carries
-`"mode":"sftp"`, `home` (the account's home directory) and `actions`.
-The browser then sends one request at a time, as text messages with an
-`id`:
+`"mode":"sftp"`, `home` (the account's home directory), `actions` and
+`link`, a random secret by which another file browser of the same page may
+copy from this one while it is open.
+The browser then sends its requests as text messages with an `id`. While a
+`get`, a `put` or a `copy` runs, the others are still answered, one at a time; a
+second transfer meanwhile is refused (`failed`):
 
 | Request | Answer |
 |---|---|
@@ -223,12 +262,50 @@ The browser then sends one request at a time, as text messages with an
 | `{"type":"mkdir"\|"remove"\|"rmdir","path"}`, `{"type":"rename","path","to"}` | `result` |
 | `{"type":"get","path"}` | `{"type":"file","size"}`, the content in binary messages of 64 KiB, then `result` |
 | `{"type":"put","path","size"}` | `{"type":"accept"}` once the target opened the file (else `result` and nothing is sent), then the browser sends `size` bytes in binary messages (256 KiB, waiting while more than 4 MiB are buffered), then `result`; 16 GiB at most |
+| `{"type":"copy","path","link","source"}` | copies the file `source` of the file browser `link` to `path` on this one: `accept` with `size`, `{"type":"progress","done"}` four times a second at most, then `result`; 16 GiB at most |
+| `{"type":"cancel","id"}` | stops the transfer `id`, whose `result` is then `canceled`; ignored once it is over |
 
 `result` is `{"type":"result","id","ok","error"?}` with `error` `denied`
-(the access policies, or the target), `not_found` or `failed`. Paths are
-absolute, at most 4,096 bytes. A download is held in the browser's memory
-until it is saved. An upload that the session ends in the middle of is
-reported `interrupted`.
+(the access policies, or the target), `not_found`, `canceled`, `no_link`
+(the source of a copy is not open on this gateway), `changed` (it gave less
+than the size it had), `not_safe` (a copy could only overwrite the
+destination in place) or `failed`. Paths are
+absolute, at most 4,096 bytes. A transfer that is stopped, or that the
+session ends in the middle of, is reported `interrupted`.
+
+A new file that does not come whole is deleted, and that is reported too.
+For a file already there, links followed, the gateway first checks that the
+account may write it, then writes a hidden file in the same folder
+(`.<name>.bastionos-<16 hex digits>.part`), created closed to everyone else
+(0600) then given the same owner, group and rights, always on the open file
+and never by its path, which a link could lead elsewhere; it renames it over
+the former one at the end
+(`posix-rename@openssh.com`; without it, the former file is put aside as
+`….old`, and back if the renaming fails). When that file cannot be created
+or given the same owner and rights, the upload overwrites in place and
+`accept` carries `"in_place":true`. Either way one `upload` is reported,
+under the name the browser gave, before the target sees anything. The
+hidden file is neither listed nor open to other requests meanwhile, and is
+removed when the session ends; only a target that cannot be reached any more
+keeps it. SFTP does not carry ACLs, extended attributes and hard links: a
+replaced file does not keep them.
+
+A `copy` reads through the source's relay and writes through the
+destination's, on their own two connections: the actions, the reports and
+the end of each apply. The source is opened first, so a refusal leaves the
+destination alone; the rest is as for a `put`, the former file included, but
+for two refusals that keep it whole. A source cut or emptied while it is
+read, which gives less than the size told by `accept`, ends in `changed`;
+one that grew is copied to its end. A file that could only be overwritten in
+place is refused with `not_safe`: a failure of the source would lose it, and
+the source may be that very file, reached through another asset. If
+the source's session ends midway, the copy is `failed`. The reports of both
+sides carry `copy`: an ID they share, and the connection and the path of the
+other side, which their audit events keep
+([SSH-FILE-TRANSFERS](SSH-FILE-TRANSFERS.md)). Both file browsers
+must be on the same gateway replica: with several, the second connection may
+reach another one, the copy then answers `no_link`, and opening the left
+side again asks for a new connection.
 
 ## 4. Deployment
 
@@ -267,8 +344,13 @@ reported `interrupted`.
 | Without `upload`, writes refused by the gateway and reported `denied`; without `download`, reads refused; a files ticket without either refused before the target; an unknown mode opens nothing | `proxy.TestWebFilesRefusesWhatTheActionsDoNotAllow` |
 | A termination during an upload ends the session and reports it `interrupted` | `proxy.TestWebFilesEnds` |
 | A download is acknowledged only once its report went through | `proxy.TestWebFilesDownloadNeedsItsReport` |
-| One request at a time, answers by id, download between size and result, upload in chunks once accepted and waiting while the socket is full, nothing sent for a refused upload, closed channel | `web/src/lib/files.test.ts` |
-| File browser: mode and accounts in the window, `sftp -P` command, ticket with `mode`, home listed, download with progress, folders, refusal shown, end of session; upload, new folder (name checked), rename, delete with confirmation; buttons as the actions allow; direct button | `web/src/pages/Terminal.test.tsx` |
+| A folder listed during an upload, a second transfer refused; a stopped upload or download reported `interrupted`, the partial file deleted | `proxy.TestWebFilesCancel` |
+| A replaced file: kept when the upload is stopped or the browser goes away, with and without `posix-rename`, reported once under its name; overwritten in place where nothing can be created; not begun without its report | `proxy.TestWebFilesReplace`, `proxy.TestWebFilesReplaceCut`, `proxy.TestWebFilesReplaceInPlace`, `proxy.TestWebFilesReplaceNeedsItsReport` |
+| A copy between two targets: content, size, replacement, missing file; `download` needed on one and `upload` on the other, each reported on its own connection; unknown or closed link; a file onto itself refused; stopped, or its source ended or cut, the former file kept; never in place; both sides tied in their reports | `proxy.TestWebFilesCopy`, `proxy.TestWebFilesCopyNeedsBothRights`, `proxy.TestWebFilesCopyUnknownLink`, `proxy.TestWebFilesCopySameFile`, `proxy.TestWebFilesCopyInterrupted`, `proxy.TestWebFilesCopyTruncatedSource`, `proxy.TestWebFilesCopyNeverInPlace`, `proxy.TestWebFilesCopyReportsTied` |
+| One transfer and one other request at a time, a stop, answers by id, download between size and result, upload in chunks once accepted and waiting while the socket is full, nothing sent for a refused upload, closed channel | `web/src/lib/files.test.ts` |
+| File browser: mode and accounts in the window, `sftp -P` command, ticket with `mode`, home listed, download, refusal shown, end of session; direct button | `web/src/pages/Terminal.test.tsx` |
+| File browser: both sides, upload, download into an opened folder, name already there, folders in place, typed path, hidden files, new folder (name checked), rename, delete with confirmation, drag, stop, only what the actions allow; another asset on the left: copies both ways, kept while one runs, end and reconnection, rights of both | `web/src/components/FileBrowser.test.tsx` |
+| Folders sent and brought back, or copied between two assets, what fails inside one, ZIP archive, no half file left on the computer, unsafe names left out, queue of transfers | `web/src/lib/fileJobs.test.ts` |
 | Panes: layouts grown and shrunk, new sessions placed in free panes, drag and drop and swap, the next hidden tab shown where one closed, moves between panes stopping at the edges, the keys read on Ctrl+Shift only and by physical key | `web/src/lib/split.test.ts` |
 | Dividers: moved with the arrows and never under 15 %, back to equal on double click, both in a grid, none when zoomed; layout and sizes found again on the next visit, with the new session page while nothing is open; remembered values read back safely | `web/src/pages/Terminal.test.tsx`, `web/src/lib/split.test.ts` |
 | Several sessions on the same target, numbered, each with its ticket; the asset card and the new session page list the open sessions to come back to; closing one leaves the other | `web/src/pages/Terminal.test.tsx` |
@@ -294,8 +376,8 @@ or under the terminal theme of the Terminal space (`terminal_suggestions`).
 
 ## 6. Later
 
-- Files: drag and drop, several selected at once, a download streamed to
-  disk rather than held in memory, folders downloaded as an archive.
+- Files: copies between two assets whose connections are on two gateway
+  replicas.
 - Reachability of each asset in the tree, tags in the filter.
 - Several terminals side by side.
 - Recent connections and favourites kept on the server, to follow the user

@@ -5,6 +5,7 @@ package service
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -259,4 +260,42 @@ func TestFileTransfers(t *testing.T) {
 	m = mv
 	m.SHA256 = sum
 	expect(t, report(m), http.StatusBadRequest, "")
+
+	// A copy between two assets: each side names the other in its audit
+	// event; of a connection this organization does not have, only the ID
+	// both sides share is kept. It belongs to downloads and uploads alone.
+	ref := gatewayapi.TransferCopy{ID: uuid.New(), Connection: id, Path: "/srv/app.yml"}
+	near := get
+	near.ID, near.Copy = uuid.Must(uuid.NewV7()), &ref
+	far := near
+	far.ID, far.Copy = uuid.Must(uuid.NewV7()), &gatewayapi.TransferCopy{ID: ref.ID, Connection: uuid.New(), Path: "/secret"}
+	expect(t, report(near, far), http.StatusNoContent, "")
+	for _, bad := range []gatewayapi.TransferCopy{{Connection: id, Path: "/a"}, {ID: ref.ID, Path: "/a"}, {ID: ref.ID, Connection: id}} {
+		m = near
+		m.ID, m.Copy = uuid.Must(uuid.NewV7()), &bad
+		expect(t, report(m), http.StatusBadRequest, "")
+	}
+	m = mv
+	m.Copy = &ref
+	expect(t, report(m), http.StatusBadRequest, "")
+	recs, _, err = audit.List(ctx, a.db, acme.ID, 0, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tied := map[any]string{}
+	for _, r := range recs {
+		var env struct {
+			Data map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(r.Envelope, &env); err != nil {
+			t.Fatal(err)
+		}
+		if d := env.Data; d["copy_id"] != nil {
+			tied[d["transfer_id"]] = fmt.Sprint(d["copy_id"], d["copy_connection_id"], d["copy_asset"], d["copy_path"])
+		}
+	}
+	if len(tied) != 2 || tied[near.ID.String()] != fmt.Sprint(ref.ID.String(), id.String(), "web-01", "/srv/app.yml") ||
+		tied[far.ID.String()] != fmt.Sprint(ref.ID.String(), nil, nil, nil) {
+		t.Fatalf("audited: %v", tied)
+	}
 }

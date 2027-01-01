@@ -534,6 +534,25 @@ func TestBlock(t *testing.T) {
 	}
 }
 
+// A name@domain that is nobody's canonicalizes to nothing; its failures are
+// still held by the name as typed, not by one shared key. Holding one such
+// name must not hold a different one, which would tell, through the refusal,
+// that the first names an account and the second does not.
+func TestBlockUnresolvedWindowsFormByTypedName(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	from := func(i int) Client { return Client{Address: fmt.Sprintf("203.0.113.%d", i), UserAgent: "test"} }
+	for range f.svc.cfg.BlockAfter {
+		_, _, _ = f.svc.Login(ctx, "ghost@corp.example", "wrong password!!", from(1))
+	}
+	if _, _, err := f.svc.Login(ctx, "ghost@corp.example", "x", from(2)); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("the same unknown name is not held: %v", err)
+	}
+	if _, _, err := f.svc.Login(ctx, "other@corp.example", "x", from(3)); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("a different unknown name is held (enumeration oracle): %v", err)
+	}
+}
+
 func TestRateLimit(t *testing.T) {
 	f := newFixture(t)
 	f.svc.limiter = newLimiter(2, time.Minute)

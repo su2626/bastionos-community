@@ -58,6 +58,7 @@ promise that every part of it is built.
 - [Deployment and HA](deployment/DEPLOYMENT-AND-HA.md)
 - [Audit retention](deployment/AUDIT-RETENTION.md)
 - [Recording retention](deployment/RECORDING-RETENTION.md)
+- [Recording storage: your own S3 bucket](deployment/RECORDING-STORAGE.md)
 - [Backup and restore](deployment/BACKUP-RESTORE.md)
 - [Releasing a version](deployment/RELEASING.md): tags, images, the Enterprise archive, the installer's default
 - [Web console](features/WEB-CONSOLE.md)

@@ -19,6 +19,7 @@ import (
 	"github.com/su2626/bastionos/libs/go/platform/lease"
 	"github.com/su2626/bastionos/libs/go/platform/losslimit"
 	"github.com/su2626/bastionos/libs/go/platform/openbao"
+	"github.com/su2626/bastionos/libs/go/platform/recstorage"
 )
 
 // ControlPlane is the gateway API of the control plane (docs/features/
@@ -461,6 +462,17 @@ func (c *HTTPControlPlane) Recording(ctx context.Context, g Grant, r RecordingRe
 		RecordingReport
 	}{g.OrgID, r}
 	return c.call(ctx, "/connections/"+g.ID+"/recordings", body, nil)
+}
+
+// RecordingStorage asks where recordings are to be stored (ADR-0166).
+func (c *HTTPControlPlane) RecordingStorage(ctx context.Context) (recstorage.Location, error) {
+	var out recstorage.Location
+	err := c.call(ctx, recstorage.Path, struct{}{}, &out)
+	var e *APIError
+	if errors.As(err, &e) && e.Status == http.StatusNotFound {
+		return out, recstorage.ErrUnknownRoute
+	}
+	return out, err
 }
 
 // Transfers reports file operations of the connection.

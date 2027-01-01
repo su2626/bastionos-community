@@ -126,6 +126,21 @@ export function parseCast(text: string): Cast {
 }
 
 /**
+ * The Guacamole instructions of a remote desktop's recording, for the
+ * player. It counts characters but cuts the stream in bytes, so a single
+ * accent, as in the name of a VNC desktop, made it lose its place. Only
+ * names hold such characters (images are base64) and none is shown:
+ * each is replaced by one of a single byte.
+ */
+export function desktopStream(cast: Cast): string {
+  return cast.events
+    .filter((e) => e.kind === 'o')
+    .map((e) => e.data)
+    .join('')
+    .replace(/[^\p{ASCII}]/gu, '?');
+}
+
+/**
  * Shortens pauses longer than limit seconds to limit, as players commonly
  * do, so that a session left idle for an hour replays in a moment. The
  * original times are not shown anywhere else in the player.

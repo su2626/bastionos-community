@@ -104,6 +104,9 @@ self_signed() {
   if [ -s "$1/cert.pem" ]; then
     [ -s "$tls/ca.key" ] && [ -s "$1/key.pem" ] && ends_soon "$1/cert.pem" && subject_has "$1/cert.pem" "$2" || return 0
   fi
+  self_signed_make "$@"
+}
+self_signed_make() {
   mkdir -p "$1"
   [ -s "$1/key.pem" ] || openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$1/key.pem" 2>/dev/null
   openssl req -x509 -key "$1/key.pem" -days "$cert_days" -sha256 -subj "/CN=$2" \
@@ -117,10 +120,46 @@ self_signed() {
 # (ADR-0043), held by the relay entry.
 self_signed "$dir/relay-web-tls" "BastionOS access relay (development)" "DNS:localhost,IP:127.0.0.1"
 
-# Certificate of the database gateway for PostgreSQL clients (ADR-0032):
-# clients use sslmode=require, or verify-full once a real certificate
-# replaces it.
-self_signed "$dir/db-listener-tls" "BastionOS database gateway (development)" "DNS:localhost,IP:127.0.0.1,DNS:db-gateway"
+# setting NAME: its value in the environment, else in the .env of Compose.
+setting() {
+  eval "v=\${$1:-}"
+  [ -n "$v" ] || [ ! -f "$root/deploy/compose/.env" ] ||
+    v=$(sed -n "s/^$1=//p" "$root/deploy/compose/.env" | tail -1 | tr -d "\"'\r")
+  printf '%s' "$v"
+}
+# The name users give the database gateway, as the console writes it in a
+# kubeconfig: BASTION_DB_PUBLIC_HOST, else the host of the console's URL.
+public_host() {
+  h=$(setting BASTION_DB_PUBLIC_HOST)
+  [ -n "$h" ] || h=$(setting BASTION_PUBLIC_URL | sed 's|^[a-z]*://||; s|/.*||; s|\(.*\]\):[0-9]*$|\1|; s|^\([^:]*\):[0-9]*$|\1|')
+  h=$(printf '%s' "$h" | tr -d '[]')
+  case $h in *[!A-Za-z0-9.:-]*) h= ;; esac
+  printf '%s' "$h"
+}
+
+# Certificate of the database gateway for database and Kubernetes clients
+# (ADR-0032, ADR-0072), for the name they reach it by: kubectl refuses any
+# other. Up to 1.6.5 it named localhost only, and the name may change: ours
+# is then made again, with the same key and subject, so that the kubeconfigs
+# given before still accept it and the hosts of a cluster never disagree.
+db_name="BastionOS database gateway (development)"
+db_san="DNS:localhost,IP:127.0.0.1,DNS:db-gateway"
+db_host=$(public_host)
+db_cert="$dir/db-listener-tls/cert.pem"
+case $db_host in
+  ''|localhost|127.0.0.1) db_check= ;;
+  *:*) db_check=-checkip ;;
+  *[!0-9.]*) db_check=-checkhost ;;
+  *) db_check=-checkip ;;
+esac
+if [ -n "$db_check" ]; then
+  if [ "$db_check" = -checkip ]; then db_san="IP:$db_host,$db_san"; else db_san="DNS:$db_host,$db_san"; fi
+  if [ -s "$db_cert" ] && [ -s "$dir/db-listener-tls/key.pem" ] && subject_has "$db_cert" "$db_name" &&
+      ! openssl x509 -in "$db_cert" -noout "$db_check" "$db_host" 2>/dev/null | grep -q "does match"; then
+    self_signed_make "$dir/db-listener-tls" "$db_name" "$db_san"
+  fi
+fi
+self_signed "$dir/db-listener-tls" "$db_name" "$db_san"
 
 # SSH host key of the gateway (EP-SSH-01): users pin it on first connection,
 # so it must survive restarts. Ed25519, PKCS#8 PEM.

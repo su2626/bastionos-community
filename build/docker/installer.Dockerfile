@@ -19,6 +19,7 @@ COPY deploy/install/bastionos /bundle/bastionos
 COPY deploy/compose/compose.yaml \
      deploy/compose/compose.registry.yaml \
      deploy/compose/compose.external-openbao.yaml \
+     deploy/compose/compose.external-s3.yaml \
      deploy/compose/compose.premium.yaml \
      deploy/compose/compose.premium-registry.yaml \
      deploy/compose/compose.ha.yaml \
@@ -31,7 +32,11 @@ COPY deploy/compose/compose.yaml \
      deploy/compose/compose.ha-hosts-modules.yaml \
      deploy/compose/compose.ha-bundled.yaml \
      deploy/compose/compose.ha-bundled-tls.yaml \
+     deploy/compose/compose.ha-bundled-proxy.yaml \
+     deploy/compose/compose.ha-bundled-external-s3.yaml \
+     deploy/compose/compose.ha-bundled-external-openbao.yaml \
      deploy/compose/compose.ha-witness.yaml \
+     deploy/compose/compose.ha-witness-external-openbao.yaml \
      /bundle/deploy/compose/
 COPY deploy/compose/tls/ /bundle/deploy/compose/tls/
 COPY deploy/compose/openbao/ /bundle/deploy/compose/openbao/
@@ -46,6 +51,7 @@ COPY scripts/dev-secrets.sh \
      /bundle/scripts/
 COPY docs/integrations/OPENBAO.md \
      docs/deployment/BACKUP-RESTORE.md \
+     docs/deployment/RECORDING-STORAGE.md \
      docs/deployment/DEPLOYMENT-AND-HA.md \
      docs/deployment/HA-TWO-HOSTS.md \
      docs/guides/GETTING-STARTED.md \

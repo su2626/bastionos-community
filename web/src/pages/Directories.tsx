@@ -4,6 +4,7 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { GroupCombo } from '../components/GroupCombo';
+import { Panel, Part } from '../components/Panel';
 import { DeleteButton, ErrorLine, Loading, StatusLabel } from '../components/ui';
 import { useDebounced } from '../lib/debounce';
 import {
@@ -268,7 +269,7 @@ function DirectoryForm({
         spellCheck={false}
         maxLength={1024}
         disabled={locked}
-        placeholder={f.flavor === 'active_directory' ? 'CN=svc-bastion,OU=Services,DC=corp,DC=example' : 'cn=bastion,ou=services,dc=corp,dc=example'}
+        placeholder={f.flavor === 'active_directory' ? 'svc-bastion@corp.example' : 'cn=bastion,ou=services,dc=corp,dc=example'}
         value={f.bind_dn}
         onChange={(e) => { set('bind_dn', e.target.value); }}
       />
@@ -521,13 +522,11 @@ function HistoryTab({ dir }: { dir: Directory }) {
           </table>
         </div>
         {opened && (
-          <section className="pn idn-panel" aria-label={t('dir.runDetail')}>
-            <div className="sec">
-              <b>{t('dir.runDetail')}</b>
-              <span className="r"><button type="button" className="btn" aria-label={t('common.close')} onClick={() => { setOpen(null); }}>×</button></span>
-            </div>
-            <RunView run={opened} />
-          </section>
+          <Panel label={t('dir.runDetail')} title={t('dir.runDetail')} phrase onClose={() => { setOpen(null); }}>
+            <Part>
+              <RunView run={opened} />
+            </Part>
+          </Panel>
         )}
       </div>
       <div className="actions pad-top pad">

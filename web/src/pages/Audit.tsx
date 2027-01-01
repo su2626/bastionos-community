@@ -4,7 +4,7 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router';
 import type { Key } from '../lib/messages';
-import { ErrorLine, Loading } from '../components/ui';
+import { ErrorLine, Loading, Pager } from '../components/ui';
 import { checkpointKeysFile, useAuditIntegrity } from '../lib/audit';
 import { useEventWords } from '../lib/auditText';
 import { dayStart } from '../lib/dates';
@@ -234,18 +234,7 @@ export function AuditPage({ kind }: { kind?: AuditCategory }) {
           </table>
         </div>
       )}
-      <div className="keys">
-        <span>{t('audit.chain')}</span>
-        <span className="r">
-          {t('keys.page', { n: cursors.length + 1 })}
-          <button type="button" className="btn" disabled={!settled || cursors.length === 0} onClick={() => { turn(cursors.slice(0, -1)); }}>
-            [ {t('keys.prev')}
-          </button>
-          <button type="button" className="btn" disabled={!next} onClick={() => { if (next) turn([...cursors, next]); }}>
-            {t('keys.next')} ]
-          </button>
-        </span>
-      </div>
+      <Pager page={cursors.length + 1} note={t('audit.chain')} onPrev={settled && cursors.length > 0 ? () => { turn(cursors.slice(0, -1)); } : undefined} onNext={next ? () => { turn([...cursors, next]); } : undefined} />
     </>
   );
 }

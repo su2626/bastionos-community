@@ -16,6 +16,9 @@ export type DesktopState =
   | { kind: 'ended'; reason: string }
   | { kind: 'refused'; code: string; message?: string | undefined };
 
+/** guacd's status codes that say why the target refused. */
+const DESKTOP_ERRORS: Record<number, string> = { 0x0301: 'DESKTOP_SIGN_IN', 0x0303: 'DESKTOP_DENIED' };
+
 /**
  * A remote desktop on account@asset (ADR-0067), drawn by Apache
  * Guacamole's client on canvases: the gateway relays the Guacamole
@@ -117,7 +120,7 @@ export function RemoteDesktop({
       display.onresize = () => { fit(); };
       c.onerror = (status) => {
         ended = true;
-        report({ kind: 'refused', code: 'DESKTOP_ERROR', message: status.message });
+        report({ kind: 'refused', code: DESKTOP_ERRORS[status.code] ?? 'DESKTOP_ERROR', message: status.message });
       };
       if (actions.includes('download')) {
         c.onclipboard = (stream, mimetype) => {
@@ -198,6 +201,8 @@ export function RemoteDesktop({
             });
             start(actions);
           } else if (m.type === 'exit') {
+            // After an error of the desktop, already shown, it only closes.
+            if (ended) return;
             ended = true;
             report({ kind: 'ended', reason: m.reason ?? 'target_closed' });
           } else {

@@ -293,6 +293,10 @@ spec:
             - name: BASTION_SMTP_CA_FILE
               value: /etc/bastionos/smtp-ca/ca.crt
             {{- end }}
+            {{- if $v.ssoCAConfigMap }}
+            - name: BASTION_SSO_CA_FILE
+              value: /etc/bastionos/sso-ca/ca.crt
+            {{- end }}
             {{- with $v.trustedProxies }}
             - name: BASTION_TRUSTED_PROXIES
               value: {{ join "," . | quote }}
@@ -663,6 +667,11 @@ spec:
               mountPath: /etc/bastionos/smtp-ca
               readOnly: true
             {{- end }}
+            {{- if and (eq $component "controlplane") $v.ssoCAConfigMap }}
+            - name: sso-ca
+              mountPath: /etc/bastionos/sso-ca
+              readOnly: true
+            {{- end }}
             {{- if or (eq $component "controlplane") (and (eq $component "ssh-gateway") $v.hostKeySecret.name) }}
             {{- include "bastionos.s3Mounts" $ | nindent 12 }}
             {{- end }}
@@ -816,6 +825,13 @@ spec:
         - name: smtp-ca
           configMap:
             name: {{ $v.smtpCAConfigMap }}
+            items:
+              - {key: ca.crt, path: ca.crt}
+        {{- end }}
+        {{- if and (eq $component "controlplane") $v.ssoCAConfigMap }}
+        - name: sso-ca
+          configMap:
+            name: {{ $v.ssoCAConfigMap }}
             items:
               - {key: ca.crt, path: ca.crt}
         {{- end }}

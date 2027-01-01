@@ -4,11 +4,14 @@
 import { useEffect, useState, type SyntheticEvent } from 'react';
 import { useSearchParams } from 'react-router';
 import { Combo } from '../components/Combo';
+import { Info } from '../components/Info';
 import { ErrorLine, Loading } from '../components/ui';
 import {
   MAX_REQUEST_MINUTES,
   REQUEST_STATUSES,
   formatMinutes,
+  inForce,
+  seen,
   useAccessRequest,
   useAccessRequests,
   useAccessWorkflow,
@@ -22,7 +25,7 @@ import {
 import { useDebounced } from '../lib/debounce';
 import { useDateFormat, useT } from '../lib/i18n';
 import type { Key } from '../lib/messages';
-import { ACTIONS, fromLocalInput, type PolicyAction } from '../lib/policies';
+import { ACTIONS, fromLocalInput, toLocalInput, type PolicyAction } from '../lib/policies';
 import { useSession } from '../lib/session';
 
 const STATUS_CLASS: Record<AccessRequestStatus, string> = {
@@ -51,6 +54,28 @@ function useMinutes() {
 
 type Unit = 'min' | 'h' | 'd';
 const UNIT_MINUTES: Record<Unit, number> = { min: 1, h: 60, d: 1440 };
+
+/** A duration in the largest unit that holds it whole. */
+function inUnit(m: number): { amount: string; unit: Unit } {
+  const unit = m % 1440 === 0 ? 'd' : m % 60 === 0 ? 'h' : 'min';
+  return { amount: String(m / UNIT_MINUTES[unit]), unit };
+}
+
+/** An amount and its unit. */
+function DurationInput({ id, amount, unit, onAmount, onUnit }: { id: string; amount: string; unit: Unit; onAmount: (v: string) => void; onUnit: (u: Unit) => void }) {
+  const t = useT();
+  return (
+    <>
+      <input id={id} className="box hm" type="number" min="0" step="any" required value={amount} onChange={(e) => { onAmount(e.target.value); }} />{' '}
+      <select className="box unit" aria-label={t('areq.unit')} value={unit} onChange={(e) => { onUnit(e.target.value as Unit); }}>
+        <option value="min">{t('areq.unit.minutes')}</option>
+        <option value="h">{t('areq.unit.hours')}</option>
+        <option value="d">{t('areq.unit.days')}</option>
+      </select>
+    </>
+  );
+}
+
 /** The durations asked most: « root on srv-web for 2 hours ». */
 const QUICK: readonly [number, Unit][] = [[1, 'h'], [2, 'h'], [4, 'h'], [8, 'h'], [1, 'd']];
 
@@ -119,12 +144,7 @@ function NewRequest({ org, onDone }: { org: string; onDone: (r?: AccessRequest) 
         {t('areq.duration')}
       </label>
       <span>
-        <input id="areq-duration" className="box hm" type="number" min="0" step="any" required value={amount} onChange={(e) => { setAmount(e.target.value); }} />{' '}
-        <select className="box unit" aria-label={t('areq.unit')} value={unit} onChange={(e) => { setUnit(e.target.value as Unit); }}>
-          <option value="min">{t('areq.unit.minutes')}</option>
-          <option value="h">{t('areq.unit.hours')}</option>
-          <option value="d">{t('areq.unit.days')}</option>
-        </select>{' '}
+        <DurationInput id="areq-duration" amount={amount} unit={unit} onAmount={setAmount} onUnit={setUnit} />{' '}
         <span role="group" aria-label={t('areq.quick')}>
           {QUICK.map(([n, u]) => (
             <button
@@ -178,6 +198,36 @@ function RequestDetail({ org, request, entitled, onClose }: { org: string; reque
   const act = useRequestActions(org);
   const [comment, setComment] = useState('');
   const [confirm, setConfirm] = useState<'revoke' | 'cancel' | null>(null);
+  const { duration, startsAt } = inForce(request);
+  const asked = inUnit(duration);
+  const [amount, setAmount] = useState(asked.amount);
+  const [unit, setUnit] = useState<Unit>(asked.unit);
+  const [start, setStart] = useState(toLocalInput(startsAt));
+  // Another approver changed them: the fields follow.
+  const current = `${String(duration)} ${startsAt ?? ''}`;
+  const [shown, setShown] = useState(current);
+  if (shown !== current) {
+    setShown(current);
+    setAmount(asked.amount);
+    setUnit(asked.unit);
+    setStart(toLocalInput(startsAt));
+  }
+  const max = request.max_duration_minutes ?? duration;
+  const given = Math.round(Number(amount) * UNIT_MINUTES[unit]);
+  const givenOK = Number.isFinite(given) && given >= 15 && given <= max;
+  const moved = start !== toLocalInput(startsAt);
+  const changed = given !== duration || moved;
+  const needsReason = changed && comment.trim() === '';
+  const approve = () => {
+    act.approve.mutate({
+      id: request.id,
+      comment: comment.trim(),
+      ...seen(request),
+      ...(given !== duration ? { duration_minutes: given } : {}),
+      // Emptied: as soon as it is approved.
+      ...(moved ? { starts_at: fromLocalInput(start) ?? new Date().toISOString() } : {}),
+    }, { onSuccess: () => { setComment(''); } });
+  };
   const busy = act.approve.isPending || act.deny.isPending || act.cancel.isPending || act.revoke.isPending;
   const error = act.approve.error ?? act.deny.error ?? act.cancel.error ?? act.revoke.error;
   const r = request;
@@ -194,6 +244,15 @@ function RequestDetail({ org, request, entitled, onClose }: { org: string; reque
         {r.actions.map((a) => t(`action.${a}`)).join(', ')} · {minutes(r.duration_minutes)}
         {r.starts_at && ` · ${t('areq.fromAt', { at: fmt.dateTime(r.starts_at) })}`}
       </span>
+      {(r.adjusted_duration_minutes !== undefined || r.adjusted_starts_at !== undefined) && (
+        <>
+          <span className="d">{t('areq.adjusted')}</span>
+          <span>
+            {minutes(duration)}
+            {startsAt && ` · ${t('areq.fromAt', { at: fmt.dateTime(startsAt) })}`}
+          </span>
+        </>
+      )}
       <span className="d">{t('areq.reason')}</span>
       <span className="pre">{r.reason}</span>
       <span className="d">{t('areq.workflow')}</span>
@@ -234,6 +293,8 @@ function RequestDetail({ org, request, entitled, onClose }: { org: string; reque
                 {s.decisions.map((d) => (
                   <li key={d.user.id + d.at}>
                     {t(d.decision === 'approve' ? 'areq.approvedBy' : 'areq.deniedBy', { user: d.user.name, at: fmt.dateTime(d.at) })}
+                    {d.duration_minutes !== undefined && ` · ${minutes(d.duration_minutes)}`}
+                    {d.starts_at && ` · ${t('areq.fromAt', { at: fmt.dateTime(d.starts_at) })}`}
                     {d.comment && <span className="f"> · {d.comment}</span>}
                   </li>
                 ))}
@@ -243,10 +304,30 @@ function RequestDetail({ org, request, entitled, onClose }: { org: string; reque
         ))}
       </ol>
 
+      {r.can_approve && entitled && (
+        <>
+          <label htmlFor="areq-give" className="d">
+            {t('areq.give')}
+          </label>
+          <span>
+            <DurationInput id="areq-give" amount={amount} unit={unit} onAmount={setAmount} onUnit={setUnit} />{' '}
+            <span className="f">{t('areq.atMost', { max: minutes(max) })}</span>
+          </span>
+          {!givenOK && (
+            <p className="full callout bad" role="alert">
+              {t('areq.giveRange', { max: minutes(max) })}
+            </p>
+          )}
+          <span className="d">
+            <label htmlFor="areq-give-start">{t('areq.startsAt')}</label> <Info text={t('areq.startsAtNote')} />
+          </span>
+          <input id="areq-give-start" className="box" type="datetime-local" value={start} onChange={(e) => { setStart(e.target.value); }} />
+        </>
+      )}
       {(r.can_approve || r.can_revoke) && (
         <>
           <label htmlFor="areq-comment" className="d">
-            {t('areq.comment')}
+            {t(changed && r.can_approve ? 'areq.reason' : 'areq.comment')}
           </label>
           <textarea id="areq-comment" className="box" rows={2} maxLength={1000} value={comment} onChange={(e) => { setComment(e.target.value); }} />
         </>
@@ -260,7 +341,13 @@ function RequestDetail({ org, request, entitled, onClose }: { org: string; reque
       <div className="full actions">
         {r.can_approve && entitled && (
           <>
-            <button className="btn pri" type="button" disabled={busy} onClick={() => { act.approve.mutate({ id: r.id, comment: comment.trim() }); }}>
+            <button
+              className="btn pri"
+              type="button"
+              disabled={busy || !givenOK || needsReason}
+              title={needsReason ? t('areq.changeNeedsReason') : undefined}
+              onClick={approve}
+            >
               {t('areq.approve')}
             </button>
             <button
@@ -325,7 +412,7 @@ export function AccessRequestsPage() {
   const readsAll = permissions.has('access_requests:read');
   const [view, setView] = useState<RequestView>('mine');
   const [status, setStatus] = useState<AccessRequestStatus | ''>('');
-  const [asking, setAsking] = useState(false);
+  const [asking, setAsking] = useState(params.has('new'));
   const [picked, setOpen] = useState<string | null>(null);
   const open = picked ?? linked;
   const switching = linkedOrg !== null && linkedOrg !== orgId && orgs.some((o) => o.id === linkedOrg);

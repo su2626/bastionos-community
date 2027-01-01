@@ -45,12 +45,15 @@ const KINDS: Record<string, Key> = {
   'database_token.revoked': 'aud.k.tokenRevoked',
   checkpoint: 'aud.k.checkpoint',
   'installation.settings_changed': 'aud.k.installation',
+  'installation.recording_storage_changed': 'aud.k.recordingStorage',
+  'installation.recording_move': 'aud.k.recordingMove',
   'installation.branding_changed': 'aud.k.branding',
   'installation.radius_changed': 'aud.k.radius',
   'admin.audit_export.failing': 'aud.k.exportFailing',
   'admin.audit_export.recovered': 'aud.k.exportRecovered',
   'admin.audit_retention.purged': 'aud.k.auditPurged',
   'admin.recording_retention.purged': 'aud.k.recordingsPurged',
+  'admin.asset_history.erased': 'aud.k.historyErased',
   'admin.recording_text.forgotten': 'aud.k.textForgotten',
   'access_workflow.request.approved': 'aud.k.requestApproved',
   'security_intelligence.finding.updated': 'aud.k.finding',
@@ -58,10 +61,12 @@ const KINDS: Record<string, Key> = {
 
 const RESOURCES: Record<string, Key> = {
   asset: 'aud.r.asset',
+  asset_deletion_request: 'aud.r.deletionRequest',
   account: 'aud.r.account',
   access_policy: 'aud.r.accessPolicy',
   command_policy: 'aud.r.commandPolicy',
   masking_policy: 'aud.r.maskingPolicy',
+  clipboard_policy: 'aud.r.clipboardPolicy',
   user: 'aud.r.user',
   member: 'aud.r.user',
   group: 'aud.r.group',
@@ -94,6 +99,10 @@ const ACTIONS: Record<string, Key> = {
   disable: 'aud.a.disable',
   enable: 'aud.a.enable',
   rotate: 'aud.a.rotate',
+  remove_asset: 'aud.a.removeAsset',
+  approve: 'aud.a.approve',
+  deny: 'aud.a.deny',
+  cancel: 'aud.a.cancel',
 };
 
 export interface EventWords {
@@ -144,9 +153,16 @@ export function useEventWords(): (ev: AuditEvent) => EventWords {
         const a = ACTIONS[action] ? t(ACTIONS[action]) : action.replaceAll('_', ' ');
         what = a ? `${r} : ${a}` : r;
         const fields = Array.isArray(data.fields) ? (data.fields as unknown[]).map(String).join(', ') : '';
-        detail = join(name(str(data.resource_id)) || str(target.display), fields);
+        // What was deleted is in no list any more: the event names it.
+        detail = join(names.get(str(data.resource_id)) ?? (str(data.name) || name(str(data.resource_id)) || str(target.display)), fields);
+        if (action === 'delete' && res === 'asset' && data.history === 'erasing') detail = join(detail, t('aud.historyToErase'));
+        if (res === 'asset_deletion_request') detail = join(str(data.asset), str(data.comment) || str(data.reason));
+        if (action === 'remove_asset') detail = join(detail, str(data.asset));
         break;
       }
+      case 'admin.asset_history.erased':
+        detail = str(data.name);
+        break;
       case 'auth.login.succeeded':
         detail = join(str(data.method), str(data.source_ip));
         break;
@@ -176,6 +192,8 @@ export function useEventWords(): (ev: AuditEvent) => EventWords {
       case 'transfer.file':
         what = `${t('aud.k.transfer')} : ${str(data.operation)}`;
         detail = join(str(data.path), str(data.target_path));
+        // The other side of a copy between two assets.
+        if (data.copy_path) detail += ` ${data.operation === 'upload' ? '←' : '→'} ${str(data.copy_asset)}:${str(data.copy_path)}`;
         break;
       case 'recording.replayed':
       case 'recording.exported':

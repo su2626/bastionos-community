@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Lefeuvre IT Systems
 
-import { useRef, useState, type SyntheticEvent } from 'react';
-import { useNavigate, useSearchParams } from 'react-router';
-import { NodeTree } from '../components/NodeTree';
-import { NodesPanel } from '../components/Nodes';
+import { useEffect, useRef, useState, type DragEvent, type SyntheticEvent } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router';
+import { AssetIcon } from '../components/AssetIcon';
+import { Icon, IconBtn } from '../components/Icon';
+import type { IconId } from '../components/icons';
+import { Pop } from '../components/Pop';
+import { FolderPick, Folders, UNFILED, type Dragged } from '../components/Folders';
 import { HypervisorImport } from './HypervisorImport';
 import { AssetCsvImport } from './AssetCsvImport';
 import { exportAssetsCSV } from '../lib/assetCsv';
@@ -13,18 +16,19 @@ import { ProtocolPorts } from '../components/ProtocolPorts';
 import { SecretFields } from '../components/SecretFields';
 import { defaultPorts, portsFor, protocolsOf, type Ports } from '../lib/ports';
 import { TagChips } from '../components/Tags';
-import { ErrorLine, Loading, MoreMenu, StatusLabel } from '../components/ui';
+import { ErrorLine, Loading, Pager, StateDot } from '../components/ui';
 import { useDateFormat, useT } from '../lib/i18n';
 import { useDebounced } from '../lib/debounce';
 import { useKeys } from '../lib/keys';
-import { nodePaths, normalizeTag, pushCounts, useApplyTemplate, useAssets, useAssetTags, useCreateAsset, useNewAccount, useNodes, usePlatforms, useSummary, useTemplates, type AssetFilter } from '../lib/inventory';
+import { NO_NODE, nodePaths, normalizeTag, pushCounts, useAccounts, useApplyTemplate, useAssets, useAssetTags, useCreateAsset, useFileAssets, useNewAccount, useNodes, usePlatforms, useSummary, useTemplates, type Asset, type AssetFilter, type Filing } from '../lib/inventory';
 import { credentialTypeOf, noSecret, secretBody, type CredentialType, type SecretInput } from '../lib/secrets';
 import { useSession } from '../lib/session';
+import { useAccessibleIds } from '../lib/access';
 
 type View = 'active' | 'disabled' | 'all';
 
 /** The form that creates an asset; protocols default to the platform's. */
-function NewAsset({ org, accounts, secrets, onDone }: { org: string; accounts: boolean; secrets: boolean; onDone: (id?: string) => void }) {
+function NewAsset({ org, folder, accounts, secrets, onDone }: { org: string; /** The folder shown, proposed for the asset. */ folder: string; accounts: boolean; secrets: boolean; onDone: (id?: string) => void }) {
   const t = useT();
   const platforms = usePlatforms();
   const nodes = useNodes(org);
@@ -32,7 +36,7 @@ function NewAsset({ org, accounts, secrets, onDone }: { org: string; accounts: b
   const [name, setName] = useState('');
   const [address, setAddress] = useState('');
   const [platform, setPlatform] = useState('linux');
-  const [node, setNode] = useState('');
+  const [node, setNode] = useState(folder);
   const [zone, setZone] = useState('');
   const [description, setDescription] = useState('');
   // null until the platforms are known: then the platform's defaults.
@@ -269,6 +273,80 @@ function NewAsset({ org, accounts, secrets, onDone }: { org: string; accounts: b
   );
 }
 
+/** Opens the folders, to pick the one assets go to. */
+function FileButton({ org, words, onPick }: { org: string; /** Named in words, not by its symbol alone. */ words?: boolean; onPick: (node: string, path: string) => void }) {
+  const t = useT();
+  return (
+    <Pop label={t('file.to')} button={({ open, toggle }) => words ? (
+      <button type="button" className="btn" aria-expanded={open} onClick={toggle}>
+        <Icon id="folder" size={14} />
+        <span className="cap">{t('file.to')}</span>
+      </button>
+    ) : <IconBtn id="folder" label={t('file.to')} aria-expanded={open} onClick={toggle} />}>
+      {(close) => <FolderPick org={org} none={t('nodes.unfiled')} onPick={(id, path) => { close(); onPick(id, path); }} />}
+    </Pop>
+  );
+}
+
+/** What the pointer carries while assets are dragged: their name, or how many. */
+function dragLabel(e: DragEvent, text: string) {
+  if (typeof e.dataTransfer.setDragImage !== 'function') return;
+  const el = document.createElement('div');
+  el.className = 'drag-label';
+  el.textContent = text;
+  document.body.append(el);
+  e.dataTransfer.setDragImage(el, -12, -4);
+  setTimeout(() => { el.remove(); }, 0);
+}
+
+/** The asset picked in the list, beside it: where it is, its accounts, and the way to its page and to a session. */
+function AssetSheet({ org, asset, platform, folder, onFile, onClose }: { org: string; asset: Asset; platform: string; folder: string; onFile?: ((node: string, path: string) => void) | undefined; onClose: () => void }) {
+  const t = useT();
+  const { permissions } = useSession();
+  const accounts = useAccounts(org, asset.id, permissions.has('accounts:read') || permissions.has('installation:organizations:read'));
+  const mine = useAccessibleIds(org).data?.has(asset.id) === true;
+  const facts: [IconId, string, string][] = [
+    ['relays', t('assets.address'), asset.address],
+    ['term', t('assets.protocols'), asset.protocols.map((p) => `${p.name}:${String(p.port)}`).join(' ')],
+    ...(folder ? [['folder', t('assets.node'), folder.replaceAll('/', ' / ')] satisfies [IconId, string, string]] : []),
+  ];
+  return (
+    <aside className="sheet" aria-label={asset.name}>
+      <div className="sheet-head">
+        <AssetIcon platform={asset.platform} size={18} label={platform} />
+        <b>{asset.name}</b>
+        <StateDot status={asset.status} />
+        <IconBtn id="x" label={t('common.close')} className="end" onClick={onClose} />
+      </div>
+      <ul className="facts">
+        {facts.map(([icon, label, value]) => (
+          <li key={label} title={label}>
+            <Icon id={icon} />
+            <span>{value}</span>
+          </li>
+        ))}
+        {accounts.data?.items.map((c) => (
+          <li key={c.id} title={t('accounts.title')} className={c.status === 'active' ? undefined : 'f'}>
+            <Icon id="users" />
+            <span>{c.username}</span>
+          </li>
+        ))}
+      </ul>
+      <div className="sheet-acts">
+        {mine && (
+          <Link className="ib pri" to={`/terminal?asset=${asset.id}`} target="_blank" rel="noopener" title={t('acc.connectTo', { asset: asset.name })} aria-label={t('acc.connectTo', { asset: asset.name })}>
+            <Icon id="term" />
+          </Link>
+        )}
+        <Link className="ib" to={`/admin/assets/${asset.id}`} title={t('keys.open')} aria-label={t('keys.open')}>
+          <Icon id="edit" />
+        </Link>
+        {onFile && <FileButton org={org} onPick={onFile} />}
+      </div>
+    </aside>
+  );
+}
+
 export function AssetsPage() {
   const t = useT();
   const fmt = useDateFormat();
@@ -280,13 +358,15 @@ export function AssetsPage() {
   const canWriteSecrets = permissions.has('secrets:write') || permissions.has('installation:organizations:write');
   const [params, setParams] = useSearchParams();
   const [q, setQ] = useState('');
-  const [view, setView] = useState<View>('active');
+  const [view, setView] = useState<View>('all');
   const [platform, setPlatform] = useState('');
   const [pager, setPager] = useState<{ key: string; cursors: string[] }>({ key: '', cursors: [] });
   const [sel, setSel] = useState(0);
+  // The row the keys are on shows once they are used; the row clicked opens its sheet.
+  const [moved, setMoved] = useState(false);
+  const [opened, setOpened] = useState('');
   const filterRef = useRef<HTMLInputElement>(null);
   const creating = params.get('new') === '1' && canWrite;
-  const editingNodes = params.get('nodes') === '1' && canWrite;
   const importing = params.get('import') === '1' && canWrite;
   const importingCsv = params.get('csv') === '1' && canWrite;
   const [exportError, setExportError] = useState<unknown>(null);
@@ -310,7 +390,7 @@ export function AssetsPage() {
     ...(debounced ? { q: debounced } : {}),
     ...(view !== 'all' ? { status: view } : {}),
     ...(platform ? { platform } : {}),
-    ...(node ? { node_id: node } : {}),
+    ...(node ? { node_id: node === UNFILED ? NO_NODE : node } : {}),
     ...(tags.length ? { tags } : {}),
     ...(zone ? { zone_id: zone } : {}),
     ...(cursors.length ? { cursor: cursors[cursors.length - 1] ?? '' } : {}),
@@ -321,12 +401,74 @@ export function AssetsPage() {
   const nodes = useNodes(orgId);
   const tagList = useAssetTags(orgId, orgId !== '');
   const paths = nodePaths(nodes.data?.items ?? []);
+  // In the list, a folder's own name is enough, unless another has the same.
+  const folderLabel = (id: string) => {
+    const same = (nodes.data?.items ?? []).filter((n) => n.name === nodes.data?.items.find((x) => x.id === id)?.name);
+    return same.length === 1 ? same[0]?.name : paths.get(id)?.replaceAll('/', ' / ');
+  };
   const items = assets.data?.items ?? [];
   const selected = Math.min(sel, Math.max(items.length - 1, 0));
+  const platformName = (id: string) => platforms.data?.items.find((p) => p.id === id)?.display_name ?? id;
   const next = assets.data?.next_cursor;
   const s = summary.data;
 
-  const setFlag = (flag: 'new' | 'nodes' | 'import' | 'csv', on: boolean) => {
+  // Filing: the assets ticked (of the list shown, forgotten with its filter),
+  // what is dragged, and the last move, which can be undone.
+  const file = useFileAssets(orgId);
+  const [ticks, setTicks] = useState<{ key: string; assets: readonly Asset[] }>({ key: '', assets: [] });
+  const ticked = ticks.key === filterKey ? ticks.assets : [];
+  const setTicked = (list: readonly Asset[]) => { setTicks({ key: filterKey, assets: list }); };
+  const lastTick = useRef(-1);
+  const [dragged, setDragged] = useState<Dragged>(null);
+  const [filed, setFiled] = useState<{ text: string; undo: readonly Filing[]; error: unknown } | null>(null);
+  const isTicked = (a: Asset) => ticked.some((x) => x.id === a.id);
+  const tick = (i: number, range: boolean) => {
+    const a = items[i];
+    if (!a) return;
+    const on = !isTicked(a);
+    const from = range && lastTick.current >= 0 ? lastTick.current : i;
+    const part = items.slice(Math.min(from, i), Math.max(from, i) + 1);
+    const rest = ticked.filter((x) => !part.some((y) => y.id === x.id));
+    setTicked(on ? [...rest, ...part] : rest);
+    lastTick.current = i;
+  };
+  const allTicked = items.length > 0 && items.every(isTicked);
+  const tickPage = () => {
+    const rest = ticked.filter((x) => !items.some((y) => y.id === x.id));
+    setTicked(allTicked ? rest : [...rest, ...items]);
+  };
+  const fileIn = (list: readonly Asset[], to: string, path: string) => {
+    const moves = list.filter((a) => (a.node_id ?? NO_NODE) !== to);
+    if (moves.length === 0 || file.isPending) return;
+    file.mutate(moves.map((a) => ({ id: a.id, node_id: to })), {
+      onSuccess: ({ done, error }) => {
+        const left = moves.filter((a) => !done.has(a.id));
+        const n = done.size;
+        const said = n === 0 ? '' : to === NO_NODE ? t('file.out', { n }) : t('file.done', { n, path: path.replaceAll('/', ' / ') });
+        setFiled({
+          text: [said, left.length > 0 ? t('file.failed', { n: left.length }) : ''].filter(Boolean).join(' · '),
+          undo: moves.filter((a) => done.has(a.id)).map((a) => ({ id: a.id, node_id: a.node_id ?? NO_NODE })),
+          error,
+        });
+        setTicked(left);
+      },
+    });
+  };
+  const undo = (moves: readonly Filing[]) => {
+    setFiled(null);
+    file.mutate(moves, {
+      onSuccess: ({ done, error }) => {
+        if (error !== null) setFiled({ text: t('file.failed', { n: moves.length - done.size }), undo: [], error });
+      },
+    });
+  };
+  useEffect(() => {
+    if (!filed || filed.error !== null) return;
+    const end = setTimeout(() => { setFiled(null); }, 15000);
+    return () => { clearTimeout(end); };
+  }, [filed]);
+
+  const setFlag = (flag: 'new' | 'import' | 'csv', on: boolean) => {
     const p = new URLSearchParams(params);
     if (on) p.set(flag, '1');
     else p.delete(flag);
@@ -354,8 +496,8 @@ export function AssetsPage() {
 
   useKeys({
     '/': () => filterRef.current?.focus(),
-    j: () => { setSel(Math.min(selected + 1, items.length - 1)); },
-    k: () => { setSel(Math.max(selected - 1, 0)); },
+    j: () => { setMoved(true); setOpened(''); setSel(Math.min(selected + 1, items.length - 1)); },
+    k: () => { setMoved(true); setOpened(''); setSel(Math.max(selected - 1, 0)); },
     Enter: () => {
       const a = items[selected];
       if (a) void navigate(a.id);
@@ -376,44 +518,88 @@ export function AssetsPage() {
       .finally(() => { setExporting(false); });
   };
 
-  const views: { id: View; label: string; n?: number }[] = [
-    { id: 'active', label: t('assets.viewActive'), ...(s ? { n: s.assets_active } : {}) },
-    { id: 'disabled', label: t('assets.viewDisabled'), ...(s ? { n: s.assets_disabled } : {}) },
-    { id: 'all', label: t('assets.viewAll') },
-  ];
+  const dots = [
+    { id: 'active', label: t('assets.viewActive'), n: s?.assets_active },
+    { id: 'disabled', label: t('assets.viewDisabled'), n: s?.assets_disabled },
+  ] as const;
+  const sheet = items.find((a) => a.id === opened);
 
   return (
     <>
       <div className="head">
         <h1>{t('assets.title')}</h1>
-        <span className="d">{t('assets.subtitle')}</span>
-        <span className="r actions">
-          <MoreMenu
-            items={[
-              { label: t('assets.exportCsv'), onClick: doExport, disabled: exporting || orgId === '' },
-              ...(canWrite
-                ? [
-                    { label: t('nodes.manage'), onClick: () => { setFlag('nodes', !editingNodes); }, pressed: editingNodes },
-                    { label: t('assets.importCsv'), onClick: () => { setFlag('csv', !importingCsv); }, pressed: importingCsv },
-                    { label: t('assets.importHv'), onClick: () => { setFlag('import', !importing); }, pressed: importing },
-                  ]
-                : []),
-            ]}
+        <span className="f">{s ? fmt.number(s.assets_active + s.assets_disabled) : ''}</span>
+        <label className="search">
+          <Icon id="inspect" size={15} />
+          <input
+            ref={filterRef}
+            value={q}
+            onChange={(e) => { setQ(e.target.value); }}
+            list="assets-search-tags"
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') e.currentTarget.blur();
+              if (e.key === 'Enter' && typed.toLowerCase().startsWith('tag:')) {
+                e.preventDefault();
+                const tag = normalizeTag(typed.slice(4));
+                if (tag) {
+                  if (!tags.includes(tag)) setTags([...tags, tag]);
+                  setQ('');
+                }
+              }
+            }}
+            placeholder={t('assets.filter')}
+            aria-label={t('assets.filterLabel')}
+            maxLength={200}
           />
-          {canWrite && (
-            <button className="btn pri" type="button" onClick={() => { setCreating(true); }}>
-              + {t('assets.new')}
+        </label>
+        <datalist id="assets-search-tags">
+          {(tagList.data?.items ?? []).filter((c) => !tags.includes(c.tag)).map((c) => <option key={c.tag} value={`tag:${c.tag}`} />)}
+        </datalist>
+        <span className="r">
+          <Pop
+            label={t('common.more')}
+            className="more-pop"
+            button={({ open, toggle }) => <IconBtn id="imp" label={`${t('assets.importCsv')}, ${t('assets.exportCsv')}`} aria-expanded={open} onClick={toggle} />}
+          >
+            {(close) => (
+              <>
+                {canWrite && <button type="button" onClick={() => { close(); setFlag('csv', true); }}>{t('assets.importCsv')}</button>}
+                {canWrite && <button type="button" onClick={() => { close(); setFlag('import', true); }}>{t('assets.importHv')}</button>}
+                <button type="button" disabled={exporting || orgId === ''} onClick={() => { close(); doExport(); }}>{t('assets.exportCsv')}</button>
+              </>
+            )}
+          </Pop>
+          {canWrite && <IconBtn id="plus" label={t('assets.new')} className="pri" onClick={() => { setCreating(true); }} />}
+        </span>
+      </div>
+      <div className="filter">
+        <span className="kinds" role="group" aria-label={t('assets.platform')}>
+          {platforms.data?.items.map((p) => (
+            <button key={p.id} type="button" className={`ib${platform === p.id ? ' on' : ''}`} aria-pressed={platform === p.id} title={p.display_name} aria-label={p.display_name} onClick={() => { setPlatform(platform === p.id ? '' : p.id); }}>
+              <AssetIcon platform={p.id} size={16} />
             </button>
-          )}
+          ))}
+        </span>
+        <Pop label={t('zones.filterAssets')} className="zone-pop" button={({ open, toggle }) => <IconBtn id="zones" label={t('zones.filterAssets')} className={zone ? 'on' : ''} aria-expanded={open} onClick={toggle} />}>
+          {() => <ZoneCombo org={orgId} id="assets-zone" label={t('zones.filterAssets')} value={zone} onChange={setZone} />}
+        </Pop>
+        <TagChips tags={tags} onRemove={(tag) => { setTags(tags.filter((x) => x !== tag)); }} />
+        <span className="dots end" role="group" aria-label={t('assets.view')}>
+          {dots.map((d) => (
+            <button key={d.id} type="button" className={view === d.id ? 'on' : undefined} aria-pressed={view === d.id} title={d.label} aria-label={`${d.label} ${d.n === undefined ? '' : String(d.n)}`.trim()} onClick={() => { setView(view === d.id ? 'all' : d.id); }}>
+              <span className={`sdot${d.id === 'active' ? '' : ' off'}`} aria-hidden="true" />
+              {d.n === undefined ? '·' : fmt.number(d.n)}
+            </button>
+          ))}
         </span>
       </div>
       {exportError !== null && <ErrorLine error={exportError} />}
-      {editingNodes && <NodesPanel org={orgId} onClose={() => { setFlag('nodes', false); }} />}
       {importingCsv && <AssetCsvImport org={orgId} onClose={() => { setFlag('csv', false); }} />}
       {importing && <HypervisorImport org={orgId} onClose={() => { setFlag('import', false); }} />}
       {creating && (
         <NewAsset
           org={orgId}
+          folder={paths.has(node) ? node : ''}
           accounts={canWriteAccounts}
           secrets={canWriteSecrets}
           onDone={(id) => {
@@ -422,149 +608,135 @@ export function AssetsPage() {
           }}
         />
       )}
-      <div className="acct-split">
-      <NodeTree org={orgId} value={node} onChange={setNode} />
-      <div className="acct-main">
-      <div className="filter">
-        <span aria-hidden="true">/</span>
-        <input
-          ref={filterRef}
-          value={q}
-          onChange={(e) => { setQ(e.target.value); }}
-          list="assets-search-tags"
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') e.currentTarget.blur();
-            if (e.key === 'Enter' && typed.toLowerCase().startsWith('tag:')) {
-              e.preventDefault();
-              const tag = normalizeTag(typed.slice(4));
-              if (tag) {
-                if (!tags.includes(tag)) setTags([...tags, tag]);
-                setQ('');
-              }
-            }
-          }}
-          placeholder={t('assets.filter')}
-          aria-label={t('assets.filterLabel')}
-          maxLength={200}
+      <div className={`list-split${sheet ? ' with-sheet' : ''}`}>
+        <Folders
+          org={orgId}
+          value={node}
+          onChange={setNode}
+          canWrite={canWrite}
+          total={s ? s.assets_active + s.assets_disabled : undefined}
+          dragged={dragged}
+          onDragged={setDragged}
+          onFile={fileIn}
         />
-        <span className="tabs" role="group" aria-label={t('assets.view')}>
-          {views.map((v) => (
-            <button key={v.id} type="button" className={`tab${v.id === view ? ' on' : ''}`} aria-pressed={v.id === view} onClick={() => { setView(v.id); }}>
-              {v.label}
-              {v.n !== undefined && ` ${String(v.n)}`}
-            </button>
-          ))}
-        </span>
-        <label>
-          <span className="sr-only">{t('assets.platform')}</span>
-          <select className="box" value={platform} onChange={(e) => { setPlatform(e.target.value); }}>
-            <option value="">{t('assets.allPlatforms')}</option>
-            {platforms.data?.items.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.display_name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <datalist id="assets-search-tags">
-          {(tagList.data?.items ?? []).filter((c) => !tags.includes(c.tag)).map((c) => <option key={c.tag} value={`tag:${c.tag}`} />)}
-        </datalist>
-        <TagChips tags={tags} onRemove={(tag) => { setTags(tags.filter((x) => x !== tag)); }} />
-        <ZoneCombo org={orgId} id="assets-zone" label={t('zones.filterAssets')} value={zone} onChange={setZone} />
-      </div>
-      {assets.isError && <ErrorLine error={assets.error} />}
-      {assets.isPending ? (
-        <Loading />
-      ) : (
-        <div className="wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>{t('assets.state')}</th>
-                <th>{t('assets.name')}</th>
-                <th>{t('assets.address')}</th>
-                <th>{t('assets.platform')}</th>
-                <th>{t('assets.protocols')}</th>
-                <th>{t('assets.node')}</th>
-                <th>{t('tags.title')}</th>
-                <th className="num">{t('assets.updated')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.length === 0 && (
-                <tr>
-                  <td colSpan={8} className="empty">
-                    {debounced || platform || node || zone || tags.length > 0 || view !== 'active' ? t('assets.noMatch') : t('dash.empty')}
-                  </td>
-                </tr>
-              )}
-              {items.map((a, i) => (
-                <tr
-                  key={a.id}
-                  className={`row${i === selected ? ' sel' : ''}`}
-                  onClick={() => void navigate(a.id)}
-                  aria-selected={i === selected}
-                >
-                  <td>
-                    <StatusLabel status={a.status} />
-                  </td>
-                  <td>
-                    <a
-                      className="b"
-                      href={a.id}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        void navigate(a.id);
+        <div className="acct-main">
+          {assets.isError && <ErrorLine error={assets.error} />}
+          {assets.isPending ? (
+            <Loading />
+          ) : (
+            <div className="wrap">
+              <table>
+                <thead>
+                  <tr>
+                    {canWrite && (
+                      <th className="tick">
+                        <input type="checkbox" aria-label={t('file.pickAll')} checked={allTicked} disabled={items.length === 0} onChange={tickPage} />
+                      </th>
+                    )}
+                    {ticked.length > 0 ? (
+                      <th colSpan={5}>
+                        <span className="ticked">
+                          <b>{t('file.picked', { n: ticked.length })}</b>
+                          <FileButton org={orgId} words onPick={(id, path) => { fileIn(ticked, id, path); }} />
+                          <IconBtn id="x" label={t('common.cancel')} onClick={() => { setTicked([]); }} />
+                        </span>
+                      </th>
+                    ) : (
+                      <>
+                        <th>{t('assets.name')}</th>
+                        <th>{t('assets.address')}</th>
+                        <th>{t('assets.protocols')}</th>
+                        <th>{t('assets.node')}</th>
+                        <th>{t('tags.title')}</th>
+                      </>
+                    )}
+                  </tr>
+                </thead>
+                <tbody>
+                  {items.length === 0 && (
+                    <tr>
+                      <td colSpan={canWrite ? 6 : 5} className="empty">
+                        {debounced || platform || node || zone || tags.length > 0 || view !== 'all' ? t('assets.noMatch') : t('dash.empty')}
+                      </td>
+                    </tr>
+                  )}
+                  {items.map((a, i) => (
+                    <tr
+                      key={a.id}
+                      className={`row${a.id === opened || (opened === '' && moved && i === selected) ? ' sel' : ''}`}
+                      aria-selected={i === selected}
+                      draggable={canWrite}
+                      onDragStart={(e) => {
+                        const list = isTicked(a) ? ticked : [a];
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', list.map((x) => x.name).join('\n'));
+                        dragLabel(e, list.length === 1 ? a.name : t('file.picked', { n: list.length }));
+                        setDragged({ kind: 'assets', assets: list });
+                      }}
+                      onDragEnd={() => { setDragged(null); }}
+                      onClick={() => {
+                        setSel(i);
+                        setOpened(a.id === opened ? '' : a.id);
                       }}
                     >
-                      {a.name}
-                    </a>
-                  </td>
-                  <td className="d">{a.address}</td>
-                  <td>{platforms.data?.items.find((p) => p.id === a.platform)?.display_name ?? a.platform}</td>
-                  <td>{a.protocols.map((p) => `${p.name}:${String(p.port)}`).join(' ')}</td>
-                  <td className="tag">{a.node_id ? paths.get(a.node_id) ?? '' : ''}</td>
-                  <td>
-                    <TagChips tags={a.tags} onPick={(tag) => { if (!tags.includes(tag)) setTags([...tags, tag]); }} />
-                  </td>
-                  <td className="num d">{fmt.dateTime(a.updated_at)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                      {canWrite && (
+                        <td className="tick" onClick={(e) => { e.stopPropagation(); }}>
+                          <input
+                            type="checkbox"
+                            aria-label={t('file.pick', { name: a.name })}
+                            checked={isTicked(a)}
+                            onChange={(e) => { tick(i, (e.nativeEvent as MouseEvent).shiftKey); }}
+                          />
+                        </td>
+                      )}
+                      <td>
+                        <span className="name-cell">
+                          <StateDot status={a.status} />
+                          <AssetIcon platform={a.platform} size={17} label={platformName(a.platform)} />
+                          <a
+                            href={a.id}
+                            draggable={false}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              void navigate(a.id);
+                            }}
+                          >
+                            {a.name}
+                          </a>
+                          {a.pending_deletion && <span className="hi">{t('assets.del.pending')}</span>}
+                        </span>
+                      </td>
+                      <td className="d">{a.address}</td>
+                      <td className="d">{a.protocols.map((p) => `${p.name}:${String(p.port)}`).join(' ')}</td>
+                      <td>
+                        {a.node_id && paths.has(a.node_id) && (
+                          <button type="button" className="in-folder" title={paths.get(a.node_id)} onClick={(e) => { e.stopPropagation(); setNode(a.node_id ?? ''); }}>
+                            {folderLabel(a.node_id)}
+                          </button>
+                        )}
+                      </td>
+                      <td>
+                        <TagChips tags={a.tags} onPick={(tag) => { if (!tags.includes(tag)) setTags([...tags, tag]); }} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+        {sheet && <AssetSheet org={orgId} asset={sheet} platform={platformName(sheet.platform)} folder={sheet.node_id ? (paths.get(sheet.node_id) ?? '') : ''} onFile={canWrite ? (id, path) => { fileIn([sheet], id, path); } : undefined} onClose={() => { setOpened(''); }} />}
+      </div>
+      {filed && (
+        <div className="filed" role="status">
+          <span>{filed.text}</span>
+          {filed.undo.length > 0 && <button type="button" className="btn" onClick={() => { undo(filed.undo); }}>{t('file.undo')}</button>}
+          <IconBtn id="x" size={14} label={t('common.close')} onClick={() => { setFiled(null); }} />
+          {filed.error !== null && <ErrorLine error={filed.error} />}
         </div>
       )}
-      </div>
-      </div>
-      <div className="keys">
-        <span>
-          <kbd>/</kbd>
-          {t('keys.filter')}
-        </span>
-        <span>
-          <kbd>j k</kbd>
-          {t('keys.move')}
-        </span>
-        <span>
-          <kbd>↵</kbd>
-          {t('keys.open')}
-        </span>
-        {canWrite && (
-          <span>
-            <kbd>n</kbd>
-            {t('assets.new')}
-          </span>
-        )}
-        <span className="r">
-          {t('keys.page', { n: cursors.length + 1 })}
-          <button type="button" className="btn" disabled={cursors.length === 0} onClick={() => { setCursors((c) => c.slice(0, -1)); }}>
-            [ {t('keys.prev')}
-          </button>
-          <button type="button" className="btn" disabled={!next} onClick={() => { if (next) setCursors((c) => [...c, next]); }}>
-            {t('keys.next')} ]
-          </button>
-        </span>
-      </div>
+      <Pager page={cursors.length + 1} onPrev={cursors.length > 0 ? () => { setCursors((c) => c.slice(0, -1)); } : undefined} onNext={next ? () => { setCursors((c) => [...c, next]); } : undefined} />
     </>
   );
 }

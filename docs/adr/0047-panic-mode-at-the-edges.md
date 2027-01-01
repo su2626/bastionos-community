@@ -214,3 +214,57 @@ Found while building it:
   limit plus one minute, never when the limit is 0.
 - The settings live at `GET`/`PUT /installation/settings`; they cannot be
   changed during a full freeze.
+
+## Screen (2026-12-31)
+
+The choice of what to freeze was only seen after the reason and a click,
+and users did not find it. It now stands in the form from the start, greyed
+with the reason and a link to the setting when it is unavailable, also when
+the control plane has no right to seal. A second click still confirms. The
+page says when no key holder could lift a full freeze. The rules of the
+server are unchanged.
+
+## The bundled OpenBao, and clusters (2026-12-31)
+
+"Freeze BastionOS and OpenBao" did not work with the bundled OpenBao: its
+policy gave no right to seal, only the node asked was sealed, and the page
+asked for unseal keys nobody has (the recovery key is discarded at
+installation). This replaces the "Clusters" note of 2026-11-20.
+
+Tried on OpenBao 2.7.3, three nodes: `sys/seal` seals only the node that
+receives it, active or standby, and answers 204 on a sealed one. The others
+go on serving. A single open node, without a quorum, still answers reads. A
+sealed node with a static seal stays sealed until it restarts, then opens.
+
+- **Every node is sealed.** The control plane asks each node for its state,
+  without a token, and sends `sys/seal` to those that are open. The nodes are
+  those the deployment lists (`BASTION_OPENBAO_NODES`, set by the Compose
+  files) or those OpenBao lists (`sys/ha-status`). The token therefore goes to
+  addresses other than the configured one, always with the same scheme and
+  the same certificate checks.
+- **"Sealed" is said of the whole.** A node that is open, does not answer or
+  cannot be listed makes it `partly_sealed`, with `sealed: false`; the freeze
+  then answers `seal_failed` with the number of nodes left.
+- **It stays sealed while the freeze lasts.** Every 10 seconds the control
+  plane seals again what opened: a node out of reach at the time of the
+  freeze, or a host that restarted. The freeze's own audit event says that it
+  covers OpenBao, so nothing is added to the database. With its last token
+  expired (an hour), the control plane can no longer seal a lone node; no
+  other BastionOS token reads from it then either.
+- **The bundled OpenBao gets the right to seal** from its bootstrap, at each
+  start of the stack, so an installation in place has it after its upgrade.
+  It serves BastionOS alone. The setting stays off until an administrator
+  turns it on: opening again needs access to the hosts.
+- **Opening the bundled OpenBao again** is a command on each host, the witness
+  included, after the lift: `sudo bastionos unseal`. It restarts OpenBao,
+  which opens with the key already on that host. Left out: opening from the
+  console (a compromised control plane could undo the seal, which is what
+  sealing guards against), and handing out recovery keys (existing
+  installations have none, and they would be one more secret to lose). Whoever
+  holds root on a host can open its OpenBao, as before: sealing protects the
+  secrets from BastionOS and its accounts, not from the host.
+- **An external OpenBao** opens with its own unseal keys, on its servers or
+  from the page, which now sends each key to every sealed node.
+
+`scripts/openbao-seal-test.sh` plays it on real containers: one host, three
+hosts, an external cluster.

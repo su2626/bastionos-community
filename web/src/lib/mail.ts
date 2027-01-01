@@ -51,12 +51,23 @@ export function useNotificationRules(org: string) {
   });
 }
 
-export function useSetNotificationRule(org: string) {
+/** Saves several rules, one after the other, and says which ones the server refused. */
+export function useSaveNotificationRules(org: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ event, body }: { event: NotificationEvent; body: NotificationRuleInput }) =>
-      api<NotificationRule>('PUT', `/orgs/${org}/notification-rules/${event}`, body),
-    onSuccess: () => qc.invalidateQueries({ queryKey: rulesKey(org) }),
+    mutationFn: async (rules: { event: NotificationEvent; body: NotificationRuleInput }[]) => {
+      const failed: { event: NotificationEvent; error: unknown }[] = [];
+      for (const { event, body } of rules) {
+        try {
+          await api<NotificationRule>('PUT', `/orgs/${org}/notification-rules/${event}`, body);
+        } catch (error) {
+          failed.push({ event, error });
+        }
+      }
+      return failed;
+    },
+    // The page keeps what was typed until the stored rules are read again.
+    onSettled: () => qc.invalidateQueries({ queryKey: rulesKey(org) }),
   });
 }
 

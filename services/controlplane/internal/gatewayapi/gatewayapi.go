@@ -32,6 +32,7 @@ import (
 	"github.com/su2626/bastionos/libs/go/platform/losslimit"
 	"github.com/su2626/bastionos/libs/go/platform/mtls"
 	"github.com/su2626/bastionos/libs/go/platform/openbao"
+	"github.com/su2626/bastionos/libs/go/platform/recstorage"
 	"github.com/su2626/bastionos/services/controlplane/internal/access"
 	"github.com/su2626/bastionos/services/controlplane/internal/auth"
 	"github.com/su2626/bastionos/services/controlplane/internal/authz"
@@ -78,6 +79,9 @@ type Handler struct {
 	SSHKeys *sshkey.Service
 	Users   *iam.Store
 	Access  *access.Store
+	// RecordingStorage tells where recordings are to be stored (ADR-0166);
+	// nil: in the installation's own storage.
+	RecordingStorage func(ctx context.Context) (recstorage.Location, error)
 }
 
 // Register adds the routes to mux.
@@ -116,6 +120,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+Prefix+"/connectors/seen", h.connectorsSeen)
 	mux.HandleFunc("POST "+Prefix+"/relays/sync", h.relaysSync)
 	mux.HandleFunc("POST "+LeasePath, h.lease)
+	mux.HandleFunc("POST "+Prefix+recstorage.Path, h.recordingStorage)
 	h.registerMonitors(mux)
 	h.registerShares(mux)
 }
@@ -127,9 +132,11 @@ const (
 	CodeInvalidCredentials = "INVALID_CREDENTIALS" // #nosec G101 -- an error code, not a credential
 	CodeRateLimited        = "RATE_LIMITED"
 	CodeSSORequired        = "SSO_REQUIRED" // sign in to the console first (ADR-0161)
-	CodeInvalidCode        = "INVALID_CODE"
-	CodeUnauthenticated    = "UNAUTHENTICATED"
-	CodeEnrollRequired     = "MFA_ENROLL_REQUIRED"
+	// CodePasswordExpired: to change in the directory first.
+	CodePasswordExpired = "PASSWORD_EXPIRED"
+	CodeInvalidCode     = "INVALID_CODE"
+	CodeUnauthenticated = "UNAUTHENTICATED"
+	CodeEnrollRequired  = "MFA_ENROLL_REQUIRED"
 	// CodeRelayRefused: the access relay is not active, or the user may
 	// no longer work through it (ADR-0043).
 	CodeRelayRefused    = "RELAY_REFUSED"
@@ -446,6 +453,9 @@ type RecordingRequest struct {
 	SHA256        string    `json:"sha256,omitempty"`
 	StartedAt     time.Time `json:"started_at"`
 	EndedAt       time.Time `json:"ended_at"`
+	// StorageID is the storage chosen in the console it was sent to
+	// (ADR-0166).
+	StorageID uuid.UUID `json:"storage_id,omitzero"`
 }
 
 // TransferItem is one file operation of an SFTP channel (EP-SSH-03).
@@ -460,6 +470,16 @@ type TransferItem struct {
 	Outcome    string    `json:"outcome"`
 	StartedAt  time.Time `json:"started_at"`
 	EndedAt    time.Time `json:"ended_at"`
+	// Copy is set on both sides of a copy between two assets.
+	Copy *TransferCopy `json:"copy,omitempty"`
+}
+
+// TransferCopy ties one side of a copy to the other: an ID both report,
+// and the other side's connection and file.
+type TransferCopy struct {
+	ID         uuid.UUID `json:"id"`
+	Connection uuid.UUID `json:"connection_id"`
+	Path       string    `json:"path"`
 }
 
 // TransfersRequest reports file operations once they end.
@@ -772,6 +792,9 @@ func (h *Handler) signedIn(w http.ResponseWriter, r *http.Request, cookie string
 		return
 	case errors.Is(err, auth.ErrSSOFirst):
 		fail(w, http.StatusForbidden, CodeSSORequired, "")
+		return
+	case errors.Is(err, auth.ErrPasswordExpired):
+		fail(w, http.StatusForbidden, CodePasswordExpired, "")
 		return
 	case errors.Is(err, auth.ErrInvalidCredentials):
 		fail(w, http.StatusUnauthorized, CodeInvalidCredentials, "")
@@ -1549,6 +1572,9 @@ func (h *Handler) transfers(w http.ResponseWriter, r *http.Request) {
 		}
 		ts = append(ts, connect.Transfer{ID: it.ID, Channel: it.Channel, Operation: it.Operation, Path: it.Path,
 			TargetPath: it.TargetPath, Bytes: it.Bytes, SHA256: it.SHA256, Outcome: it.Outcome, StartedAt: it.StartedAt, EndedAt: it.EndedAt})
+		if c := it.Copy; c != nil {
+			ts[len(ts)-1].Copy = &connect.TransferCopy{ID: c.ID, Connection: c.Connection, Path: c.Path}
+		}
 	}
 	// Recorded even when the gateway's request was cancelled.
 	err := h.Connect.AddTransfers(context.WithoutCancel(r.Context()), req.OrgID, id, gw, ts)
@@ -1639,6 +1665,30 @@ func (h *Handler) waitReview(w http.ResponseWriter, r *http.Request) {
 	h.reviewResult(w, review, err)
 }
 
+// recordingStorage answers where recordings are to be stored, with the keys
+// of the bucket chosen in the console (ADR-0166): the gateways that record
+// send them there themselves.
+func (h *Handler) recordingStorage(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.gatewayOf(w, r, mtls.SSHGateway, mtls.DBGateway); !ok {
+		return
+	}
+	var req struct{}
+	if !decode(w, r, &req) {
+		return
+	}
+	var l recstorage.Location
+	if h.RecordingStorage != nil {
+		var err error
+		if l, err = h.RecordingStorage(r.Context()); err != nil {
+			h.Log.Error("storage of recordings", "error", err.Error())
+			fail(w, http.StatusServiceUnavailable, CodeUnavailable, "")
+			return
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	write(w, http.StatusOK, l)
+}
+
 // recording records a channel's recording reported by the gateway.
 func (h *Handler) recording(w http.ResponseWriter, r *http.Request) {
 	var req RecordingRequest
@@ -1651,7 +1701,7 @@ func (h *Handler) recording(w http.ResponseWriter, r *http.Request) {
 	// Recorded even when the gateway's request was cancelled.
 	ctx := context.WithoutCancel(r.Context())
 	err := h.Connect.AddRecording(ctx, req.OrgID, id, gw, connect.RecordingReport{Channel: req.Channel, Failed: req.Failed,
-		KeyCiphertext: req.KeyCiphertext, Size: req.Size, SHA256: req.SHA256, StartedAt: req.StartedAt, EndedAt: req.EndedAt})
+		KeyCiphertext: req.KeyCiphertext, Size: req.Size, SHA256: req.SHA256, StartedAt: req.StartedAt, EndedAt: req.EndedAt, Storage: req.StorageID})
 	if errors.Is(err, connect.ErrRecordingInvalid) {
 		fail(w, http.StatusBadRequest, CodeBadRequest, "")
 		return

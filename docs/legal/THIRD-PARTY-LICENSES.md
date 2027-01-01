@@ -38,7 +38,7 @@ public documentation only.
 | SeaweedFS | Apache-2.0 | Dev Compose | Allowed ([ADR-0010](../adr/0010-object-storage.md)) |
 | MinIO | AGPL-3.0 | No | Customer-operated only |
 | Apache Guacamole guacd / FreeRDP (`guacamole/guacd:1.6.0`, Apache's image) | Apache-2.0 | Yes (Compose service, Helm sidecar; unmodified) | Allowed ([ADR-0067](../adr/0067-remote-desktops-through-guacd.md)) |
-| Apache Guacamole guacamole-common-js 1.6.0 | Apache-2.0 | Yes (console, vendored unmodified in `web/src/vendor/guacamole` with its LICENSE and NOTICE) | Allowed |
+| Apache Guacamole guacamole-common-js 1.6.0 | Apache-2.0 | Yes (console, vendored in `web/src/vendor/guacamole` with its LICENSE and NOTICE; one change, stated in the file's header) | Allowed |
 | NGINX (unprivileged image) | BSD-2-Clause | Yes (UI image) | Allowed |
 | Distroless base images | Apache-2.0 (+ Debian package licences) | Yes | Allowed; ship package licence texts |
 | Prometheus | Apache-2.0 | Optional | Allowed |

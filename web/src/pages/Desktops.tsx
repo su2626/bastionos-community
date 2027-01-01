@@ -114,6 +114,25 @@ const ENDS: Record<string, Key> = {
   recording_failed: 'term.err.recording',
 };
 
+/**
+ * Why the desktop did not open. When Windows refuses the account before its
+ * desktop, guacd can only guess ("wrong security type?"): what to check is
+ * said instead.
+ */
+function desktopRefusal(t: ReturnType<typeof useT>, mode: DesktopProtocol, s: Extract<DesktopState, { kind: 'refused' }>) {
+  const message = s.message ?? '';
+  switch (s.code) {
+    case 'DESKTOP_SIGN_IN':
+      return t(mode === 'rdp' ? 'desk.err.nego' : 'desk.err.signIn');
+    case 'DESKTOP_DENIED':
+      return t('desk.err.denied');
+    case 'DESKTOP_ERROR':
+      return mode === 'rdp' && /security (negotiation|type)/i.test(message) ? t('desk.err.nego') : t('desk.err.desktop', { message });
+    default:
+      return t(refusalKey(s.code));
+  }
+}
+
 /** One desktop, filling the tab: its state, its tools, and the desktop. */
 export function DesktopViewPage() {
   const t = useT();
@@ -185,9 +204,7 @@ export function DesktopView({
                 : t('trm.notRecorded')
               : state.kind === 'ended'
                 ? t(ENDS[state.reason] ?? 'desk.end.closed')
-                : state.code === 'DESKTOP_ERROR'
-                  ? `${t('desk.err.desktop', { message: state.message ?? '' })}${/security negotiation/i.test(state.message ?? '') ? ` ${t('desk.err.nego')}` : ''}`
-                  : t(refusalKey(state.code))}
+                : desktopRefusal(t, mode, state)}
         </span>
         <span className="r" />
         {open && (

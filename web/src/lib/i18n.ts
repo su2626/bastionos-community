@@ -82,6 +82,20 @@ export function useLang(): Lang {
 }
 
 /** Formats a date and time in the current language. */
+/** A size for people: "512 o", "2.0 Kio" in French, "512 B", "2.0 KiB" elsewhere. */
+export function sizeText(n: number, lang: Lang): string {
+  const unit = lang === 'fr' ? 'o' : 'B';
+  if (n < 1024) return `${String(n)} ${unit}`;
+  const units = ['Ki', 'Mi', 'Gi', 'Ti'];
+  let v = n / 1024;
+  let u = 0;
+  while (v >= 1024 && u < units.length - 1) {
+    v /= 1024;
+    u++;
+  }
+  return `${v.toFixed(v < 10 ? 1 : 0)} ${units[u] ?? ''}${unit}`;
+}
+
 export function useDateFormat() {
   const lang = useLang();
   const tag = dateTag(lang);
@@ -94,6 +108,7 @@ export function useDateFormat() {
     date: (iso: string) => new Date(iso).toLocaleDateString(tag, { day: '2-digit', month: '2-digit', year: 'numeric' }),
     time: (iso: string) => new Date(iso).toLocaleTimeString(tag, { hour: '2-digit', minute: '2-digit' }),
     longDate: (d: Date) => d.toLocaleDateString(tag, { weekday: 'long', day: 'numeric', month: 'long' }),
+    size: (n: number) => sizeText(n, lang),
     number: (n: number) => n.toLocaleString(tag),
   };
 }

@@ -63,6 +63,9 @@ secrets:
   # An empty file unless BASTION_SMTP_CA_FILE is set (ADR-0157).
   smtp_ca:
     file: ${BASTION_SMTP_CA_FILE:-/dev/null}
+  # An empty file unless BASTION_SSO_CA_FILE is set (ADR-0031).
+  sso_ca:
+    file: ${BASTION_SSO_CA_FILE:-/dev/null}
   # An empty file unless BASTION_OUTBOUND_CA_FILE is set (ADR-0162).
   outbound_ca:
     file: ${BASTION_OUTBOUND_CA_FILE:-/dev/null}
@@ -110,6 +113,8 @@ x-openbao-env: &openbao-env
   BASTION_OPENBAO_ADDR: http://openbao:8200
   # Plain HTTP is accepted only for this bundled dev OpenBao.
   BASTION_OPENBAO_ALLOW_HTTP: "true"
+  # Its nodes, all sealed by "Freeze BastionOS and OpenBao" (ADR-0047).
+  BASTION_OPENBAO_NODES: http://openbao:8200
   BASTION_OPENBAO_AUTH_METHOD: approle
   BASTION_OPENBAO_APPROLE_ROLE_ID_FILE: /run/bastionos/openbao/role_id
   BASTION_OPENBAO_APPROLE_SECRET_ID_FILE: /run/bastionos/openbao/secret_id
@@ -210,6 +215,9 @@ services:
       # Where users reach the console: the redirect URI of single sign-on
       # (ADR-0031). Empty: single sign-on is off.
       BASTION_PUBLIC_URL: ${BASTION_PUBLIC_URL:-}
+      # Directory servers (LDAP, Active Directory) that DNS does not know
+      # here: name=address, separated by commas (ADR-0029).
+      BASTION_DIRECTORY_HOSTS: ${BASTION_DIRECTORY_HOSTS:-}
       # Search in recordings (ADR-0122): the text of terminal recordings
       # is kept in PostgreSQL to be searched. off keeps none and refuses
       # searches; then `recordings forget-text --apply` deletes what is kept.
@@ -259,6 +267,9 @@ services:
       # (ADR-0157): in .env, the path on this host of a PEM file the
       # container can read, added to the system's roots. Empty: those only.
       BASTION_SMTP_CA_FILE: ${BASTION_SMTP_CA_FILE:+/run/secrets/smtp_ca}
+      # Authority of an OpenID Connect provider with a private certificate
+      # (PEM), Enterprise.
+      BASTION_SSO_CA_FILE: ${BASTION_SSO_CA_FILE:+/run/secrets/sso_ca}
       # An open connection no gateway reports for that long is ended as
       # gateway_lost (ADR-0039); above the gateways' loss limit (15m).
       BASTION_CONNECTION_LOST_AFTER: ${BASTION_CONNECTION_LOST_AFTER:-16m}
@@ -295,6 +306,7 @@ services:
       - {source: controlplane_tls_key, target: internal_tls_key}
       - db_listener_tls_cert
       - smtp_ca
+      - sso_ca
       - outbound_ca
     volumes:
       - {type: volume, source: openbao-identities, target: /run/bastionos/openbao, read_only: true, volume: {subpath: controlplane}}
@@ -463,6 +475,32 @@ services:
     <<: *hardened
     image: guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f
     network_mode: service:ssh-gateway
+    # A gateway that restarts by itself (a host that goes on standby, a
+    # crash) comes back in a new network namespace; guacd, left in the old
+    # one, would refuse every desktop until someone restarts it. Only the
+    # loopback is left there then: guacd stops, and its restart policy
+    # brings it back beside the gateway. The 5 s let the gateway start.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        joined() { for i in /sys/class/net/*; do [ "$${i##*/}" = lo ] || return 0; done; return 1; }
+        /opt/guacamole/entrypoint.sh "$$@" &
+        pid=$$!
+        trap 'kill "$$pid" 2>/dev/null; wait "$$pid"; exit 0' TERM INT
+        while kill -0 "$$pid" 2>/dev/null; do
+          sleep 5 &
+          wait $$!
+          joined && continue
+          echo "guacd: the gateway restarted in another network, following it"
+          sleep 5 &
+          wait $$!
+          kill "$$pid" 2>/dev/null
+          wait "$$pid"
+          exit 1
+        done
+        wait "$$pid"
+      - guacd
     command: ["-b", "127.0.0.1", "-l", "4822"]
     # FreeRDP keeps its settings, and its certificate store, under the home
     # directory: without a writable one every RDP connection fails with
@@ -486,8 +524,7 @@ services:
       retries: 3
       start_period: 5s
     # The two share one network namespace: recreating the gateway restarts
-    # guacd with it. A gateway that restarts by itself leaves guacd outside
-    # its new namespace and desktops refused until `docker compose up -d`.
+    # guacd with it (alone, it follows by itself: see its entrypoint).
     depends_on:
       ssh-gateway: {condition: service_started, restart: true}
 
@@ -738,7 +775,7 @@ services:
 
   seaweedfs:
     # S3-compatible object storage for development (Apache-2.0), see ADR-0010.
-    image: chrislusf/seaweedfs:4.54@sha256:4b42c212543a0acd4c0e675215ecdcaf62a186ef98def76c7e12701871222d15
+    image: chrislusf/seaweedfs:4.58@sha256:f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
     secrets: [s3_access_key, s3_secret_key]

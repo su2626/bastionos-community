@@ -4,7 +4,6 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link } from 'react-router';
-import { Info } from '../components/Info';
 import { ErrorLine, Loading } from '../components/ui';
 import type { MyAccess } from '../lib/access';
 import { api } from '../lib/http';
@@ -55,7 +54,6 @@ export function EffectiveAccess({ org, user }: { org: string; user: string }) {
           onChange={(e) => { setQ(e.target.value); setLimit(PAGE); }}
         />
         <span className="f">{t('eff.count', { n: page.total })}</span>
-        <Info text={t('eff.info')} />
       </div>
       {page.items.length === 0 ? (
         <p className="f">{t(q ? 'eff.noMatch' : 'eff.none')}</p>
@@ -75,6 +73,7 @@ export function EffectiveAccess({ org, user }: { org: string; user: string }) {
                       {c.username}
                       {c.privileged ? <span className="tag">{t('eff.privileged')}</span> : null}
                     </span>
+                    <span className="d eff-acts" title={c.actions.map((x) => t(`action.${x}`)).join(', ')}>{c.actions.map((x) => t(`eff.act.${x}`)).join(' · ')}</span>
                     <span className="eff-rules">
                       {(c.policy_ids ?? []).map((id) => {
                         const p = names.get(id);
@@ -86,7 +85,6 @@ export function EffectiveAccess({ org, user }: { org: string; user: string }) {
                         );
                       })}
                     </span>
-                    <span className="f eff-acts" title={c.actions.map((x) => t(`action.${x}`)).join(', ')}>{c.actions.map((x) => t(`eff.act.${x}`)).join(' · ')}</span>
                   </div>
                 )),
               )}
